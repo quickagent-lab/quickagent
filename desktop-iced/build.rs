@@ -74,14 +74,21 @@ END
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_env == "msvc" {
         let Some(rc_exe) = find_rc_exe() else {
-            println!("cargo:warning=rc.exe not found; skipping Windows icon embedding");
+            println!("cargo:warning=rc.exe / llvm-rc not found; skipping Windows icon embedding");
             return;
         };
-        let status = std::process::Command::new(&rc_exe)
-            .args(["/nologo", "/fo"])
-            .arg(&res_path)
-            .arg(&rc_path)
-            .status();
+        let is_llvm_rc = rc_exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase().contains("llvm-rc"))
+            .unwrap_or(false);
+        let mut cmd = std::process::Command::new(&rc_exe);
+        if is_llvm_rc {
+            cmd.args(["/no-preprocess", "/FO"]);
+        } else {
+            cmd.args(["/nologo", "/fo"]);
+        }
+        let status = cmd.arg(&res_path).arg(&rc_path).status();
         match status {
             Ok(s) if s.success() => {
                 println!(
@@ -89,8 +96,11 @@ END
                     res_path.display()
                 );
             }
-            Ok(s) => println!("cargo:warning=rc.exe exited with status {s}; icon not embedded"),
-            Err(err) => println!("cargo:warning=failed to run rc.exe: {err}"),
+            Ok(s) => println!(
+                "cargo:warning={} exited with status {s}; icon not embedded",
+                rc_exe.display()
+            ),
+            Err(err) => println!("cargo:warning=failed to run {}: {err}", rc_exe.display()),
         }
     }
 }
@@ -110,6 +120,15 @@ fn find_rc_exe() -> Option<std::path::PathBuf> {
         && status.code().is_some()
     {
         return Some(std::path::PathBuf::from("rc.exe"));
+    }
+    if let Ok(status) = std::process::Command::new("llvm-rc")
+        .arg("/?")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        && status.code().is_some()
+    {
+        return Some(std::path::PathBuf::from("llvm-rc"));
     }
 
     let mut kits_bins: Vec<std::path::PathBuf> = Vec::new();

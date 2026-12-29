@@ -5,10 +5,12 @@ VERSION="${VERSION:-$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$ROOT/Cargo.toml
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 INTERNAL=0
 SMART=0
+MEDICAL=0
 for arg in "$@"; do
   case "$arg" in
     --internal-daily-report) INTERNAL=1 ;;
     --smart-search) SMART=1 ;;
+    --medical) MEDICAL=1 ;;
     *) echo "未知参数：$arg" >&2; exit 2 ;;
   esac
 done
@@ -25,6 +27,7 @@ desktop_args=(--release --manifest-path "$ROOT/desktop-iced/Cargo.toml" --bin qu
 iced_features=()
 if [[ "$INTERNAL" == 1 ]]; then iced_features+=(internal-daily-report); fi
 if [[ "$SMART" == 1 ]]; then iced_features+=(experimental-smart-search); fi
+if [[ "$MEDICAL" == 1 ]]; then iced_features+=(builtin-medical); fi
 if [[ ${#iced_features[@]} -gt 0 ]]; then
   desktop_args+=(--features "$(IFS=,; echo "${iced_features[*]}")")
 fi
@@ -41,6 +44,7 @@ while IFS= read -r -d '' file; do
   rel="${file#"$ROOT/src/server/builtin_plugins/"}"
   [[ "$INTERNAL" == 1 || "$rel" != daily_report/* ]] || continue
   [[ "$SMART" == 1 || "$rel" != smart_search/* ]] || continue
+  [[ "$MEDICAL" == 1 || "$rel" != medical/* ]] || continue
   mkdir -p "$resources/src/server/builtin_plugins/$(dirname "$rel")"
   cp -p "$file" "$resources/src/server/builtin_plugins/$rel"
 done < <(find "$ROOT/src/server/builtin_plugins" -type f \( -name '*.json' -o -name '*.md' -o -name '*.sql' \) -print0)

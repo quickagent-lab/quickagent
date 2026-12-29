@@ -7,6 +7,7 @@ edition = "2024"
 default = []
 internal-daily-report = ["codex-workspace-mcp/internal-daily-report"]
 experimental-smart-search = ["codex-workspace-mcp/experimental-smart-search"]
+builtin-medical = ["codex-workspace-mcp/builtin-medical"]
 
 [dependencies]
 anyhow = "1"

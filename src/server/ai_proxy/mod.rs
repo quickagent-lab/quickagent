@@ -565,7 +565,6 @@ impl AgentServices {
         #[allow(unused_mut)]
         let mut app = if addr.ip().is_loopback() {
             app.merge(crate::server::builtin_plugins::ssh::routes::router())
-                .merge(crate::server::builtin_plugins::medical::routes::router())
                 .merge(crate::server::builtin_plugins::nes::routes::router())
                 .merge(crate::server::builtin_plugins::soulsmod::routes::router())
                 .merge(crate::server::builtin_plugins::blueprint::routes::router())
@@ -577,6 +576,10 @@ impl AgentServices {
         } else {
             app
         };
+        #[cfg(feature = "builtin-medical")]
+        if addr.ip().is_loopback() {
+            app = app.merge(crate::server::builtin_plugins::medical::routes::router());
+        }
         // The internal daily report is loopback-only and only in builds that opt
         // into its feature, so a customer binary answers 404 for its routes.
         #[cfg(feature = "internal-daily-report")]

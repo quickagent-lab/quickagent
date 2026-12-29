@@ -12,14 +12,16 @@ VERSION="${VERSION:-0.2.5}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
 INTERNAL_DAILY_REPORT="${INTERNAL_DAILY_REPORT:-0}"
 ENABLE_SMART_SEARCH="${ENABLE_SMART_SEARCH:-0}"
+ENABLE_MEDICAL="${ENABLE_MEDICAL:-0}"
 SKIP_DEB="${SKIP_DEB:-0}"
 for arg in "$@"; do
   case "$arg" in
     --internal-daily-report) INTERNAL_DAILY_REPORT=1 ;;
     --smart-search) ENABLE_SMART_SEARCH=1 ;;
+    --medical) ENABLE_MEDICAL=1 ;;
     --skip-deb) SKIP_DEB=1 ;;
     *)
-      echo "ERROR: Unknown argument: $arg (supported: --internal-daily-report, --smart-search, --skip-deb)" >&2
+      echo "ERROR: Unknown argument: $arg (supported: --internal-daily-report, --smart-search, --medical, --skip-deb)" >&2
       exit 2
       ;;
   esac
@@ -49,6 +51,9 @@ if [[ "$INTERNAL_DAILY_REPORT" == "1" ]]; then
 fi
 if [[ "$ENABLE_SMART_SEARCH" == "1" ]]; then
   ICED_FEATURES+=(experimental-smart-search)
+fi
+if [[ "$ENABLE_MEDICAL" == "1" ]]; then
+  ICED_FEATURES+=(builtin-medical)
 fi
 ICED_CARGO_FEATURES=()
 if [[ ${#ICED_FEATURES[@]} -gt 0 ]]; then
@@ -91,6 +96,9 @@ while IFS= read -r -d '' src_file; do
     continue
   fi
   if [[ "$ENABLE_SMART_SEARCH" != "1" && "$rel" == src/server/builtin_plugins/smart_search/* ]]; then
+    continue
+  fi
+  if [[ "$ENABLE_MEDICAL" != "1" && "$rel" == src/server/builtin_plugins/medical/* ]]; then
     continue
   fi
   mkdir -p "$APP_DIR/$(dirname "$rel")"

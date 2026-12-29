@@ -11,6 +11,7 @@ description = "QuickAgent desktop UI on iced 0.14 — Pure Paper · Veined Four-
 default = []
 internal-daily-report = ["quickagent-bridge/internal-daily-report"]
 experimental-smart-search = ["quickagent-bridge/experimental-smart-search"]
+builtin-medical = ["quickagent-bridge/builtin-medical", "qa-iced-office/builtin-medical"]
 
 [workspace]
 members = [
@@ -112,9 +113,6 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.dev.package.qa-med-core]
-opt-level = 3
-
 [profile.dev.package.qa-plugin-nes]
 opt-level = 3
 
@@ -122,8 +120,26 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "thin"
+strip = true
+
+# Keep full -O3 on real-time 60 FPS / pixel-compute hot paths so UI/3D/NES stay silky fast
+# while trimming ~40%+ dead monomorphization bloat across non-hot crates.
+[profile.release.package.qa-plugin-nes]
+opt-level = 3
+
+[profile.release.package.tetanes-core]
+opt-level = 3
+
+[profile.release.package.qa-3d-renderer]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.resvg]
+opt-level = 3
 
 [patch.crates-io]
 cryoglyph = { path = "patches/cryoglyph" }

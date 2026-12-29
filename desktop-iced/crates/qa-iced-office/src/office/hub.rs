@@ -16,7 +16,7 @@ struct HubModuleSpec {
     formats: &'static str,
 }
 
-const HUB_MODULES: [HubModuleSpec; 11] = [
+const HUB_MODULES: &[HubModuleSpec] = &[
     HubModuleSpec {
         slot_id: "word",
         title: "Word 文档",
@@ -59,6 +59,7 @@ const HUB_MODULES: [HubModuleSpec; 11] = [
         subtitle: "贝塞尔钢笔与 SVG 矢量、UI 画板对齐、分块位图画笔与 PNG 导出",
         formats: ".svg / .qdesign",
     },
+    #[cfg(feature = "builtin-medical")]
     HubModuleSpec {
         slot_id: "medical",
         title: "医学工作台",

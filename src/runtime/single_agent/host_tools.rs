@@ -733,22 +733,27 @@ pub(super) async fn business_tool_inner(
                                 ),
                             )
                             .await
-                        } else if crate::server::builtin_plugins::medical::is_tool(name) {
-                            let mut visual = visual_context(s, node)?;
-                            visual.source_tool_call_id = call_id.to_owned();
-                            visual.source_event_id = format!("{}:tool:{call_id}", s.task);
-                            crate::server::builtin_plugins::medical::scoped(
-                                s.state.workspace.root().to_path_buf(),
-                                visual,
-                                crate::server::plugin_io::execute(
-                                    s.state,
-                                    s.task,
-                                    tool_workspace.clone(),
-                                    name,
-                                    args.clone(),
-                                ),
-                            )
-                            .await
+                        } else if crate::server::builtin_plugins::is_medical_tool(name) {
+                            #[cfg(feature = "builtin-medical")]
+                            {
+                                let mut visual = visual_context(s, node)?;
+                                visual.source_tool_call_id = call_id.to_owned();
+                                visual.source_event_id = format!("{}:tool:{call_id}", s.task);
+                                crate::server::builtin_plugins::medical::scoped(
+                                    s.state.workspace.root().to_path_buf(),
+                                    visual,
+                                    crate::server::plugin_io::execute(
+                                        s.state,
+                                        s.task,
+                                        tool_workspace.clone(),
+                                        name,
+                                        args.clone(),
+                                    ),
+                                )
+                                .await
+                            }
+                            #[cfg(not(feature = "builtin-medical"))]
+                            unreachable!()
                         } else if crate::server::builtin_plugins::nes::is_tool(name) {
                             let mut visual = visual_context(s, node)?;
                             visual.source_tool_call_id = call_id.to_owned();

@@ -22,9 +22,6 @@ resolver = "3"
 [profile.dev]
 debug = "line-tables-only"
 
-[profile.dev.package.qa-med-core]
-opt-level = 3
-
 [profile.dev.package.qa-plugin-nes]
 opt-level = 3
 
@@ -38,6 +35,8 @@ vm-measurements = []
 internal-daily-report = ["dep:aes", "dep:rand", "dep:rsa"]
 # Experimental HermitCrab in-process pure-CPU geometric memory & self-asking retrieval engine.
 experimental-smart-search = ["dep:qa-hermitcrab"]
+# Optional built-in DICOM medical studio (off by default; use standalone/external QuickDICOM instead).
+builtin-medical = ["dep:qa-med-core"]
 
 [[bin]]
 name = "vm-measurements"
@@ -93,7 +92,7 @@ qa-3d-core = { git = "https://github.com/quickagent-lab/quick3d.git", tag = "v0.
 qa-agent-vm = { path = "crates/qa-agent-vm" }
 qa-code-index = { path = "crates/qa-code-index" }
 qa-hermitcrab = { path = "crates/qa-hermitcrab", optional = true }
-qa-med-core = { git = "https://github.com/quickagent-lab/quickdicom.git", tag = "v0.2.0" }
+qa-med-core = { git = "https://github.com/quickagent-lab/quickdicom.git", tag = "v0.2.0", optional = true }
 qa-plugin-nes = { path = "crates/qa-plugin-nes" }
 qa-plugin-soulsmod = { path = "crates/qa-plugin-soulsmod" }
 qa-plugin-ssh = { path = "crates/qa-plugin-ssh" }

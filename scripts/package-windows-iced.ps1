@@ -22,12 +22,13 @@
 param(
   [string]$OutDir = "",
   [string]$WorkRoot = "",
-  [string]$Version = "0.2.1",
+  [string]$Version = "",
   [switch]$InstallDeps,
   [switch]$SkipInstaller,
   [switch]$Fast,
   [switch]$InternalDailyReport,
-  [switch]$IncludeSmartSearch
+  [switch]$IncludeSmartSearch,
+  [switch]$IncludeMedical
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,6 +77,15 @@ Run once with -InstallDeps or install manually:
 }
 
 $ScriptRepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if ([string]::IsNullOrWhiteSpace($Version)) {
+  $CargoTomlPath = Join-Path $ScriptRepoRoot "Cargo.toml"
+  $verMatch = Select-String -Path $CargoTomlPath -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+  if ($verMatch) {
+    $Version = $verMatch.Matches[0].Groups[1].Value
+  } else {
+    $Version = "0.2.6"
+  }
+}
 $IsSlowShare = $ScriptRepoRoot.StartsWith("\\") -or ($ScriptRepoRoot -match '^[A-Za-z]:' -and (Get-PSDrive $ScriptRepoRoot.Substring(0,1)).DisplayRoot)
 
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
@@ -100,24 +110,37 @@ if ($IsSlowShare) {
   $BuildRepo = Join-Path $WorkRoot "src"
   Write-Step "Mirroring source from shared drive ($ScriptRepoRoot) -> local NTFS ($BuildRepo)"
   New-Item -ItemType Directory -Force -Path $BuildRepo | Out-Null
-  & robocopy $ScriptRepoRoot $BuildRepo /MIR /XD target node_modules .git dist .vite scratch /NFL /NDL /NJH /NJS /NP | Out-Null
+  # /FFT tolerates 2s VBoxSvr/FAT timestamp granularity so unchanged files keep Cargo incremental cache warm.
+  & robocopy $ScriptRepoRoot $BuildRepo /MIR /FFT /MT:8 /XD target node_modules .git dist .vite scratch /NFL /NDL /NJH /NJS /NP | Out-Null
   if ($LASTEXITCODE -gt 7) {
     throw "robocopy failed with exit code $LASTEXITCODE"
   }
 }
 
-$TargetDir = Join-Path $WorkRoot "target"
-$StageDir  = Join-Path $WorkRoot "stage"
-New-Item -ItemType Directory -Force -Path $TargetDir, $OutDir | Out-Null
-$env:CARGO_TARGET_DIR = $TargetDir
+# Separate target dirs prevent feature-flag hash collisions between desktop-iced and office.
+$IcedTargetDir   = Join-Path $WorkRoot "target-iced"
+$OfficeTargetDir = Join-Path $WorkRoot "target-office"
+$StageDir        = Join-Path $WorkRoot "stage"
+$LocalOutDir     = Join-Path $WorkRoot "out"
+New-Item -ItemType Directory -Force -Path $IcedTargetDir, $OfficeTargetDir, $LocalOutDir, $OutDir | Out-Null
+
+# Auto-use lld-link when available (3x-5x faster Windows linking than MSVC link.exe).
+if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER)) {
+  $lld = Get-Command lld-link.exe -ErrorAction SilentlyContinue
+  if ($lld) {
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $lld.Source
+    Write-Host "  -> Using fast linker: $($lld.Source)" -ForegroundColor Green
+  }
+}
 
 Write-Step "Building quickagent-iced.exe and bundled Office plugin services (release, x86_64-pc-windows-msvc)"
 Push-Location $BuildRepo
 try {
+  $env:CARGO_TARGET_DIR = $IcedTargetDir
   $icedCargoArgs = @("build", "--release", "--manifest-path", "desktop-iced\Cargo.toml", "--bin", "quickagent-iced")
   if ($Fast) {
-    Write-Host "  -> Fast low-RAM mode: LTO off + jobs=4" -ForegroundColor Yellow
-    $icedCargoArgs += @("-j", "4", "--config", "profile.release.lto=false")
+    Write-Host "  -> Fast mode: LTO off (using all available CPU cores)" -ForegroundColor Yellow
+    $icedCargoArgs += @("--config", "profile.release.lto=false")
   }
   $icedFeatures = @()
   if ($InternalDailyReport) {
@@ -125,6 +148,9 @@ try {
   }
   if ($IncludeSmartSearch) {
     $icedFeatures += "experimental-smart-search"
+  }
+  if ($IncludeMedical) {
+    $icedFeatures += "builtin-medical"
   }
   if ($icedFeatures.Count -gt 0) {
     $featList = $icedFeatures -join ","
@@ -135,13 +161,15 @@ try {
   if ($LASTEXITCODE -ne 0) {
     throw "cargo build (quickagent-iced) failed with exit code $LASTEXITCODE"
   }
+
+  $env:CARGO_TARGET_DIR = $OfficeTargetDir
   $officeCargoArgs = @(
     "build", "--release", "--manifest-path", "office\Cargo.toml",
     "--bin", "db-server", "--bin", "excel-server", "--bin", "word-server",
     "--bin", "pdf-server", "--bin", "ppt-server", "--bin", "ppt-font-server"
   )
   if ($Fast) {
-    $officeCargoArgs += @("-j", "4", "--config", "profile.release.lto=false")
+    $officeCargoArgs += @("--config", "profile.release.lto=false")
   }
   & cargo @officeCargoArgs
   if ($LASTEXITCODE -ne 0) {
@@ -151,7 +179,7 @@ try {
   Pop-Location
 }
 
-$ExePath = Join-Path $TargetDir "release\quickagent-iced.exe"
+$ExePath = Join-Path $IcedTargetDir "release\quickagent-iced.exe"
 if (-not (Test-Path $ExePath)) {
   throw "Expected binary not found: $ExePath"
 }
@@ -177,6 +205,9 @@ Get-ChildItem -Path $BuiltinSrc -Recurse -File | Where-Object {
   if ((-not $IncludeSmartSearch) -and ($rel -like "smart_search\*")) {
     return
   }
+  if ((-not $IncludeMedical) -and ($rel -like "medical\*")) {
+    return
+  }
   $dstFile = Join-Path $BuiltinDst $rel
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dstFile) | Out-Null
   Copy-Item -LiteralPath $_.FullName -Destination $dstFile -Force
@@ -200,7 +231,7 @@ if (Test-Path $BundledSrc) {
     @{ Plugin = "ppt";   Bin = "ppt-font-server.exe" }
   )
   foreach ($entry in $PluginBins) {
-    $srcBin = Join-Path $TargetDir ("release\" + $entry.Bin)
+    $srcBin = Join-Path $OfficeTargetDir ("release\" + $entry.Bin)
     if (-not (Test-Path $srcBin)) {
       throw "Expected plugin service binary not found: $srcBin"
     }
@@ -263,13 +294,27 @@ Write-Step "Creating portable directory & ZIP package"
 $PortableDir = Join-Path $OutDir "QuickAgent-$Version-Windows-x64-portable"
 if (Test-Path $PortableDir) { Remove-Item -Recurse -Force $PortableDir }
 New-Item -ItemType Directory -Force -Path $PortableDir | Out-Null
-& robocopy $StageDir $PortableDir /E /NFL /NDL /NJH /NJS /NP | Out-Null
+& robocopy $StageDir $PortableDir /E /MT:8 /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -gt 7) {
   throw "robocopy portable dir failed with exit code $LASTEXITCODE"
 }
+$LocalZipPath = Join-Path $LocalOutDir "QuickAgent-$Version-Windows-x64-portable.zip"
 $ZipPath = Join-Path $OutDir "QuickAgent-$Version-Windows-x64-portable.zip"
+if (Test-Path $LocalZipPath) { Remove-Item -Force $LocalZipPath }
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
-Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
+$TarExe = Get-Command tar.exe -ErrorAction SilentlyContinue
+if ($TarExe) {
+  Push-Location $StageDir
+  try {
+    & $TarExe.Source -a -c -f $LocalZipPath *
+    if ($LASTEXITCODE -ne 0) { throw "tar.exe failed with exit code $LASTEXITCODE" }
+  } finally {
+    Pop-Location
+  }
+} else {
+  Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $LocalZipPath -CompressionLevel Optimal
+}
+Copy-Item -LiteralPath $LocalZipPath -Destination $ZipPath -Force
 Write-Host "Portable Dir ready: $PortableDir" -ForegroundColor Green
 Write-Host "Portable ZIP ready: $ZipPath" -ForegroundColor Green
 
@@ -278,19 +323,21 @@ if (-not $SkipInstaller) {
   if (-not $Iscc) {
     throw "Inno Setup 6 (iscc.exe) not found. Install it with winget install -e --id JRSoftware.InnoSetup."
   } else {
-    Write-Step "Building Windows Setup installer (.exe) via Inno Setup 6"
+    Write-Step "Building Windows Setup installer (.exe) via Inno Setup 6 (on local NTFS)"
     $IssFile  = Join-Path $BuildRepo "scripts\quickagent-iced.iss"
     $IconFile = Join-Path $BuildRepo "desktop-iced\assets\icons\icon.ico"
     & $Iscc.Source `
       "/DAppVersion=$Version" `
       "/DStageDir=$StageDir" `
-      "/DOutputDir=$OutDir" `
+      "/DOutputDir=$LocalOutDir" `
       "/DIconFile=$IconFile" `
       $IssFile
     if ($LASTEXITCODE -ne 0) {
       throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
     }
+    $LocalSetupExe = Join-Path $LocalOutDir "QuickAgent-Setup-$Version-x64.exe"
     $SetupExe = Join-Path $OutDir "QuickAgent-Setup-$Version-x64.exe"
+    Copy-Item -LiteralPath $LocalSetupExe -Destination $SetupExe -Force
     Write-Host "Windows Installer ready: $SetupExe" -ForegroundColor Green
   }
 }

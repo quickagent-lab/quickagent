@@ -6,6 +6,7 @@ pub(crate) mod daily_report;
 pub(crate) mod desktop;
 pub mod git;
 pub(crate) mod headless_ui;
+#[cfg(feature = "builtin-medical")]
 pub(crate) mod medical;
 pub(crate) mod nes;
 pub(crate) mod soulsmod;
@@ -33,6 +34,18 @@ pub(crate) fn daily_report_requires_approval(name: &str, args: &serde_json::Valu
     }
 }
 
+pub(crate) fn is_medical_tool(name: &str) -> bool {
+    #[cfg(feature = "builtin-medical")]
+    {
+        return medical::is_tool(name);
+    }
+    #[cfg(not(feature = "builtin-medical"))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 /// Plugin tools that need the calling task inside their handler scope (the
 /// daily report uses it to bring its page forward). Plain tools just run.
 pub(crate) async fn scoped_plugin<F: Future>(task: String, approved: bool, action: F) -> F::Output {
@@ -48,7 +61,9 @@ pub(crate) async fn scoped_plugin<F: Future>(task: String, approved: bool, actio
 
 #[allow(unused_mut)]
 pub fn packages() -> anyhow::Result<Vec<crate::server::skill_packages::Package>> {
-    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?, medical::package()?, nes::package()?, soulsmod::package()?];
+    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?, nes::package()?, soulsmod::package()?];
+    #[cfg(feature = "builtin-medical")]
+    roster.push(medical::package()?);
     if let Some(package) = studio3d::package()? {
         roster.push(package);
     }
@@ -105,6 +120,17 @@ mod tests {
             has_plugin,
             cfg!(feature = "experimental-smart-search"),
             "smart-search plugin must follow experimental-smart-search feature"
+        );
+    }
+
+    #[test]
+    fn default_roster_excludes_builtin_medical() {
+        let packages = packages().expect("builtin packages load");
+        let has_plugin = packages.iter().any(|p| p.manifest.id == "medical");
+        assert_eq!(
+            has_plugin,
+            cfg!(feature = "builtin-medical"),
+            "medical plugin must follow builtin-medical feature"
         );
     }
 }

@@ -6,6 +6,10 @@ authors = ["hahaliangchen"]
 license = "AGPL-3.0-only"
 description = "Office & Design Studio views (Word, Excel, PPT, PDF, Markdown, Design Studio, Hub) for quickagent-iced"
 
+[features]
+default = []
+builtin-medical = []
+
 [dependencies]
 excel-editor-engine = { git = "https://github.com/quickagent-lab/quickoffice.git", tag = "v0.1.1" }
 iced = { version = "0.14.0", features = ["image", "svg", "advanced", "canvas", "wgpu", "tokio", "sysinfo"] }
