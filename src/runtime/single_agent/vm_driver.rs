@@ -99,19 +99,38 @@ fn push_inline_visual(
     caption: String,
     explicit_view: bool,
 ) {
+    push_inline_visual_with_options(previews, artifact_id, caption, explicit_view, None, None);
+}
+
+fn push_inline_visual_with_options(
+    previews: &mut Vec<context_doc::InlineVisualPreview>,
+    artifact_id: &str,
+    caption: String,
+    explicit_view: bool,
+    crop: Option<crate::media::visual_artifacts::ImageCrop>,
+    detail: Option<String>,
+) {
     const MAX_INLINE_PREVIEWS: usize = 4;
     if artifact_id.trim().is_empty() {
         return;
     }
-    if let Some(existing) = previews.iter_mut().find(|p| p.artifact_id == artifact_id) {
+    if let Some(existing) = previews
+        .iter_mut()
+        .find(|p| p.artifact_id == artifact_id && p.crop == crop)
+    {
         existing.caption = caption;
         existing.explicit_view |= explicit_view;
+        if detail.is_some() {
+            existing.detail = detail;
+        }
         return;
     }
     previews.push(context_doc::InlineVisualPreview {
         artifact_id: artifact_id.to_owned(),
         caption,
         explicit_view,
+        crop,
+        detail,
     });
     if previews.len() > MAX_INLINE_PREVIEWS {
         let excess = previews.len() - MAX_INLINE_PREVIEWS;
@@ -126,12 +145,29 @@ fn collect_inline_visual_preview(
 ) {
     // 1. Explicit `vision.view_image` calls (single `artifact_id` or batch `artifact_ids`).
     if tool == "view_image" {
+        let crop = crate::media::visual_artifacts::parse_crop(result.get("crop"))
+            .ok()
+            .flatten();
+        let detail = result["detail"]
+            .as_str()
+            .filter(|d| matches!(*d, "auto" | "high" | "low"))
+            .map(str::to_owned);
+        let crop_tag = result.get("crop_meta").and_then(|meta| {
+            let px = meta.get("crop_px")?;
+            let x = px["x"].as_u64()?;
+            let y = px["y"].as_u64()?;
+            let w = px["width"].as_u64()?;
+            let h = px["height"].as_u64()?;
+            let sw = meta["source_width"].as_u64()?;
+            let sh = meta["source_height"].as_u64()?;
+            Some(format!(" | crop=({x},{y},{w}x{h}) of {sw}x{sh}"))
+        }).unwrap_or_default();
         if let Some(arr) = result["artifact_ids"].as_array() {
             for id in arr.iter().filter_map(Value::as_str) {
                 let caption = format!(
-                    "[Direct Visual Inspection via `vision.view_image` | artifact_id={id}]\nInspect these pixels directly."
+                    "[Direct Visual Inspection via `vision.view_image` | artifact_id={id}{crop_tag}]\nInspect these pixels directly."
                 );
-                push_inline_visual(previews, id, caption, true);
+                push_inline_visual_with_options(previews, id, caption, true, crop, detail.clone());
             }
             return;
         }
@@ -143,9 +179,9 @@ fn collect_inline_visual_preview(
                 _ => String::new(),
             };
             let caption = format!(
-                "[Direct Visual Inspection via `vision.view_image` | artifact_id={id}{dims}]\nInspect these pixels directly."
+                "[Direct Visual Inspection via `vision.view_image` | artifact_id={id}{dims}{crop_tag}]\nInspect these pixels directly."
             );
-            push_inline_visual(previews, id, caption, true);
+            push_inline_visual_with_options(previews, id, caption, true, crop, detail);
         }
         return;
     }

@@ -18,6 +18,7 @@ mod hub;
 pub use hub::*;
 mod pdf_studio;
 mod ppt_studio;
+mod session_cache;
 mod ssh;
 mod studio_common;
 mod studio_context;
@@ -42,6 +43,7 @@ pub use markdown_studio::*;
 pub use message::*;
 pub use pdf_studio::*;
 pub use ppt_studio::*;
+pub use session_cache::*;
 pub use ssh::*;
 pub use studio_common::*;
 pub use substates::*;
@@ -347,6 +349,7 @@ pub struct AppRuntime {
     pub chat_has_more_history: bool,
     pub chat_oldest_seq: Option<i64>,
     pub loading_earlier_chat: bool,
+    pub session_cache: SessionTranscriptCache,
     pub main_chat_polling: bool,
     pub refresh_tick_count: u64,
     pub chat_scrolled_away: bool,
@@ -1348,6 +1351,19 @@ impl AppRuntime {
             self.code_chat.blocks = Default::default();
         }
         let blocks = std::sync::Arc::make_mut(&mut self.transcript_blocks);
+        // If the tail page started mid-turn (legacy event-count pagination without
+        // explicit `turn` on assistant events), backfill the turn number carried at
+        // the end of `older` onto leading `turn == 0` assistant blocks before the
+        // first user boundary so duration badges land on the final reply.
+        if cursor.turn > 0 {
+            for blk in blocks.iter_mut() {
+                match blk {
+                    TranscriptBlock::User { .. } => break,
+                    TranscriptBlock::Assistant { turn, .. } if *turn == 0 => *turn = cursor.turn,
+                    _ => {}
+                }
+            }
+        }
         blocks.splice(0..0, older_blocks);
         if mirrored {
             self.code_chat.blocks = self.transcript_blocks.clone();
@@ -1389,7 +1405,12 @@ impl AppRuntime {
                 None => prefix,
             });
         }
-        if self.cached_plan.is_empty() {
+        // Never resurrect an earlier turn's stale plan once the loaded tail has
+        // already crossed a turn boundary or received a plan update/clear.
+        if self.cached_plan.is_empty()
+            && !self.events.saw_turn_boundary
+            && !self.events.saw_plan_event
+        {
             self.cached_plan = extract_latest_plan(&older);
         }
         if self.select_mode {

@@ -270,6 +270,209 @@ pub fn task_artifact_ids(root: &Path, task: &str) -> Result<Vec<String>> {
         .query_map([task], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
+/// Region-of-interest crop for `vision.view_image`.
+/// Values all in `[0.0, 1.0]` are treated as normalized fractions of image
+/// width/height (resolution-independent); values `> 1.0` are treated as pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub struct ImageCrop {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl ImageCrop {
+    pub fn is_normalized(self) -> bool {
+        self.x >= 0.0
+            && self.y >= 0.0
+            && self.w > 0.0
+            && self.h > 0.0
+            && self.x <= 1.0
+            && self.y <= 1.0
+            && self.w <= 1.0
+            && self.h <= 1.0
+    }
+}
+
+pub fn parse_crop(raw: Option<&Value>) -> Result<Option<ImageCrop>> {
+    let Some(val) = raw.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let (x, y, w, h) = if let Some(arr) = val.as_array() {
+        ensure!(
+            arr.len() == 4,
+            "crop array must have 4 numbers: [x, y, w, h]"
+        );
+        (
+            arr[0].as_f64().context("crop[0] (x) must be a number")?,
+            arr[1].as_f64().context("crop[1] (y) must be a number")?,
+            arr[2].as_f64().context("crop[2] (w) must be a number")?,
+            arr[3].as_f64().context("crop[3] (h) must be a number")?,
+        )
+    } else if let Some(obj) = val.as_object() {
+        let x = obj
+            .get("x")
+            .or_else(|| obj.get("left"))
+            .and_then(Value::as_f64)
+            .context("crop.x (or crop.left) must be a number")?;
+        let y = obj
+            .get("y")
+            .or_else(|| obj.get("top"))
+            .and_then(Value::as_f64)
+            .context("crop.y (or crop.top) must be a number")?;
+        let w = obj
+            .get("w")
+            .or_else(|| obj.get("width"))
+            .and_then(Value::as_f64)
+            .context("crop.w (or crop.width) must be a number")?;
+        let h = obj
+            .get("h")
+            .or_else(|| obj.get("height"))
+            .and_then(Value::as_f64)
+            .context("crop.h (or crop.height) must be a number")?;
+        (x, y, w, h)
+    } else {
+        anyhow::bail!("crop must be {{ x, y, w, h }} or [x, y, w, h]");
+    };
+    ensure!(
+        x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite(),
+        "crop coordinates must be finite numbers"
+    );
+    ensure!(
+        x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0,
+        "crop requires x >= 0, y >= 0, w > 0, h > 0"
+    );
+    Ok(Some(ImageCrop { x, y, w, h }))
+}
+
+/// Resolve a crop rect into clamped source pixel coordinates `(x, y, width, height)`.
+/// When cropping a `user_attachment` that was downscaled for preview (`visual_w x visual_h`),
+/// pixel coordinates that fit inside the preview dimensions are scaled proportionally onto the
+/// full-resolution original (`src_w x src_h`). Normalized `[0..1]` coordinates map directly.
+pub fn resolve_crop_pixels(
+    crop: ImageCrop,
+    src_w: u32,
+    src_h: u32,
+    visual_w: u32,
+    visual_h: u32,
+) -> Result<(u32, u32, u32, u32)> {
+    ensure!(src_w > 0 && src_h > 0, "source image has zero dimensions");
+    let (fx, fy, fw, fh) = if crop.is_normalized() {
+        (
+            crop.x * f64::from(src_w),
+            crop.y * f64::from(src_h),
+            crop.w * f64::from(src_w),
+            crop.h * f64::from(src_h),
+        )
+    } else {
+        let scale_x = if visual_w > 0
+            && visual_w < src_w
+            && (crop.x + crop.w) <= f64::from(visual_w) + 1.0
+        {
+            f64::from(src_w) / f64::from(visual_w)
+        } else {
+            1.0
+        };
+        let scale_y = if visual_h > 0
+            && visual_h < src_h
+            && (crop.y + crop.h) <= f64::from(visual_h) + 1.0
+        {
+            f64::from(src_h) / f64::from(visual_h)
+        } else {
+            1.0
+        };
+        (
+            crop.x * scale_x,
+            crop.y * scale_y,
+            crop.w * scale_x,
+            crop.h * scale_y,
+        )
+    };
+    let x = (fx.floor().max(0.0) as u32).min(src_w.saturating_sub(1));
+    let y = (fy.floor().max(0.0) as u32).min(src_h.saturating_sub(1));
+    let max_w = src_w.saturating_sub(x).max(1);
+    let max_h = src_h.saturating_sub(y).max(1);
+    let w = (fw.ceil().max(1.0) as u32).min(max_w);
+    let h = (fh.ceil().max(1.0) as u32).min(max_h);
+    Ok((x, y, w, h))
+}
+
+/// Load the highest-resolution source image backing an authorized visual artifact.
+/// For `user_attachment` artifacts, prefers the untouched original uploaded file so
+/// regional crops recover full 4K/Retina pixels that were downscaled in the preview copy.
+pub fn read_source_image(
+    root: &Path,
+    task: &str,
+    id: &str,
+) -> Result<(Value, image::DynamicImage)> {
+    let (artifact, bytes) = read(root, task, id)?;
+    if artifact["source"] == "user_attachment"
+        && let Some(attachment_id) = artifact["attachment"]["attachmentId"].as_str()
+        && let Ok(orig) = crate::media::attachments::read_original_image(root, attachment_id)
+    {
+        return Ok((artifact, orig));
+    }
+    let img = decode(&bytes)?;
+    Ok((artifact, img))
+}
+
+/// Crop an artifact in memory directly from its full-resolution source and encode
+/// it crisply (lossless PNG for small/medium crops, high-quality JPEG q92 for large
+/// opaque crops) within the model input pixel and byte budgets.
+pub fn encode_cropped_visual(
+    root: &Path,
+    task: &str,
+    id: &str,
+    crop: ImageCrop,
+) -> Result<(String, Vec<u8>, Value)> {
+    let (artifact, img) = read_source_image(root, task, id)?;
+    let (src_w, src_h) = img.dimensions();
+    let visual_w = artifact["width"].as_u64().unwrap_or(u64::from(src_w)) as u32;
+    let visual_h = artifact["height"].as_u64().unwrap_or(u64::from(src_h)) as u32;
+    let (cx, cy, cw, ch) = resolve_crop_pixels(crop, src_w, src_h, visual_w, visual_h)?;
+    let mut region = img.crop_imm(cx, cy, cw, ch);
+    if u64::from(region.width()) * u64::from(region.height()) > MAX_INPUT_PIXELS {
+        region = region.thumbnail(2000, 2000);
+    }
+    let (out_w, out_h) = region.dimensions();
+    let has_transparency = region.color().has_alpha()
+        && region.to_rgba8().pixels().any(|p| p.0[3] < 255);
+    let mut png = Vec::new();
+    region.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
+    const PNG_LOSSLESS_CAP: usize = 512 * 1024;
+    let (mime, mut bytes) = if !has_transparency && png.len() > PNG_LOSSLESS_CAP {
+        let rgb = region.to_rgb8();
+        let mut jpg = Vec::with_capacity(png.len() / 3);
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 92);
+        if enc.encode_image(&rgb).is_ok() && jpg.len() < png.len() {
+            ("image/jpeg".to_owned(), jpg)
+        } else {
+            ("image/png".to_owned(), png)
+        }
+    } else {
+        ("image/png".to_owned(), png)
+    };
+    while bytes.len() > MAX_INPUT_BYTES && (region.width() > 1 || region.height() > 1) {
+        region = region.thumbnail((region.width() * 3 / 4).max(1), (region.height() * 3 / 4).max(1));
+        bytes.clear();
+        region.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)?;
+    }
+    ensure!(
+        bytes.len() <= MAX_INPUT_BYTES,
+        "cropped visual image exceeds the 8 MiB per-image budget"
+    );
+    let meta = json!({
+        "source_width": src_w,
+        "source_height": src_h,
+        "crop_px": { "x": cx, "y": cy, "width": cw, "height": ch },
+        "output_width": out_w,
+        "output_height": out_h,
+        "mime_type": mime,
+        "bytes": bytes.len(),
+    });
+    Ok((mime, bytes, meta))
+}
+
 /// Encode at dispatch, keeping persistent state and SSE free of base64 copies.
 pub fn image_block(
     root: &Path,
@@ -298,7 +501,8 @@ pub fn image_block(
         bytes.len() <= MAX_INPUT_BYTES,
         "encoded visual image exceeds the 8 MiB per-image budget"
     );
-    let block = json!({"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",STANDARD.encode(&bytes)),"detail":"auto"}});
+    let detail = if original { "high" } else { "auto" };
+    let block = json!({"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",STANDARD.encode(&bytes)),"detail":detail}});
     let mut sent = artifact;
     sent["input_width"] = json!(width);
     sent["input_height"] = json!(height);

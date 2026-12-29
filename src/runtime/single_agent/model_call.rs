@@ -794,6 +794,38 @@ fn append_ephemeral_visual_tail(
     }
     let mut parts = Vec::with_capacity(inline_visuals.len() * 2);
     for preview in inline_visuals {
+        let detail = preview
+            .detail
+            .as_deref()
+            .unwrap_or(if preview.crop.is_some() { "high" } else { "auto" });
+        if let Some(crop) = preview.crop {
+            match crate::media::visual_artifacts::encode_cropped_visual(
+                s.state.workspace.root(),
+                s.task,
+                &preview.artifact_id,
+                crop,
+            ) {
+                Ok((wire_mime, wire_bytes, _)) => {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&wire_bytes);
+                    parts.push(json!({"type": "text", "text": preview.caption}));
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:{wire_mime};base64,{b64}"),
+                            "detail": detail
+                        }
+                    }));
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        artifact_id = %preview.artifact_id,
+                        error = %err,
+                        "skipping unreadable cropped ephemeral inline visual preview"
+                    );
+                }
+            }
+            continue;
+        }
         match crate::media::visual_artifacts::read(
             s.state.workspace.root(),
             s.task,
@@ -806,14 +838,18 @@ fn append_ephemeral_visual_tail(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("image/png");
-                let (wire_mime, wire_bytes) = encode_inline_visual_for_model(raw_mime, &bytes);
+                let (wire_mime, wire_bytes) = if detail == "high" && bytes.len() <= 512 * 1024 {
+                    (raw_mime.to_owned(), std::borrow::Cow::Borrowed(bytes.as_slice()))
+                } else {
+                    encode_inline_visual_for_model(raw_mime, &bytes)
+                };
                 let b64 = base64::engine::general_purpose::STANDARD.encode(wire_bytes.as_ref());
                 parts.push(json!({"type": "text", "text": preview.caption}));
                 parts.push(json!({
                     "type": "image_url",
                     "image_url": {
                         "url": format!("data:{wire_mime};base64,{b64}"),
-                        "detail": "auto"
+                        "detail": detail
                     }
                 }));
             }
@@ -2250,6 +2286,8 @@ mod tests {
             artifact_id: artifact_id.clone(),
             caption: "[Live Canvas Preview] BEFORE | AFTER".into(),
             explicit_view: false,
+            crop: None,
+            detail: None,
         });
 
         // 1. OpenAI Responses API -> MUST omit ephemeral trailing `user` image block so

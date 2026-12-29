@@ -469,6 +469,16 @@ impl QuickAgentApp {
             Message::SelectFlowTurn(t) => {
                 self.state.flow.selected_turn = t;
                 self.state.flow.selected_frame_id = None;
+                if let Some(target_turn) = t
+                    && self.state.chat_has_more_history
+                    && !self.state.loaded_turns_set().contains(&target_turn)
+                {
+                    let needed = self
+                        .state
+                        .oldest_loaded_turn()
+                        .map_or(6, |oldest| oldest.saturating_sub(target_turn).max(1));
+                    return self.load_earlier_turns(needed);
+                }
                 Task::none()
             }
             Message::SelectFlowFrame(id) => {

@@ -369,8 +369,8 @@ impl QuickAgentApp {
                 if page.reset {self.state.code_chat.reset_history();}
                 let task=self.update(Message::CodeChatEventsLoaded {task_id,events:page.events});
                 if let Some(metrics)=page.metrics {
-                    self.state.code_chat.events.restore_metrics(metrics);
                     self.state.code_chat.cached_context=metrics.context;
+                    self.state.code_chat.events.restore_metrics(metrics);
                 }
                 task
             }

@@ -465,11 +465,48 @@ fn apply(
     )?;
     tx.commit()?;
     let mut out = match (updated, added) {
-        (Some(step), _) => json!({"step":step,"completed":completed,"total":total}),
+        (Some(step), _) => {
+            let mut val = json!({"step":step,"completed":completed,"total":total});
+            if step.parent_id.is_none()
+                && step.status == Status::InProgress
+                && !steps
+                    .iter()
+                    .any(|c| c.parent_id.as_deref() == Some(step.id.as_str()))
+            {
+                val["hint"] = json!(format!(
+                    "When `{}` expands into 2+ concrete files, fixes, or checks, call plan.add_substeps({{ parent_id: \"{}\", steps: [...] }}) to track granular progress live.",
+                    step.id, step.id
+                ));
+            } else if let Some(pid) = step.parent_id.as_deref()
+                && step.status == Status::Done
+                && steps
+                    .iter()
+                    .filter(|c| c.parent_id.as_deref() == Some(pid))
+                    .all(|c| c.status == Status::Done)
+                && steps
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .is_some_and(|p| p.status != Status::Done)
+            {
+                val["hint"] = json!(format!(
+                    "All sub-steps under `{pid}` are done; call plan.update({{ id: \"{pid}\", status: \"done\" }}) when the phase is verified."
+                ));
+            }
+            val
+        }
         (None, Some(added)) => {
             json!({"steps":steps,"added":added,"completed":completed,"total":total})
         }
-        (None, None) => json!({"steps":steps,"completed":completed,"total":total}),
+        (None, None) => {
+            let mut val = json!({"steps":steps,"completed":completed,"total":total});
+            let has_children = steps.iter().any(|s| s.parent_id.is_some());
+            if steps.len() >= 2 && !has_children {
+                val["hint"] = json!(
+                    "As you enter a broad top-level phase that splits into 2+ concrete sub-tasks/files/checks, call plan.add_substeps({ parent_id, steps }) to expose granular progress; close every finished step before your final reply."
+                );
+            }
+            val
+        }
     };
     if let Some(facts) = pinned_facts {
         out["pinned_facts"] = json!(facts);
@@ -991,6 +1028,66 @@ mod tests {
         assert!(rendered.contains("201 anydoc 18133 uses Python 3.12 venv"), "{rendered}");
         assert!(rendered.contains("Do not pip install into system python3.10"), "{rendered}");
         assert!(format_turn_plan_for_context(&root, "t", 2).is_none());
+        drop(conn);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn substep_and_parent_close_hints_appear_on_tool_outputs() {
+        let (root, mut conn) = setup();
+        let created = apply(
+            &mut conn,
+            "t",
+            1,
+            "plan_set",
+            &json!({"steps":[
+                {"id":"p1","title":"Investigate","status":"pending"},
+                {"id":"p2","title":"Implement","status":"pending"}
+            ]}),
+        )
+        .unwrap();
+        assert!(
+            created["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("plan.add_substeps")),
+            "flat multi-step plan should nudge plan.add_substeps"
+        );
+        let started = apply(
+            &mut conn,
+            "t",
+            1,
+            "plan_update",
+            &json!({"id":"p1","status":"in_progress"}),
+        )
+        .unwrap();
+        assert!(
+            started["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("plan.add_substeps") && h.contains("p1")),
+            "starting a top-level step without children should nudge plan.add_substeps"
+        );
+        apply(
+            &mut conn,
+            "t",
+            1,
+            "plan_add_substeps",
+            &json!({"parent_id":"p1","steps":[{"id":"p1a","title":"Read","status":"in_progress"}]}),
+        )
+        .unwrap();
+        let closed_child = apply(
+            &mut conn,
+            "t",
+            1,
+            "plan_update",
+            &json!({"id":"p1a","status":"done"}),
+        )
+        .unwrap();
+        assert!(
+            closed_child["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("p1") && h.contains("done")),
+            "completing the last substep should nudge closing the parent"
+        );
         drop(conn);
         std::fs::remove_dir_all(root).unwrap();
     }

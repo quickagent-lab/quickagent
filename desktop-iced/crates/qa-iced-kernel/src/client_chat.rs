@@ -226,6 +226,25 @@ impl KernelClient {
         self.get_task_events_page(task_id, None, None, Some(limit))
     }
 
+    pub fn get_task_events_turns(
+        &self,
+        task_id: &str,
+        before_seq: Option<i64>,
+        turns: usize,
+    ) -> Result<EventsPage> {
+        let page = self
+            .bridge
+            .get_task_events_page_with_turns(task_id, None, before_seq, None, Some(turns))?;
+        Ok(EventsPage {
+            metrics: page.metrics,
+            events: page.events.into_iter().map(decode_event).collect::<Result<_>>()?,
+            reset: page.reset,
+            high_water: page.high_water,
+            has_more: page.has_more,
+            oldest_seq: page.oldest_seq,
+        })
+    }
+
     pub fn get_task_events_page(
         &self,
         task_id: &str,

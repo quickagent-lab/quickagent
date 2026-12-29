@@ -847,7 +847,21 @@ fn history_events(
     limit: Option<usize>,
     include_debug: bool,
 ) -> anyhow::Result<(Vec<HttpEvent>, Option<i64>, bool, Option<i64>)> {
+    history_events_paged(conn, task_id, before_seq, limit, None, include_debug)
+}
+
+fn history_events_paged(
+    conn: &mut rusqlite::Connection,
+    task_id: &str,
+    before_seq: Option<i64>,
+    limit: Option<usize>,
+    turns: Option<usize>,
+    include_debug: bool,
+) -> anyhow::Result<(Vec<HttpEvent>, Option<i64>, bool, Option<i64>)> {
     use std::collections::HashSet;
+    /// Safety ceiling for a single turn-aligned page so a pathological mega-turn
+    /// cannot exhaust memory while still keeping ordinary multi-hundred-step turns whole.
+    const MAX_TURN_PAGE_EVENTS: usize = 10_000;
     let mut ended = HashSet::new();
     let mut delivered = HashSet::new();
     let mut snapshots = HashSet::new();
@@ -856,6 +870,8 @@ fn history_events(
     let mut output: Vec<HttpEvent> = Vec::new();
     let mut backfill = Vec::<(i64, String)>::new();
     let mut has_more = false;
+    let mut turns_included: usize = 0;
+    let mut pending_legacy_user_boundary = false;
 
     let high_water: Option<i64> = conn
         .query_row(
@@ -899,7 +915,21 @@ fn history_events(
             let payload: Option<String> = row.get(3)?;
             let surface_op: Option<String> = row.get(4)?;
 
-            if let Some(lim) = limit
+            if pending_legacy_user_boundary && kind != "turn/start" {
+                turns_included += 1;
+                pending_legacy_user_boundary = false;
+            }
+
+            if let Some(turn_lim) = turns {
+                let hit_turn_budget = turns_included >= turn_lim && unmatched_calls.is_empty();
+                let hit_hard_cap = output.len() >= MAX_TURN_PAGE_EVENTS
+                    && (unmatched_calls.is_empty()
+                        || output.len() >= MAX_TURN_PAGE_EVENTS + MAX_PAIR_LOOKBACK);
+                if hit_turn_budget || hit_hard_cap {
+                    has_more = true;
+                    break;
+                }
+            } else if let Some(lim) = limit
                 && output.len() >= lim
                 && (unmatched_calls.is_empty() || output.len() >= lim + MAX_PAIR_LOOKBACK)
             {
@@ -936,7 +966,7 @@ fn history_events(
                 }
             }
 
-            if limit.is_some() {
+            if limit.is_some() || turns.is_some() {
                 if kind == "tool/result" {
                     if let Some(cid) = tool_call_id_in_raw(&raw) {
                         unmatched_calls.insert(cid);
@@ -945,6 +975,15 @@ fn history_events(
                     && let Some(cid) = tool_call_id_in_raw(&raw)
                 {
                     unmatched_calls.remove(&cid);
+                }
+            }
+
+            if turns.is_some() {
+                if kind == "turn/start" {
+                    turns_included += 1;
+                    pending_legacy_user_boundary = false;
+                } else if kind == "user/message" {
+                    pending_legacy_user_boundary = true;
                 }
             }
 
@@ -1030,12 +1069,13 @@ pub async fn get_events(
     Path(task_id): Path<String>,
     Query(query): Query<GetEventsQuery>,
 ) -> impl IntoResponse {
-    match read_task_events_page(
+    match read_task_events_page_with_turns(
         &state,
         task_id,
         query.after_seq,
         query.before_seq,
         query.limit,
+        query.turns,
         query.include_debug,
     )
     .await
@@ -1060,12 +1100,13 @@ pub struct TaskEventsPage {
     pub oldest_seq: Option<i64>,
 }
 
-pub(crate) async fn read_task_events_page(
+pub(crate) async fn read_task_events_page_with_turns(
     state: &AgentServiceState,
     task_id: String,
     after_seq: Option<i64>,
     before_seq: Option<i64>,
     limit: Option<usize>,
+    turns: Option<usize>,
     include_debug: bool,
 ) -> anyhow::Result<TaskEventsPage> {
     let root = state.workspace.root().to_path_buf();
@@ -1075,14 +1116,26 @@ pub(crate) async fn read_task_events_page(
             incremental_events(&mut conn, &task_id, after_seq, include_debug)?
         } else {
             let clean_limit = limit.filter(|&l| l > 0);
-            let (events, high_water, has_more, oldest_seq) =
-                history_events(&mut conn, &task_id, before_seq, clean_limit, include_debug)?;
+            let clean_turns = turns.filter(|&t| t > 0);
+            let (events, high_water, has_more, oldest_seq) = history_events_paged(
+                &mut conn,
+                &task_id,
+                before_seq,
+                clean_limit,
+                clean_turns,
+                include_debug,
+            )?;
             (events, false, high_water, has_more, oldest_seq)
         };
         let metrics = if reset || (before_seq.is_none() && after_seq.is_none()) {
             let through = high_water.or_else(|| events.last().map(|e| e.seq)).unwrap_or(-1);
             match crate::context::session_history::tree::store::metrics(&conn, &task_id, through)? {
-                Some(metrics) => Some(metrics),
+                Some(mut metrics) => {
+                    if metrics.turn_ranges.is_empty() {
+                        metrics.turn_ranges = history_metrics::read_turn_ranges(&conn, &task_id, through)?;
+                    }
+                    Some(metrics)
+                }
                 None => Some(history_metrics::read(&conn, &task_id, through)?),
             }
         } else {

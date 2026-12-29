@@ -146,6 +146,7 @@ impl QuickAgentApp {
                 Err(e) => self.notify_toast(e, true),
             },
             Message::RewindDone(tid, Ok(prefill)) => {
+                self.state.invalidate_session_cache(&tid);
                 self.state
                     .prompt_queues
                     .retain(|(_, session), _| session != &tid);
@@ -162,6 +163,7 @@ impl QuickAgentApp {
                     self.update(Message::RefreshTick),
                 ];
                 if self.state.active_task_id.as_deref() == Some(tid.as_str()) {
+                    self.state.reset_chat_history();
                     if !prefill.is_empty() {
                         self.state.set_draft(prefill);
                     }

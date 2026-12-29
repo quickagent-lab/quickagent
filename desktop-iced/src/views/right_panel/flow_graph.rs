@@ -651,11 +651,25 @@ pub fn view_flow_canvas<'a>(
     let ochre = rgba(p.ochre);
 
     let turns = build_flow_turns(app);
-    let shown = app
+    let mut all_turn_numbers: std::collections::BTreeSet<usize> = turns.iter().map(|g| g.turn).collect();
+    for &t in app.events.turn_ranges.keys() {
+        if t > 0 {
+            all_turn_numbers.insert(t);
+        }
+    }
+    let selected_unloaded_turn = app
         .flow
         .selected_turn
-        .and_then(|t| turns.iter().find(|g| g.turn == t))
-        .or_else(|| turns.last());
+        .filter(|t| all_turn_numbers.contains(t) && !turns.iter().any(|g| g.turn == *t));
+    let shown = if selected_unloaded_turn.is_some() {
+        None
+    } else {
+        app.flow
+            .selected_turn
+            .and_then(|t| turns.iter().find(|g| g.turn == t))
+            .or_else(|| turns.last())
+    };
+    let active_turn_num = selected_unloaded_turn.or_else(|| shown.map(|s| s.turn));
 
     // Top bar matching React `FlowView.tsx`
     let mut top_bar = row![
@@ -668,12 +682,12 @@ pub fn view_flow_canvas<'a>(
     .spacing(10)
     .align_y(Alignment::Center);
 
-    if !turns.is_empty() {
+    if !all_turn_numbers.is_empty() {
         let mut picker = row![].spacing(4).align_y(Alignment::Center);
-        for g in &turns {
-            let active = shown.is_some_and(|s| s.turn == g.turn);
-            let archive = app.flow.turn_statuses.iter().find(|item| item.turn == g.turn);
-            let mut picker_label = row![text(format!("第 {} 轮", g.turn))]
+        for turn_num in &all_turn_numbers {
+            let active = active_turn_num == Some(*turn_num);
+            let archive = app.flow.turn_statuses.iter().find(|item| item.turn == *turn_num);
+            let mut picker_label = row![text(format!("第 {turn_num} 轮"))]
                 .spacing(5)
                 .align_y(Alignment::Center);
             if let Some(archive) = archive {
@@ -703,7 +717,7 @@ pub fn view_flow_canvas<'a>(
                         if active { p.brand_ink } else { ink2 },
                         capsule_cut_radius(),
                     ))
-                    .on_press(Message::SelectFlowTurn(Some(g.turn))),
+                    .on_press(Message::SelectFlowTurn(Some(*turn_num))),
             );
         }
         // Let the status and action controls take their natural width before sizing the picker.
@@ -836,13 +850,22 @@ pub fn view_flow_canvas<'a>(
     }
 
     let Some(turn_group) = shown else {
+        let empty_label = if let Some(t) = selected_unloaded_turn {
+            if app.loading_earlier_chat {
+                format!("正在按需加载第 {t} 轮执行流程…")
+            } else {
+                format!("第 {t} 轮尚未加载，点击上方轮次按钮按需拉取")
+            }
+        } else {
+            "当前会话暂无可展示的执行流程".into()
+        };
         return container(
             column![
                 top_bar,
                 container(
                     column![
                         ui_icon(UiIcon::Doc, 26.0, ink3),
-                        text("当前会话暂无可展示的执行流程")
+                        text(empty_label)
                             .size(13.0)
                             .shaping(text::Shaping::Advanced)
                             .color(ink3),

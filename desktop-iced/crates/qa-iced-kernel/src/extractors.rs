@@ -149,26 +149,31 @@ fn parse_plan_steps_array(arr: &[Value]) -> Vec<PlanStepItem> {
     top.into_iter().map(|(_, item)| item).collect()
 }
 
-pub fn extract_latest_plan(events: &[AgentEventItem]) -> Vec<PlanStepItem> {
+/// Extract the latest plan decision within `events`:
+/// - `Some(steps)` when a `plan/updated` / `task/plan` event (including an explicit empty clear)
+///   or a turn boundary (`turn/start` / `user/message`) is encountered.
+/// - `None` when `events` contains neither a plan event nor a turn boundary.
+pub fn extract_latest_plan_state(events: &[AgentEventItem]) -> Option<Vec<PlanStepItem>> {
     for ev in events.iter().rev() {
-        if ev.event_type == "turn/start" {
+        if ev.event_type == "turn/start" || ev.event_type == "user/message" {
             // A new turn has started without emitting its own plan yet;
-            // do not resurface the previous turn's completed plan card.
-            return Vec::new();
+            // do not resurface an earlier turn's plan card.
+            return Some(Vec::new());
         }
         if ev.event_type == "plan/updated" || ev.event_type == "task/plan" {
             let steps_arr = ev.data["steps"]
                 .as_array()
                 .or_else(|| ev.data["plan"]["steps"].as_array());
             if let Some(arr) = steps_arr {
-                let items = parse_plan_steps_array(arr);
-                if !items.is_empty() {
-                    return items;
-                }
+                return Some(parse_plan_steps_array(arr));
             }
         }
     }
-    Vec::new()
+    None
+}
+
+pub fn extract_latest_plan(events: &[AgentEventItem]) -> Vec<PlanStepItem> {
+    extract_latest_plan_state(events).unwrap_or_default()
 }
 
 #[allow(dead_code)]

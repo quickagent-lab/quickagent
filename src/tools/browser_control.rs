@@ -384,7 +384,7 @@ pub fn definitions() -> Vec<Value> {
         json!({"name":"browser_tabs","description":"List task-owned browser tabs and the active target.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"browser_switch_tab","description":"Activate an existing task-owned tab by target_id. Call browser_read for fresh element refs.","inputSchema":{"type":"object","required":["target_id"],"properties":{"target_id":{"type":"string"}}}}),
         json!({"name":"browser_close","description":"Explicitly close this task's controlled browser session. Completed visible sessions remain open until this is called or a replacement page is opened.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"view_image","description":"Attach one or more host-issued visual artifact_id(s) directly to the next model turn for native multimodal inspection (up to 4 images per call). No arbitrary filesystem paths.","inputSchema":{"type":"object","properties":{"artifact_id":{"type":"string"},"artifact_ids":{"type":"array","items":{"type":"string"},"maxItems":4},"original":{"type":"boolean"},"checked_goal":{"type":"string"}}}}),
+        json!({"name":"view_image","description":"Attach one or more host-issued visual artifact_id(s) directly to the next model turn for native multimodal inspection (up to 4 images per call). Optional `crop` zooms directly into a region from full-resolution source pixels in memory with detail='high' (normalized 0..1 `{x,y,w,h}` or `[x,y,w,h]`, or pixel coords). No arbitrary filesystem paths.","inputSchema":{"type":"object","properties":{"artifact_id":{"type":"string"},"artifact_ids":{"type":"array","items":{"type":"string"},"maxItems":4},"crop":{"description":"Optional region to crop and zoom at high detail: { x, y, w, h } (or width/height) or [x, y, w, h]. Normalized 0..1 coordinates recommended.","oneOf":[{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"},"left":{"type":"number"},"top":{"type":"number"}}},{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4}]},"detail":{"type":"string","enum":["auto","high","low"]},"original":{"type":"boolean"},"checked_goal":{"type":"string"}}}}),
     ];
     for definition in &mut definitions {
         if definition["name"] == "view_image" {
@@ -430,10 +430,20 @@ pub async fn execute_scoped_with_project(
     args: &Value,
 ) -> Result<Value> {
     if name == "view_image" {
+        let crop = crate::media::visual_artifacts::parse_crop(args.get("crop"))?;
+        let requested_detail = args["detail"]
+            .as_str()
+            .filter(|d| matches!(*d, "auto" | "high" | "low"))
+            .map(str::to_owned)
+            .or_else(|| (crop.is_some() || args["original"] == true).then(|| "high".to_owned()));
         if let Some(arr) = args["artifact_ids"].as_array() {
             ensure!(
                 !arr.is_empty() && arr.len() <= 4,
                 "artifact_ids must contain between 1 and 4 artifact IDs"
+            );
+            ensure!(
+                crop.is_none() || arr.len() == 1,
+                "crop requires a single artifact_id (or a 1-element artifact_ids array); call view_image once per cropped region"
             );
             let mut ids = Vec::with_capacity(arr.len());
             let mut artifacts = Vec::with_capacity(arr.len());
@@ -446,7 +456,7 @@ pub async fn execute_scoped_with_project(
                 ids.push(id.to_owned());
                 artifacts.push(viewed["visual_artifact"].clone());
             }
-            return Ok(json!({
+            let mut out = json!({
                 "captured": true,
                 "artifact_id": ids[0],
                 "artifact_ids": ids,
@@ -454,19 +464,51 @@ pub async fn execute_scoped_with_project(
                 "visual_artifacts": artifacts,
                 "view_original": args["original"] == true,
                 "guidance": "Images are attached directly to your next model turn for native visual inspection."
-            }));
+            });
+            if let Some(crop_spec) = crop {
+                let (_, _, crop_meta) = crate::media::visual_artifacts::encode_cropped_visual(
+                    workspace.root(),
+                    context.task_id(),
+                    &ids[0],
+                    crop_spec,
+                )?;
+                out["crop"] = json!(crop_spec);
+                out["crop_meta"] = crop_meta;
+            }
+            if let Some(detail) = requested_detail {
+                out["detail"] = json!(detail);
+            }
+            return Ok(out);
         }
+        let id = args["artifact_id"]
+            .as_str()
+            .context("artifact_id or artifact_ids is required")?;
         let mut result = crate::media::visual_artifacts::view(
             workspace.root(),
             context,
-            args["artifact_id"]
-                .as_str()
-                .context("artifact_id or artifact_ids is required")?,
+            id,
         )?;
         result["view_original"] = json!(args["original"] == true);
-        result["guidance"] = json!(
-            "Image is attached directly to your next model turn for native visual inspection."
-        );
+        if let Some(crop_spec) = crop {
+            let (_, _, crop_meta) = crate::media::visual_artifacts::encode_cropped_visual(
+                workspace.root(),
+                context.task_id(),
+                id,
+                crop_spec,
+            )?;
+            result["crop"] = json!(crop_spec);
+            result["crop_meta"] = crop_meta;
+            result["guidance"] = json!(
+                "Cropped high-detail region (from full-resolution source pixels) is attached directly to your next model turn for native visual inspection."
+            );
+        } else {
+            result["guidance"] = json!(
+                "Image is attached directly to your next model turn for native visual inspection."
+            );
+        }
+        if let Some(detail) = requested_detail {
+            result["detail"] = json!(detail);
+        }
         return Ok(result);
     }
     ensure!(

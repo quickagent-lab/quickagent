@@ -70,7 +70,7 @@ pub(super) fn leaf(name: &str) -> String {
         clean
     }
 }
-pub(super) fn path(root: &FsPath, id: &str) -> Result<PathBuf> {
+pub(crate) fn path(root: &FsPath, id: &str) -> Result<PathBuf> {
     let hash = id
         .strip_prefix("sha256:")
         .context("invalid attachment reference")?;
@@ -483,7 +483,7 @@ pub fn model_content(root: &FsPath, task: &str, turn: usize, expanded: &str) -> 
             let artifact = image_artifact(root, task, &receipt, turn)?;
             info["image_artifact_id"] = json!(artifact);
             info["instruction"] = json!(format!(
-                "Call vision.view_image({{ artifact_id: \"{artifact}\" }}) inside run_js to inspect the actual image directly with the user's request. If a local workspace tool or script (such as design.import_image or local cropping) needs a file path, call attachments.read_attachment({{ attachment_id: \"{id}\", save_to: \"<relative_workspace_path>\" }}) to export a copy safely into the workspace—never guess internal attachment paths or probe local HTTP URLs. Do not infer its contents from the filename."
+                "Call vision.view_image({{ artifact_id: \"{artifact}\" }}) inside run_js to inspect the actual image directly with the user's request. If small text or dense UI details are hard to read in a large screenshot, zoom in directly with vision.view_image({{ artifact_id: \"{artifact}\", crop: {{ x, y, w, h }} }}) using normalized 0..1 coordinates (crops full-resolution original pixels in memory at detail='high')—do NOT export temporary images or write Python/PIL/tesseract OCR scripts just to read an image. Only call attachments.read_attachment({{ attachment_id: \"{id}\", save_to: \"<relative_workspace_path>\" }}) when a workspace tool genuinely needs a file path (e.g. design.import_image or embedding into a document)—never guess internal attachment paths or probe local HTTP URLs. Do not infer its contents from the filename."
             ));
         } else {
             let file_name = r["name"].as_str().unwrap_or("attachment");
@@ -545,6 +545,26 @@ pub fn model_content(root: &FsPath, task: &str, turn: usize, expanded: &str) -> 
     }
     Ok(out)
 }
+/// Decode an original uploaded image attachment at full resolution with EXIF
+/// orientation applied, bypassing the 2048px preview downscale used for whole-image
+/// thumbnails so `vision.view_image({ artifact_id, crop })` stays razor-sharp.
+pub(crate) fn read_original_image(root: &FsPath, attachment_id: &str) -> Result<image::DynamicImage> {
+    use image::ImageDecoder;
+    let file_path = path(root, attachment_id)?;
+    let bytes = std::fs::read(&file_path)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_BYTES,
+        "original image attachment is empty or exceeds budget"
+    );
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
+
 // Keep the source image intact; a separately indexed, bounded visual copy fits
 // the shared strict image-input limits before any model call. Shared with
 // `register_image`, which reads a local file instead of an upload.

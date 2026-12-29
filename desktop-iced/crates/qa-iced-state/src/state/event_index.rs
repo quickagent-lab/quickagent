@@ -16,6 +16,13 @@ pub struct EventIndex {
     pub turn_end_time: Option<i64>,
     /// Per-turn start/end timestamps used to render historical duration badges.
     pub turn_ranges: BTreeMap<usize, (i64, Option<i64>)>,
+    /// Whether the currently loaded event window already saw a turn boundary
+    /// (`turn/start` or `user/message`). When true, earlier paginated pages belong
+    /// strictly to older turns and must never resurrect their stale task plans.
+    pub saw_turn_boundary: bool,
+    /// Whether the currently loaded event window saw any `plan/updated` / `task/plan`
+    /// event (including an explicit empty clear `steps: []`).
+    pub saw_plan_event: bool,
     pub(super) has_session_metrics: bool,
 }
 
@@ -72,10 +79,12 @@ impl EventIndex {
         self.note_turn_range(event);
         match event.event_type.as_str() {
             "turn/start" | "user/message" => {
+                self.saw_turn_boundary = true;
                 self.turn_start_time = Some(event.time);
                 self.turn_end_time = None;
             }
             "turn/end" => self.turn_end_time = Some(event.time),
+            "plan/updated" | "task/plan" => self.saw_plan_event = true,
             _ => {}
         }
         self.last_time = Some(event.time);
@@ -86,6 +95,15 @@ impl EventIndex {
     pub fn restore_metrics(&mut self, metrics: HistoryMetrics) {
         self.turn_start_time = metrics.turn_start_time;
         self.turn_end_time = metrics.turn_end_time;
+        for (turn, (start, end)) in metrics.turn_ranges {
+            let entry = self.turn_ranges.entry(turn).or_insert((start, end));
+            if entry.0 <= 0 && start > 0 {
+                entry.0 = start;
+            }
+            if entry.1.is_none() && end.is_some() {
+                entry.1 = end;
+            }
+        }
         self.has_session_metrics = true;
     }
 

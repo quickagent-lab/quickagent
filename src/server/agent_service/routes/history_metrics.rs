@@ -1,5 +1,53 @@
 use crate::session_metrics::{HistoryMetrics, UsageAccumulator};
 use rusqlite::{Connection, params};
+use std::collections::BTreeMap;
+
+fn note_turn_range(
+    ranges: &mut BTreeMap<usize, (i64, Option<i64>)>,
+    kind: &str,
+    turn: Option<i64>,
+    time: i64,
+) {
+    let Some(turn) = turn.filter(|&t| t > 0).map(|t| t as usize) else {
+        return;
+    };
+    match kind {
+        "turn/start" | "user/message" => {
+            let entry = ranges.entry(turn).or_insert((time, None));
+            if entry.0 <= 0 {
+                entry.0 = time;
+            }
+        }
+        "turn/end" => {
+            let entry = ranges.entry(turn).or_insert((0, None));
+            entry.1 = Some(time);
+        }
+        _ => {}
+    }
+}
+
+/// Read only per-turn start/end timestamps across the session without touching
+/// message or tool payloads.
+pub(super) fn read_turn_ranges(
+    conn: &Connection,
+    task_id: &str,
+    through: i64,
+) -> anyhow::Result<BTreeMap<usize, (i64, Option<i64>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT timestamp, kind, CAST(json_extract(data, '$.turn') AS INTEGER)
+         FROM agent_task_events WHERE task_id=?1 AND seq<=?2
+         AND kind IN ('user/message','turn/start','turn/end') ORDER BY seq",
+    )?;
+    let mut rows = stmt.query(params![task_id, through])?;
+    let mut ranges = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let time: i64 = row.get(0)?;
+        let kind = row.get_ref(1)?.as_str()?;
+        let turn: Option<i64> = row.get(2)?;
+        note_turn_range(&mut ranges, kind, turn, time);
+    }
+    Ok(ranges)
+}
 
 /// The transcript limit applies to rendering, not accounting. Bound the scan by
 /// the last delivered sequence so a racing live append is not charged twice.
@@ -9,7 +57,8 @@ pub(super) fn read(
     through: i64,
 ) -> anyhow::Result<HistoryMetrics> {
     let mut stmt = conn.prepare(
-        "SELECT timestamp,kind,CASE WHEN kind IN ('context/usage','turn/end') THEN data END
+        "SELECT timestamp,kind,CASE WHEN kind IN ('context/usage','turn/end') THEN data END,
+                CAST(json_extract(data, '$.turn') AS INTEGER)
          FROM agent_task_events WHERE task_id=?1 AND seq<=?2
          AND kind IN ('user/message','turn/start','turn/end','context/usage') ORDER BY seq",
     )?;
@@ -19,6 +68,8 @@ pub(super) fn read(
     while let Some(row) = rows.next()? {
         let time = row.get(0)?;
         let kind = row.get_ref(1)?.as_str()?;
+        let turn: Option<i64> = row.get(3)?;
+        note_turn_range(&mut metrics.turn_ranges, kind, turn, time);
         match kind {
             "turn/start" | "user/message" => {
                 metrics.turn_start_time = Some(time);

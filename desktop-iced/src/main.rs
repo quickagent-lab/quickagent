@@ -334,6 +334,7 @@ impl QuickAgentApp {
             chat_has_more_history: false,
             chat_oldest_seq: None,
             loading_earlier_chat: false,
+            session_cache: SessionTranscriptCache::default(),
             main_chat_polling: false,
             refresh_tick_count: 0,
             chat_scrolled_away: false,

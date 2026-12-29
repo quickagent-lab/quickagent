@@ -2,12 +2,17 @@
 //! Only aggregates cross the pagination boundary, never the omitted message payloads.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HistoryMetrics {
     pub turn_start_time: Option<i64>,
     pub turn_end_time: Option<i64>,
     pub context: Option<ContextUsageSummary>,
+    /// Per-turn `(start_time, end_time)` across the entire session so paginated
+    /// Chat duration badges and Flow turn pickers know every turn boundary upfront.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub turn_ranges: BTreeMap<usize, (i64, Option<i64>)>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

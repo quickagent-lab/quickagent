@@ -293,3 +293,71 @@ async fn visual_browser_pages_are_task_owned_across_continuations() {
     crate::tools::browser_control::cleanup(&root.0, "a").await;
     crate::tools::browser_control::cleanup(&root.0, "b").await;
 }
+
+#[tokio::test]
+async fn view_image_crop_extracts_full_resolution_original_attachment_with_high_detail() {
+    let root = TestRoot::new();
+    let workspace = crate::tools::Workspace::new(&root.0).unwrap();
+    let ctx = context("crop-task");
+    task(&root.0, "crop-task");
+
+    // Stage a full-res 3200x1600 original PNG in the attachment store, while the
+    // visual artifact stores a downscaled 2048x1024 preview copy (matching `vision_copy`).
+    let orig_bytes = png(3200, 1600);
+    let att_hash = visual::hash(&orig_bytes);
+    let att_id = format!("sha256:{att_hash}");
+    let att_path = root
+        .0
+        .join(".codex-workspace-mcp/attachments/v1")
+        .join(&att_hash);
+    std::fs::create_dir_all(att_path.parent().unwrap()).unwrap();
+    std::fs::write(&att_path, &orig_bytes).unwrap();
+
+    let preview_bytes = png(2048, 1024);
+    let saved = visual::save(
+        &root.0,
+        &ctx,
+        json!({
+            "source": "user_attachment",
+            "attachment": { "attachmentId": att_id, "name": "4k-screen.png" }
+        }),
+        &preview_bytes,
+    )
+    .unwrap();
+    let artifact_id = saved["artifact_id"].as_str().unwrap();
+
+    // Normalized crop [0.25, 0.25, 0.25, 0.25] must crop from the 3200x1600 original -> 800x400!
+    let viewed = crate::tools::browser_control::execute_scoped(
+        &workspace,
+        &ctx,
+        "view_image",
+        &json!({
+            "artifact_id": artifact_id,
+            "crop": { "x": 0.25, "y": 0.25, "w": 0.25, "h": 0.25 }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(viewed["detail"], "high");
+    assert_eq!(viewed["crop_meta"]["source_width"], 3200);
+    assert_eq!(viewed["crop_meta"]["source_height"], 1600);
+    assert_eq!(viewed["crop_meta"]["crop_px"]["x"], 800);
+    assert_eq!(viewed["crop_meta"]["crop_px"]["y"], 400);
+    assert_eq!(viewed["crop_meta"]["output_width"], 800);
+    assert_eq!(viewed["crop_meta"]["output_height"], 400);
+
+    // Array syntax with preview pixel coords also scales cleanly onto the full-res original.
+    let crop = visual::parse_crop(Some(&json!([512, 256, 512, 256])))
+        .unwrap()
+        .unwrap();
+    let (mime, bytes, meta) =
+        visual::encode_cropped_visual(&root.0, "crop-task", artifact_id, crop).unwrap();
+    assert!(mime == "image/png" || mime == "image/jpeg");
+    let decoded = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (800, 400));
+    assert_eq!(meta["crop_px"]["width"], 800);
+
+    // Invalid crop is rejected cleanly.
+    assert!(visual::parse_crop(Some(&json!({ "x": -0.1, "y": 0.0, "w": 0.5, "h": 0.5 }))).is_err());
+    assert!(visual::parse_crop(Some(&json!([0.0, 0.0, 0.5]))).is_err());
+}

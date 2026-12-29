@@ -483,6 +483,14 @@ pub fn extend_transcript(
 ) {
     let tool_index_by_call = &mut cursor.tool_indices;
     let mut turn = cursor.turn;
+    let event_turn = |ev: &AgentEventItem, fallback: usize| -> usize {
+        ev.data
+            .get("turn")
+            .and_then(|v| v.as_u64())
+            .map(|t| t as usize)
+            .filter(|&t| t > 0)
+            .unwrap_or(fallback)
+    };
     for ev in events {
         let et = ev.event_type.as_str();
         match et {
@@ -546,8 +554,12 @@ pub fn extend_transcript(
                 }
             }
             "assistant/delta" | "assistant/reasoning" | "reasoning/delta" => {
+                let ev_turn = event_turn(ev, turn);
+                if turn == 0 && ev_turn > 0 {
+                    turn = ev_turn;
+                }
                 let key = (
-                    ev.data["turn"].as_u64().unwrap_or(turn as u64),
+                    ev.data["turn"].as_u64().unwrap_or(ev_turn as u64),
                     ev.data["step"].as_u64().unwrap_or_default(),
                     ev.data["task_node_id"].as_str().unwrap_or_default().to_owned(),
                 );
@@ -565,7 +577,7 @@ pub fn extend_transcript(
                         let cause = if ev.data["reason"] == "REPETITION_LOOP" { "模型输出重复" } else { "连接中断" };
                         cursor.streams.insert(key, blocks.len());
                         blocks.push(TranscriptBlock::Assistant {
-                            seq: ev.seq, turn, text: String::new(), reasoning: String::new(), streaming: true,
+                            seq: ev.seq, turn: ev_turn, text: String::new(), reasoning: String::new(), streaming: true,
                             tool_progress: Some(format!("{cause}，正在重试当前步骤（{attempt}/3）…")), question: None,
                         });
                     }
@@ -603,10 +615,13 @@ pub fn extend_transcript(
                 }
                 if let Some(index) = cursor.streams.get(&key)
                     && let Some(TranscriptBlock::Assistant {
-                        text, reasoning, streaming, tool_progress, ..
+                        turn: block_turn, text, reasoning, streaming, tool_progress, ..
                     }) = blocks.get_mut(*index)
                 {
                     if *streaming {
+                        if *block_turn == 0 && ev_turn > 0 {
+                            *block_turn = ev_turn;
+                        }
                         if !reasoning_delta.is_empty() {
                             append_reasoning_delta(reasoning, reasoning_delta);
                         }
@@ -624,7 +639,7 @@ pub fn extend_transcript(
                 cursor.streams.insert(key, blocks.len());
                 blocks.push(TranscriptBlock::Assistant {
                     seq: ev.seq,
-                    turn,
+                    turn: ev_turn,
                     text: text_delta.to_string(),
                     reasoning: normalize_reasoning(reasoning_delta).into_owned(),
                     streaming: true,
@@ -633,6 +648,10 @@ pub fn extend_transcript(
                 });
             }
             "assistant" | "assistant/message" => {
+                let ev_turn = event_turn(ev, turn);
+                if turn == 0 && ev_turn > 0 {
+                    turn = ev_turn;
+                }
                 let question: Option<UserQuestion> = serde_json::from_value(ev.data["user_question"].clone()).ok()
                     .filter(|question: &UserQuestion| !question.options.is_empty());
                 let msg = ev.message_text();
@@ -664,6 +683,7 @@ pub fn extend_transcript(
                 }
                 // Replace preceding streaming bubble if present
                 if let Some(TranscriptBlock::Assistant {
+                    turn: block_turn,
                     text,
                     reasoning,
                     streaming,
@@ -674,6 +694,9 @@ pub fn extend_transcript(
                 }) = blocks.last_mut()
                 {
                     if *streaming {
+                        if ev_turn > 0 {
+                            *block_turn = ev_turn;
+                        }
                         if !msg.is_empty() {
                             *text = msg;
                         }
@@ -690,7 +713,7 @@ pub fn extend_transcript(
                 if !msg.trim().is_empty() || !reason.trim().is_empty() {
                     blocks.push(TranscriptBlock::Assistant {
                         seq: ev.seq,
-                        turn,
+                        turn: ev_turn,
                         text: msg,
                         reasoning: reason,
                         streaming: false,

@@ -35,7 +35,7 @@ pub(super) fn latest_turn_assistant_body_seq(blocks: &[TranscriptBlock]) -> Opti
     None
 }
 
-pub(super) fn assistant_body_seqs_by_turn(
+pub(crate) fn assistant_body_seqs_by_turn(
     blocks: &[TranscriptBlock],
 ) -> BTreeMap<usize, i64> {
     let mut result = BTreeMap::new();
@@ -90,10 +90,19 @@ pub(in crate::views) fn view_chat_transcript<'a>(
     let latest_summary_seq = finished_badge
         .as_ref()
         .and_then(|_| latest_turn_assistant_body_seq(blocks));
+    let latest_summary_turn = latest_summary_seq.and_then(|target_seq| {
+        blocks.iter().rev().find_map(|blk| match blk {
+            TranscriptBlock::Assistant { seq, turn, .. } if *seq == target_seq && *turn > 0 => {
+                Some(*turn)
+            }
+            _ => None,
+        })
+    });
     let duration_summary_seqs = assistant_body_seqs_by_turn(blocks);
     let historical_duration_badges: BTreeMap<i64, super::TurnDurationBadge> =
         duration_summary_seqs
             .iter()
+            .filter(|(turn, _)| **turn > 0 && Some(**turn) != latest_summary_turn)
             .filter_map(|(turn, seq)| {
                 super::compute_historical_turn_duration_badge(*turn, events)
                     .map(|badge| (*seq, badge))

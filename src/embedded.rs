@@ -132,12 +132,25 @@ impl EmbeddedKernel {
         before_seq: Option<i64>,
         limit: Option<usize>,
     ) -> anyhow::Result<agent_service::TaskEventsPage> {
-        agent_service::read_task_events_page(
+        self.get_task_events_page_with_turns(task_id, after_seq, before_seq, limit, None)
+            .await
+    }
+
+    pub async fn get_task_events_page_with_turns(
+        &self,
+        task_id: &str,
+        after_seq: Option<i64>,
+        before_seq: Option<i64>,
+        limit: Option<usize>,
+        turns: Option<usize>,
+    ) -> anyhow::Result<agent_service::TaskEventsPage> {
+        agent_service::read_task_events_page_with_turns(
             &self.0.services.agent,
             task_id.to_owned(),
             after_seq.filter(|seq| *seq >= 0),
             before_seq.filter(|seq| *seq >= 0),
             limit,
+            turns,
             false,
         )
         .await

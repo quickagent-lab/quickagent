@@ -218,9 +218,20 @@ impl Bridge {
         before: Option<i64>,
         limit: Option<usize>,
     ) -> Result<TaskEventsPage> {
+        self.get_task_events_page_with_turns(task_id, after, before, limit, None)
+    }
+
+    pub fn get_task_events_page_with_turns(
+        &self,
+        task_id: &str,
+        after: Option<i64>,
+        before: Option<i64>,
+        limit: Option<usize>,
+        turns: Option<usize>,
+    ) -> Result<TaskEventsPage> {
         match &self.driver {
             Driver::Embedded { kernel, runtime } => {
-                runtime.block_on(kernel.get_task_events_page(task_id, after, before, limit))
+                runtime.block_on(kernel.get_task_events_page_with_turns(task_id, after, before, limit, turns))
             }
             Driver::RemoteHttp => {
                 let id = urlencoding::encode(task_id);
@@ -233,6 +244,9 @@ impl Bridge {
                 }
                 if let Some(lim) = limit.filter(|&l| l > 0) {
                     params.push(format!("limit={lim}"));
+                }
+                if let Some(t) = turns.filter(|&t| t > 0) {
+                    params.push(format!("turns={t}"));
                 }
                 let path = if params.is_empty() {
                     format!("/agent/tasks/{id}/events")

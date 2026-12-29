@@ -8,15 +8,48 @@ use serde_json::Value;
 use crate::views;
 use iced::widget::{operation, scrollable};
 
-const INITIAL_CHAT_EVENT_WINDOW: usize = 240;
+const INITIAL_CHAT_TURNS: usize = 6;
+const EARLIER_CHAT_TURNS: usize = 6;
 
 impl QuickAgentApp {
+    pub(super) fn load_earlier_turns(&mut self, turns: usize) -> Task<Message> {
+        if !self.state.chat_has_more_history || self.state.loading_earlier_chat {
+            return Task::none();
+        }
+        let Some(task_id) = self.state.active_task_id.clone() else {
+            return Task::none();
+        };
+        let Some(client) = self.state.client.clone() else {
+            return Task::none();
+        };
+        let before_seq = self.state.chat_oldest_seq.or(self.state.events.head);
+        let turns = turns.max(1);
+        self.state.loading_earlier_chat = true;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let page = client
+                        .get_task_events_turns(&task_id, before_seq, turns)
+                        .unwrap_or_default();
+                    (task_id, page)
+                })
+                .await
+                .unwrap_or_default()
+            },
+            |(task_id, page)| Message::EarlierTaskEventsLoaded { task_id, page },
+        )
+    }
+
     pub(super) fn update_chat_stream(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::SelectTask(task_id) => {
                 let switched_task = self.state.active_task_id.as_deref() != Some(&task_id);
+                let already_loaded = !switched_task
+                    && (self.state.events.tail.is_some()
+                        || !self.state.transcript_blocks.is_empty());
                 if switched_task {
                     self.detach_new_send(PermissionTarget::Main);
+                    self.state.park_active_session_cache();
                 }
                 let mode = self.state.tasks.iter().find(|task| task.task_id == task_id)
                     .map(|task| if task.is_chat() { SidebarMode::Chat } else { SidebarMode::Code })
@@ -26,29 +59,50 @@ impl QuickAgentApp {
                 self.state.hero_mode = false;
                 self.state.open_row_menu = None;
                 self.state.workspace_menu_open = false;
-                if switched_task {
-                    self.state.expanded_process.clear();
-                    self.state.flow.selected_turn = None;
-                    self.state.flow.selected_frame_id = None;
-                    self.state.flow.frames.clear();
-                    self.state.flow.turn_statuses.clear();
-                    self.state.flow.turn_status_error = None;
-                    self.state.flow.task_id = Some(task_id.clone());
-                }
                 self.state.switch_main_draft(mode, Some(task_id.clone()));
-                // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
-                self.state.loading_task = true;
-                self.state.main_chat_polling = false;
-                self.state.reset_chat_history();
-                self.state.chat_history_start = None;
-                self.state.plan_expanded = None;
-                self.state.chat_scrolled_away = false;
-                self.state.observer.state = None;
-                self.state.observer.blocks = Vec::new();
-                self.state.observer.cached_context = None;
-                self.state.observer.loading = false;
-                self.state.observer.sending = false;
-                self.state.observer.model_menu_open = false;
+
+                let restored = if already_loaded {
+                    true
+                } else {
+                    self.state.restore_session_from_cache(&task_id)
+                };
+
+                if !restored {
+                    if switched_task {
+                        self.state.expanded_process.clear();
+                        self.state.flow.selected_turn = None;
+                        self.state.flow.selected_frame_id = None;
+                        self.state.flow.frames.clear();
+                        self.state.flow.turn_statuses.clear();
+                        self.state.flow.turn_status_error = None;
+                        self.state.flow.task_id = Some(task_id.clone());
+                    }
+                    // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
+                    self.state.loading_task = true;
+                    self.state.main_chat_polling = false;
+                    self.state.reset_chat_history();
+                    self.state.chat_history_start = None;
+                    self.state.plan_expanded = None;
+                    self.state.chat_scrolled_away = false;
+                    quickagent_bridge::memory_trim::reclaim_memory();
+                } else {
+                    self.state.loading_task = false;
+                    self.state.main_chat_polling = false;
+                    if self.state.code_chat.open
+                        && self.state.code_chat.task_id.as_deref() == Some(task_id.as_str())
+                    {
+                        self.state.sync_side_transcript_from_main(&task_id, false);
+                    }
+                }
+
+                if switched_task {
+                    self.state.observer.state = None;
+                    self.state.observer.blocks = Vec::new();
+                    self.state.observer.cached_context = None;
+                    self.state.observer.loading = false;
+                    self.state.observer.sending = false;
+                    self.state.observer.model_menu_open = false;
+                }
                 if !self.state.observer_enabled_for_active() {
                     self.state.observer.open = false;
                     if self.state.inspector_tab == InspectorTab::Observer {
@@ -56,7 +110,6 @@ impl QuickAgentApp {
                         self.state.right_open = false;
                     }
                 }
-                quickagent_bridge::memory_trim::reclaim_memory();
 
                 let load_files = Task::batch([self.ensure_preview_catalog(), self.restore_preview_scroll()]);
                 let Some(client) = self.state.client.clone() else {
@@ -68,25 +121,36 @@ impl QuickAgentApp {
                 let load_permission = self.load_permission_task(task_id.clone());
                 let obs_client = client.clone();
                 let obs_tid = task_id.clone();
-                let load_full_for_flow = self.state.chat_sub_view == ChatSubView::Flow;
-                let load_events = if load_full_for_flow {
-                    Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                let events = client.get_task_events_after(&task_id, None).unwrap_or_default();
-                                (task_id, events)
-                            })
-                            .await
-                            .unwrap_or_default()
-                        },
-                        |(task_id, page)| Message::TaskEventsPageLoaded { task_id, page },
-                    )
-                } else {
+                let in_flow_view = self.state.chat_sub_view == ChatSubView::Flow;
+                let load_events = if restored {
+                    // Cache hit: already rendered in 0ms; silently catch up any newer events.
+                    let after_seq = self.state.events.cursor();
                     Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
                                 let page = client
-                                    .get_task_events_tail(&task_id, INITIAL_CHAT_EVENT_WINDOW)
+                                    .get_task_events_after(&task_id, after_seq)
+                                    .unwrap_or_default();
+                                (task_id, page)
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        |(task_id, page)| Message::TaskEventsDelta {
+                            task_id,
+                            task: None,
+                            events: page.events,
+                            reset: page.reset,
+                            high_water: page.high_water,
+                        },
+                    )
+                } else {
+                    // Cache miss: load latest complete turns (shared by both Chat and Flow views).
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let page = client
+                                    .get_task_events_turns(&task_id, None, INITIAL_CHAT_TURNS)
                                     .unwrap_or_default();
                                 (task_id, page)
                             })
@@ -96,7 +160,7 @@ impl QuickAgentApp {
                         |(task_id, page)| Message::TaskEventsPageLoaded { task_id, page },
                     )
                 };
-                let load_frames = if load_full_for_flow {
+                let load_frames = if in_flow_view && self.state.flow.frames.is_empty() {
                     self.update(Message::LoadTaskFrames)
                 } else {
                     Task::none()
@@ -357,32 +421,7 @@ impl QuickAgentApp {
                     return Task::none();
                 }
                 if self.state.chat_has_more_history && !self.state.loading_earlier_chat {
-                    let Some(task_id) = self.state.active_task_id.clone() else {
-                        return Task::none();
-                    };
-                    let Some(client) = self.state.client.clone() else {
-                        return Task::none();
-                    };
-                    let before_seq = self.state.chat_oldest_seq.or(self.state.events.head);
-                    self.state.loading_earlier_chat = true;
-                    return Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                let page = client
-                                    .get_task_events_page(
-                                        &task_id,
-                                        None,
-                                        before_seq,
-                                        Some(INITIAL_CHAT_EVENT_WINDOW),
-                                    )
-                                    .unwrap_or_default();
-                                (task_id, page)
-                            })
-                            .await
-                            .unwrap_or_default()
-                        },
-                        |(task_id, page)| Message::EarlierTaskEventsLoaded { task_id, page },
-                    );
+                    return self.load_earlier_turns(EARLIER_CHAT_TURNS);
                 }
                 Task::none()
             }
@@ -414,8 +453,8 @@ impl QuickAgentApp {
         self.state.apply_chat_events(page.events);
         if let Some(metrics) = page.metrics {
             // This snapshot includes the tail. Only future deltas are additive.
-            self.state.events.restore_metrics(metrics);
             self.state.cached_context = metrics.context;
+            self.state.events.restore_metrics(metrics);
         }
         self.state.events.note_high_water(page.high_water);
         self.state.sync_main_stream_cursor();

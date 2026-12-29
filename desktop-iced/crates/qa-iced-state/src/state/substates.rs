@@ -607,13 +607,9 @@ pub(super) fn merge_transcript_evidence(
         }
     }
 
-    // 3. Plan steps (scoped to current turn; a fresh turn/start clears stale completed plans)
-    let saw_turn_start = delta.iter().any(|ev| ev.event_type == "turn/start");
-    let plan = extract_latest_plan(delta);
-    if !plan.is_empty() {
+    // 3. Plan steps (scoped to current turn; empty plan/updated or turn boundary clears stale plans)
+    if let Some(plan) = extract_latest_plan_state(delta) {
         *plan_steps = plan;
-    } else if saw_turn_start {
-        plan_steps.clear();
     }
 
     // 6. Visual evidence thumbnails

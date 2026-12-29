@@ -933,30 +933,13 @@ impl QuickAgentApp {
             Message::SelectChatSubView(sv) => {
                 self.state.chat_sub_view = sv;
                 if sv == ChatSubView::Flow {
-                    let load_frames = self.update(Message::LoadTaskFrames);
-                    if self.state.chat_has_more_history
-                        && !self.state.loading_earlier_chat
-                        && let (Some(client), Some(task_id)) = (
-                            self.state.client.clone(),
-                            self.state.active_task_id.clone(),
-                        )
-                    {
-                        self.state.loading_earlier_chat = true;
-                        let load_all = Task::perform(
-                            async move {
-                                tokio::task::spawn_blocking(move || {
-                                    let events =
-                                        client.get_task_events_after(&task_id, None).unwrap_or_default();
-                                    (task_id, events)
-                                })
-                                .await
-                                .unwrap_or_default()
-                            },
-                            |(task_id, page)| Message::TaskEventsPageLoaded { task_id, page },
-                        );
-                        return Task::batch([load_frames, load_all]);
+                    // Flow reuses the exact same turn-paged `transcript_blocks` and
+                    // `events.turn_ranges` as Chat — no forced full-history reload.
+                    let needs_frames = self.state.flow.task_id != self.state.active_task_id
+                        || (self.state.flow.frames.is_empty() && !self.state.flow.loading);
+                    if needs_frames {
+                        return self.update(Message::LoadTaskFrames);
                     }
-                    return load_frames;
                 }
                 Task::none()
             }
@@ -1148,6 +1131,7 @@ impl QuickAgentApp {
                         } else {
                             Task::none()
                         };
+                        self.state.invalidate_session_cache(&tid);
                         let key = MainDraftKey::Session(tid.clone());
                         self.state.session_drafts.remove(&key);
                         self.state.session_inspectors.remove(&key);
@@ -1804,6 +1788,7 @@ impl QuickAgentApp {
 
     pub(super) fn start_new_main_session(&mut self, mode: SidebarMode) -> Task<Message> {
         self.detach_new_send(PermissionTarget::Main);
+        self.state.park_active_session_cache();
         self.state.switch_main_draft(mode, None);
         self.state.active_dock = ActiveDock::Home;
         self.state.chat_sub_view = ChatSubView::Transcript;

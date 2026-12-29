@@ -157,3 +157,69 @@ async fn task_events_preview_cache_and_tail_pagination_keep_tool_pairs_intact() 
         .unwrap();
     assert_eq!(backfilled, 1, "legacy large tool/result must be lazily backfilled into preview cache");
 }
+
+#[tokio::test]
+async fn turn_based_pagination_returns_complete_turns_and_full_turn_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = EmbeddedKernelOptions::new(dir.path().to_path_buf());
+    options.restore_external_plugins = false;
+    options.config_path = Some(dir.path().join("config/providers.yml"));
+    let kernel = EmbeddedKernel::start(options).await.unwrap();
+    let root = kernel.0.services.agent.workspace.root();
+
+    let conn = agent_service::open_db(root).unwrap();
+    conn.execute(
+        "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES ('paged','t1','gpt-5','completed',1,1)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    for turn in 1usize..=5 {
+        agent_service::emit(root, "paged", "turn/start", json!({"turn": turn})).await.unwrap();
+        agent_service::emit(root, "paged", "user/message", json!({"turn": turn, "text": format!("q{turn}")})).await.unwrap();
+        for step in 1..=3 {
+            let cid = format!("c-{turn}-{step}");
+            agent_service::emit(root, "paged", "tool/call", json!({"turn": turn, "callId": cid, "name": "io.read", "input": {}})).await.unwrap();
+            agent_service::emit(root, "paged", "tool/result", json!({"turn": turn, "callId": cid, "output": {"ok": true}})).await.unwrap();
+        }
+        agent_service::emit(root, "paged", "assistant/message", json!({"turn": turn, "text": format!("a{turn}")})).await.unwrap();
+        agent_service::emit(root, "paged", "turn/end", json!({"turn": turn})).await.unwrap();
+    }
+
+    // Request latest 2 complete turns -> must start at turn 4's turn/start and carry turn_ranges for all 5 turns.
+    let page1 = kernel
+        .get_task_events_page_with_turns("paged", None, None, None, Some(2))
+        .await
+        .unwrap();
+    assert!(page1.has_more);
+    assert_eq!(page1.events.first().unwrap().kind, "turn/start");
+    let first_data: serde_json::Value = serde_json::from_str(page1.events.first().unwrap().data.get()).unwrap();
+    assert_eq!(first_data["turn"], 4);
+    let metrics = page1.metrics.expect("initial turn page must include HistoryMetrics");
+    assert_eq!(metrics.turn_ranges.len(), 5);
+    for t in 1usize..=5 {
+        let (start, end) = metrics.turn_ranges[&t];
+        assert!(start > 0 && end.is_some(), "turn {t} must have start and end");
+    }
+
+    // Next page of 2 complete turns -> turns 2 and 3, still has_more = true (turn 1 remains).
+    let page2 = kernel
+        .get_task_events_page_with_turns("paged", None, page1.oldest_seq, None, Some(2))
+        .await
+        .unwrap();
+    assert!(page2.has_more);
+    assert_eq!(page2.events.first().unwrap().kind, "turn/start");
+    let p2_first: serde_json::Value = serde_json::from_str(page2.events.first().unwrap().data.get()).unwrap();
+    assert_eq!(p2_first["turn"], 2);
+    assert!(page2.events.iter().any(|e| e.kind == "assistant/message" && e.data.get().contains("\"a3\"")));
+
+    // Final page -> turn 1, has_more = false.
+    let page3 = kernel
+        .get_task_events_page_with_turns("paged", None, page2.oldest_seq, None, Some(2))
+        .await
+        .unwrap();
+    assert!(!page3.has_more);
+    assert_eq!(page3.events.first().unwrap().kind, "turn/start");
+    let p3_first: serde_json::Value = serde_json::from_str(page3.events.first().unwrap().data.get()).unwrap();
+    assert_eq!(p3_first["turn"], 1);
+}

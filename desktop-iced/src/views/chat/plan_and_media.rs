@@ -406,7 +406,7 @@ pub(super) fn view_plan_progress<'a>(
                 );
             }
 
-            if !step.substeps.is_empty() && (highlighted || !done_s) {
+            if !step.substeps.is_empty() {
                 let mut sub_col = column![]
                     .spacing(4)
                     .padding(Padding {
