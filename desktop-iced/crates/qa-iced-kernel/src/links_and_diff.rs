@@ -509,20 +509,30 @@ pub fn read_os_clipboard_files_or_image() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
         let out_png = temp_png.to_string_lossy().to_string();
+        // Read multi-file URL list via AppKit NSPasteboard first; fall back to clipboard PNG bitmap.
         let script = format!(
-            r#"try
-set f to the clipboard as «class furl»
-return POSIX path of f
-on error
+            r#"use framework "AppKit"
+use framework "Foundation"
+set pb to current application's NSPasteboard's generalPasteboard()
+set cls to {{current application's NSURL}}
+set opts to current application's NSDictionary's dictionaryWithObject:true forKey:(current application's NSPasteboardURLReadingFileURLsOnlyKey)
+set urls to pb's readObjectsForClasses:cls options:opts
+if urls is not missing value and (count of urls) > 0 then
+    set outLines to ""
+    repeat with u in urls
+        set p to (u's |path|()) as text
+        set outLines to outLines & p & linefeed
+    end repeat
+    return outLines
+end if
 try
-set pngData to the clipboard as «class PNGf»
-set fh to open for access (POSIX file "{out_png}") with write permission
-write pngData to fh
-close access fh
-return "{out_png}"
+    set pngData to the clipboard as «class PNGf»
+    set fh to open for access (POSIX file "{out_png}") with write permission
+    write pngData to fh
+    close access fh
+    return "{out_png}"
 on error
-return ""
-end try
+    return ""
 end try"#
         );
         if let Ok(out) = Command::new("osascript").args(["-e", &script]).output()

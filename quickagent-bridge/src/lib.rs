@@ -12,8 +12,8 @@ use tokio::{io::AsyncBufReadExt, runtime::Handle};
 use tokio_util::io::StreamReader;
 
 pub use codex_workspace_mcp::{
-    TaskEvent, TaskEventsPage, hub_inbox, memory_trim, platform, plugin_host, session_metrics,
-    studio3d,
+    TaskEvent, TaskEventsPage, hub_inbox, hub_local_db, memory_trim, platform, plugin_host,
+    session_metrics, studio3d,
 };
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<TaskEvent>> + Send>>;
 

@@ -31,6 +31,65 @@ pub(super) struct RequestIdInput {
     request_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PeerIdInput {
+    peer_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BlockTargetInput {
+    target_id: String,
+}
+
+pub(super) fn has_blocked(db: &Connection, blocker: &str, blocked: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM user_blocks WHERE blocker=?1 AND blocked=?2)",
+        params![blocker, blocked],
+        |r| r.get(0),
+    )
+    .map_err(internal)
+}
+
+pub(super) fn is_blocked_between(db: &Connection, a: &str, b: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM user_blocks WHERE (blocker=?1 AND blocked=?2) OR (blocker=?2 AND blocked=?1))",
+        params![a, b],
+        |r| r.get(0),
+    )
+    .map_err(internal)
+}
+
+pub(super) fn direct_room_peer(db: &Connection, room: &str, me: &str) -> Result<Option<String>> {
+    db.query_row(
+        "SELECT CASE WHEN owner=?2 THEN other ELSE owner END
+         FROM rooms WHERE id=?1 AND kind='direct'",
+        params![room, me],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map_err(internal)
+    .map(Option::flatten)
+}
+
+/// Enforce friend membership & blocklist on direct-message interactions (send, forward, voice, live relay).
+pub(super) fn ensure_direct_can_interact(db: &Connection, room: &str, me: &str) -> Result<()> {
+    let Some(peer) = direct_room_peer(db, room, me)? else {
+        return Ok(());
+    };
+    if is_blocked_between(db, me, &peer)? {
+        return Err(error(StatusCode::FORBIDDEN, "消息已拒收：双方存在拉黑关系"));
+    }
+    if !member(db, room, &peer)? {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "对方已解除好友关系，需重新发送好友申请",
+        ));
+    }
+    Ok(())
+}
+
 fn direct_room_pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str, String) {
     let (lo, hi) = if a < b { (a, b) } else { (b, a) };
     (lo, hi, format!("dm:{lo}:{hi}"))
@@ -43,9 +102,21 @@ fn ensure_direct_room(db: &Connection, a_id: &str, b_id: &str) -> Result<String>
         params![direct, lo, hi],
     )
     .map_err(internal)?;
+    let max_seq: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM posts WHERE room=?1",
+            params![direct],
+            |r| r.get(0),
+        )
+        .map_err(internal)?;
     db.execute(
-        "INSERT OR IGNORE INTO members(room,account) VALUES(?1,?2),(?1,?3)",
-        params![direct, lo, hi],
+        "INSERT OR IGNORE INTO members(room,account,after_seq) VALUES(?1,?2,?3)",
+        params![direct, lo, max_seq],
+    )
+    .map_err(internal)?;
+    db.execute(
+        "INSERT OR IGNORE INTO members(room,account,after_seq) VALUES(?1,?2,?3)",
+        params![direct, hi, max_seq],
     )
     .map_err(internal)?;
     Ok(direct)
@@ -56,11 +127,16 @@ fn relation_for(
     me: &str,
     peer: &str,
 ) -> Result<(&'static str, Option<String>, Option<String>)> {
+    if has_blocked(db, me, peer)? {
+        return Ok(("blocked", None, None));
+    }
     let (_, _, direct) = direct_room_pair(me, peer);
     let is_friend: bool = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM rooms WHERE id=?1 AND kind='direct')",
-            params![direct],
+            "SELECT EXISTS(SELECT 1 FROM rooms WHERE id=?1 AND kind='direct')
+                AND EXISTS(SELECT 1 FROM members WHERE room=?1 AND account=?2)
+                AND EXISTS(SELECT 1 FROM members WHERE room=?1 AND account=?3)",
+            params![direct, me, peer],
             |r| r.get(0),
         )
         .map_err(internal)?;
@@ -184,12 +260,18 @@ fn build_user_entries(
 
     let mut out = Vec::with_capacity(rows.len());
     for (id, name, online, last_seen) in rows {
+        // Hide users who blocked `me` from online presence & discovery.
+        if has_blocked(db, &id, me)? {
+            continue;
+        }
         let (relation, room_id, request_id) = relation_for(db, me, &id)?;
+        let visible_online = if relation == "blocked" { false } else { online };
+        let visible_seen = if relation == "blocked" { 0 } else { last_seen };
         out.push(json!({
             "id": id,
             "name": name,
-            "online": online,
-            "last_seen": last_seen,
+            "online": visible_online,
+            "last_seen": visible_seen,
             "relation": relation,
             "room_id": room_id,
             "request_id": request_id,
@@ -345,12 +427,20 @@ pub(super) async fn send_request(
         if peer_id == me {
             return Err(error(StatusCode::BAD_REQUEST, "不能添加自己为好友"));
         }
+        if has_blocked(db, &peer_id, me)? {
+            return Err(error(StatusCode::FORBIDDEN, "对方已开启隐私拦截，无法发送好友申请"));
+        }
+        if has_blocked(db, me, &peer_id)? {
+            return Err(error(StatusCode::BAD_REQUEST, "你已拉黑该用户，请先移出黑名单"));
+        }
 
         let (_, _, direct) = direct_room_pair(me, &peer_id);
         let already: bool = db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM rooms WHERE id=?1 AND kind='direct')",
-                params![direct],
+                "SELECT EXISTS(SELECT 1 FROM rooms WHERE id=?1 AND kind='direct')
+                    AND EXISTS(SELECT 1 FROM members WHERE room=?1 AND account=?2)
+                    AND EXISTS(SELECT 1 FROM members WHERE room=?1 AND account=?3)",
+                params![direct, me, peer_id],
                 |r| r.get(0),
             )
             .map_err(internal)?;
@@ -471,6 +561,151 @@ pub(super) async fn decline_request(
             return Err(error(StatusCode::NOT_FOUND, "好友申请不存在或已撤回"));
         }
         Ok(json!({ "ok": true }))
+    })
+    .await
+}
+
+/// Soft-remove a friend: drops `me` from the direct room's `members` while keeping `rooms` & `posts`
+/// intact so foreign keys never break and the peer retains read-only history.
+pub(super) async fn remove_friend(
+    State(db): State<Store>,
+    Extension(security): Extension<HubSecurity>,
+    headers: HeaderMap,
+    Json(input): Json<PeerIdInput>,
+) -> Result<Json<Value>> {
+    run(db, Some(headers), move |db, me, now| {
+        security.check_rate("friends_remove", me, 20, 60)?;
+        let peer_id = input.peer_id.trim();
+        if peer_id.is_empty() || peer_id == me {
+            return Err(error(StatusCode::BAD_REQUEST, "目标好友无效"));
+        }
+        let (_, _, direct) = direct_room_pair(me, peer_id);
+        db.execute(
+            "DELETE FROM members WHERE room=?1 AND account=?2",
+            params![direct, me],
+        )
+        .map_err(internal)?;
+        db.execute(
+            "DELETE FROM user_room_prefs WHERE room=?1 AND account=?2",
+            params![direct, me],
+        )
+        .map_err(internal)?;
+        db.execute(
+            "DELETE FROM friend_requests WHERE (requester=?1 AND recipient=?2) OR (requester=?2 AND recipient=?1)",
+            params![me, peer_id],
+        )
+        .map_err(internal)?;
+        let room_exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM rooms WHERE id=?1)",
+                params![direct],
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+        if room_exists {
+            let payload = json!({ "by": me, "peer_id": peer_id }).to_string();
+            db.execute(
+                "INSERT INTO room_events(room,kind,payload,created) VALUES(?1,'unfriend',?2,?3)",
+                params![direct, payload, now],
+            )
+            .map_err(internal)?;
+        }
+        Ok(json!({ "ok": true, "room_id": direct }))
+    })
+    .await
+}
+
+/// Add a user to `me`'s blocklist. Also clears pending friend requests and removes `me` from DM membership.
+pub(super) async fn block_user(
+    State(db): State<Store>,
+    Extension(security): Extension<HubSecurity>,
+    headers: HeaderMap,
+    Json(input): Json<BlockTargetInput>,
+) -> Result<Json<Value>> {
+    run(db, Some(headers), move |db, me, now| {
+        security.check_rate("contacts_block", me, 30, 60)?;
+        let target_id = input.target_id.trim();
+        if target_id.is_empty() || target_id == me {
+            return Err(error(StatusCode::BAD_REQUEST, "目标用户无效"));
+        }
+        let exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1)",
+                params![target_id],
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+        if !exists {
+            return Err(error(StatusCode::NOT_FOUND, "找不到该用户"));
+        }
+        db.execute(
+            "INSERT OR IGNORE INTO user_blocks(blocker,blocked,created) VALUES(?1,?2,?3)",
+            params![me, target_id, now],
+        )
+        .map_err(internal)?;
+        db.execute(
+            "DELETE FROM friend_requests WHERE (requester=?1 AND recipient=?2) OR (requester=?2 AND recipient=?1)",
+            params![me, target_id],
+        )
+        .map_err(internal)?;
+        let (_, _, direct) = direct_room_pair(me, target_id);
+        db.execute(
+            "DELETE FROM members WHERE room=?1 AND account=?2",
+            params![direct, me],
+        )
+        .map_err(internal)?;
+        Ok(json!({ "ok": true, "target_id": target_id }))
+    })
+    .await
+}
+
+/// Remove a user from `me`'s blocklist.
+pub(super) async fn unblock_user(
+    State(db): State<Store>,
+    headers: HeaderMap,
+    Json(input): Json<BlockTargetInput>,
+) -> Result<Json<Value>> {
+    run(db, Some(headers), move |db, me, _| {
+        let target_id = input.target_id.trim();
+        db.execute(
+            "DELETE FROM user_blocks WHERE blocker=?1 AND blocked=?2",
+            params![me, target_id],
+        )
+        .map_err(internal)?;
+        Ok(json!({ "ok": true, "target_id": target_id }))
+    })
+    .await
+}
+
+/// List accounts currently blocked by `me`.
+pub(super) fn blocked_users(db: &Connection, me: &str) -> Result<Vec<Value>> {
+    let mut stmt = db
+        .prepare(
+            "SELECT b.blocked, COALESCE(a.name, a.legacy_label, b.blocked), b.created
+             FROM user_blocks b
+             JOIN accounts a ON a.id = b.blocked
+             WHERE b.blocker = ?1
+             ORDER BY b.created DESC",
+        )
+        .map_err(internal)?;
+    stmt.query_map(params![me], |r| {
+        Ok(json!({
+            "id": r.get::<_, String>(0)?,
+            "name": r.get::<_, String>(1)?,
+            "created_at": r.get::<_, i64>(2)?,
+        }))
+    })
+    .map_err(internal)?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map_err(internal)
+}
+
+pub(super) async fn list_blocks(
+    State(db): State<Store>,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    run(db, Some(headers), move |db, me, _| {
+        Ok(json!({ "blocked_users": blocked_users(db, me)? }))
     })
     .await
 }

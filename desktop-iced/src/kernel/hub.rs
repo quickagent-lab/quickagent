@@ -200,7 +200,9 @@ pub async fn request(
             HubReply::Joined(room.to_owned())
         }
         "groups/agent" | "groups/project" | "logout" | "meetings/close" | "meetings/invite"
-        | "meetings/decline" | "friends/decline" => {
+        | "meetings/decline" | "friends/decline" | "friends/remove" | "contacts/block"
+        | "contacts/unblock" | "messages/forward" | "messages/pin" | "messages/react"
+        | "favorites/add" | "favorites/remove" | "rooms/prefs" => {
             if serde_json::from_slice::<Value>(&data).map_err(invalid)?["ok"] != true {
                 return Err("Hub 操作未确认".into());
             }
@@ -233,6 +235,15 @@ pub async fn request(
             }
             HubReply::AvatarUpdated(value["avatar"].as_str().unwrap_or_default().to_owned())
         }
+        "messages/recall" => {
+            let value: Value = serde_json::from_slice(&data).map_err(invalid)?;
+            if value["ok"] != true {
+                return Err("撤回操作未确认".into());
+            }
+            let seq = value["seq"].as_i64().unwrap_or(0);
+            let recalled_at = value["recalled_at"].as_i64().unwrap_or(0);
+            HubReply::Recalled { seq, recalled_at }
+        }
         "messages" => {
             let Sent { seq } = serde_json::from_slice(&data).map_err(invalid)?;
             if seq <= 0 {
@@ -258,8 +269,8 @@ pub async fn upload_attachment(
     if bytes.is_empty() {
         return Err("不能发送空文件".into());
     }
-    if bytes.len() > 20 * 1024 * 1024 {
-        return Err("文件超过 20 MiB 上限".into());
+    if bytes.len() > 512 * 1024 * 1024 {
+        return Err("文件超过离线附件上限，请使用在线闪传".into());
     }
     let filename = path
         .file_name()
@@ -481,6 +492,59 @@ pub async fn download_custom_avatar(
         return Err(format!("保存头像缓存失败：{e}"));
     }
     Ok(dest)
+}
+
+pub async fn fetch_forward_bundle(
+    server: String,
+    token: String,
+    bundle_id: String,
+) -> Result<crate::state::HubForwardBundle, String> {
+    let server = server_origin(&server)?;
+    let client = hub_async_client(&server, Duration::from_secs(20))?;
+    let resp = client
+        .get(format!(
+            "{server}/agent/hub/v2/forward-bundles/{}",
+            urlencoding::encode(&bundle_id)
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "拉取合并聊天记录失败，请检查网络连接")?;
+    let status = resp.status();
+    let body = resp.bytes().await.map_err(|_| "连接中断")?;
+    if !status.is_success() {
+        let err = serde_json::from_slice::<Value>(&body).unwrap_or(json!({}));
+        return Err(err["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("拉取聊天记录失败 (HTTP {status})")));
+    }
+    serde_json::from_slice(&body).map_err(|_| "合并聊天记录格式无效".into())
+}
+
+pub async fn fetch_favorites(
+    server: String,
+    token: String,
+) -> Result<Vec<crate::state::HubFavoriteItem>, String> {
+    let server = server_origin(&server)?;
+    let client = hub_async_client(&server, Duration::from_secs(20))?;
+    let resp = client
+        .get(format!("{server}/agent/hub/v2/favorites"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "获取收藏列表失败，请检查网络连接")?;
+    let status = resp.status();
+    let body = resp.bytes().await.map_err(|_| "连接中断")?;
+    if !status.is_success() {
+        let err = serde_json::from_slice::<Value>(&body).unwrap_or(json!({}));
+        return Err(err["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("获取收藏列表失败 (HTTP {status})")));
+    }
+    let val: Value = serde_json::from_slice(&body).map_err(|_| "收藏列表格式无效")?;
+    serde_json::from_value(val["items"].clone()).map_err(|_| "收藏列表数据无效".into())
 }
 
 #[cfg(test)]

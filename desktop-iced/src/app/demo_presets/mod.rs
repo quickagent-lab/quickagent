@@ -267,6 +267,8 @@ impl QuickAgentApp {
                     agent_id: None,
                     agent_owner: None,
                     agent_name: None,
+                    reply_to_seq: None,
+                    recalled_at: None,
                 });
                 self.hub.mails.push(HubMail {
                     seq: 11,
@@ -284,6 +286,8 @@ impl QuickAgentApp {
                     agent_id: None,
                     agent_owner: None,
                     agent_name: None,
+                    reply_to_seq: None,
+                    recalled_at: None,
                 });
                 self.hub.live_transfers.insert(
                     "fr_demo_live_001".into(),
@@ -310,6 +314,8 @@ impl QuickAgentApp {
                     agent_id: None,
                     agent_owner: None,
                     agent_name: None,
+                    reply_to_seq: None,
+                    recalled_at: None,
                 });
                 self.hub.mails.push(HubMail {
                     seq: 13,
@@ -322,6 +328,8 @@ impl QuickAgentApp {
                     agent_id: None,
                     agent_owner: None,
                     agent_name: None,
+                    reply_to_seq: None,
+                    recalled_at: None,
                 });
                 self.hub.picker_open = false;
                 self.hub.picker_tab = HubPickerTab::Stickers;
@@ -424,6 +432,8 @@ impl QuickAgentApp {
                     agent_id: None,
                     agent_owner: None,
                     agent_name: None,
+                    reply_to_seq: None,
+                    recalled_at: None,
                 });
                 self.hub.picker_open = true;
                 self.hub.picker_tab = HubPickerTab::HermitCrab;
@@ -435,7 +445,10 @@ impl QuickAgentApp {
                 self.hub.emoji_cat = 0;
             }
             Some("hub_logged_in") => {
-                use crate::state::{HubAgent, HubDevice, HubMail, HubMeeting, HubPanelTab, HubRoom};
+                use crate::state::{
+                    HubAgent, HubBlockedUser, HubDevice, HubMail, HubMeeting, HubPanelTab, HubPin,
+                    HubReaction, HubRoom,
+                };
                 self.hub.open = true;
                 self.state.active_dock = ActiveDock::Hub;
                 self.hub.host_share = None;
@@ -553,6 +566,8 @@ impl QuickAgentApp {
                         agent_id: None,
                         agent_owner: None,
                         agent_name: None,
+                        reply_to_seq: None,
+                        recalled_at: None,
                     },
                     HubMail {
                         seq: 2,
@@ -565,6 +580,8 @@ impl QuickAgentApp {
                         agent_id: None,
                         agent_owner: None,
                         agent_name: None,
+                        reply_to_seq: Some(1),
+                        recalled_at: None,
                     },
                     HubMail {
                         seq: 3,
@@ -577,6 +594,8 @@ impl QuickAgentApp {
                         agent_id: Some("ag_me".into()),
                         agent_owner: Some("dev_me".into()),
                         agent_name: Some("架构助手".into()),
+                        reply_to_seq: None,
+                        recalled_at: None,
                     },
                     HubMail {
                         seq: 4,
@@ -585,12 +604,134 @@ impl QuickAgentApp {
                         sender: "李明".into(),
                         created_at: now - 30_000,
                         kind: "text".into(),
-                        text: "有空看下刚才的联调日志吗？".into(),
+                        text: "😄🤣😄 有空看下刚才的联调日志吗？".into(),
                         agent_id: None,
                         agent_owner: None,
                         agent_name: None,
+                        reply_to_seq: None,
+                        recalled_at: None,
+                    },
+                    HubMail {
+                        seq: 5,
+                        from: "dev_li".into(),
+                        room_id: "room_proj".into(),
+                        sender: "李明".into(),
+                        created_at: now - 20_000,
+                        kind: "forward".into(),
+                        text: serde_json::json!({
+                            "bundle_id": "fwd_demo_001",
+                            "title": "QuickAgent v0.2.7 联调群的聊天记录",
+                            "count": 3,
+                            "preview": [
+                                { "sender": "李明", "summary": "已经定位到代理问题了" },
+                                { "sender": "梁辰", "summary": "[图片] proxy_trace.png" },
+                                { "sender": "王芳", "summary": "👍 回归测试全部通过" }
+                            ]
+                        })
+                        .to_string(),
+                        agent_id: None,
+                        agent_owner: None,
+                        agent_name: None,
+                        reply_to_seq: None,
+                        recalled_at: None,
+                    },
+                    HubMail {
+                        seq: 6,
+                        from: "dev_li".into(),
+                        room_id: "room_proj".into(),
+                        sender: "李明".into(),
+                        created_at: now - 12_000,
+                        kind: "voice".into(),
+                        text: serde_json::json!({
+                            "id": "att_demo_voice_001",
+                            "mime": "audio/wav",
+                            "size": 192_000,
+                            "duration_ms": 12_000,
+                            "peaks": [18, 42, 76, 54, 88, 92, 64, 38, 72, 95, 68, 44, 58, 82, 48, 30]
+                        })
+                        .to_string(),
+                        agent_id: None,
+                        agent_owner: None,
+                        agent_name: None,
+                        reply_to_seq: None,
+                        recalled_at: None,
+                    },
+                    HubMail {
+                        seq: 7,
+                        from: "dev_me".into(),
+                        room_id: "room_proj".into(),
+                        sender: "梁辰".into(),
+                        created_at: now - 8_000,
+                        kind: "video".into(),
+                        text: serde_json::json!({
+                            "id": "att_demo_video_001",
+                            "name": "QuickAgent-v0.2.8-演示录屏.mp4",
+                            "mime": "video/mp4",
+                            "size": 8_420_000,
+                            "duration_ms": 84_000,
+                            "width": 1280,
+                            "height": 720,
+                            "thumb_id": ""
+                        })
+                        .to_string(),
+                        agent_id: None,
+                        agent_owner: None,
+                        agent_name: None,
+                        reply_to_seq: None,
+                        recalled_at: None,
+                    },
+                    HubMail {
+                        seq: 8,
+                        from: "dev_li".into(),
+                        room_id: "room_proj".into(),
+                        sender: "李明".into(),
+                        created_at: now - 5_000,
+                        kind: "audio".into(),
+                        text: serde_json::json!({
+                            "id": "att_demo_audio_001",
+                            "name": "周会评审录音.wav",
+                            "mime": "audio/wav",
+                            "size": 1_240_000,
+                            "duration_ms": 62_000,
+                            "peaks": [22, 52, 68, 40, 82, 94, 62, 48, 74, 88, 56, 34, 64, 78, 46, 60]
+                        })
+                        .to_string(),
+                        agent_id: None,
+                        agent_owner: None,
+                        agent_name: None,
+                        reply_to_seq: None,
+                        recalled_at: None,
                     },
                 ];
+                self.hub.pins.insert(
+                    "room_proj".into(),
+                    vec![HubPin {
+                        seq: 1,
+                        pinned_by: "dev_me".into(),
+                        pinned_at: now - 10_000,
+                    }],
+                );
+                self.hub.reactions = vec![
+                    HubReaction {
+                        room_id: "room_proj".into(),
+                        seq: 1,
+                        emoji: "👍".into(),
+                        count: 3,
+                        mine: true,
+                    },
+                    HubReaction {
+                        room_id: "room_proj".into(),
+                        seq: 1,
+                        emoji: "🚀".into(),
+                        count: 2,
+                        mine: false,
+                    },
+                ];
+                self.hub.blocked_users = vec![HubBlockedUser {
+                    id: "dev_spam".into(),
+                    name: "广告号001".into(),
+                    created_at: now - 500_000,
+                }];
                 self.hub.invitations = vec![HubMeeting {
                     room_id: "room_inv_1".into(),
                     code: "MT55-1029-8841".into(),

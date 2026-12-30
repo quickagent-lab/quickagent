@@ -1,27 +1,44 @@
 //! Authenticated room-scoped file & image attachment storage for QuickAgent Hub v2.
-//! - Binary blobs are stored outside SQLite in `<db_dir>/hub-blobs/<id>` (max 20 MiB).
+//! - Pluggable storage: content-addressed local disk (`<db_dir>/hub-blobs/sha256/<hex>`)
+//!   or optional Google Drive API v3 (`HUB_BLOB_BACKEND=gdrive`) with 512 MiB small-file LRU cache.
+//! - Streaming uploads (`BodyDataStream` -> temp file -> SHA-256 dedup -> commit) and
+//!   streaming HTTP `Range` downloads (`ReaderStream` / Drive `alt=media` passthrough) keep RAM bounded
+//!   on 1 GiB VPS servers.
 //! - Both upload and download verify Bearer session + room membership (zero cross-room leakage).
 //! - Strict ID validation prevents any path traversal across Linux/Windows/macOS.
 
-use super::{Error, Result, Store, auth, error, internal, member, random, security};
+use super::{
+    Error, Result, Store, auth, error,
+    gdrive::{
+        GDRIVE_REF_PREFIX, GoogleDriveBackend, HOT_CACHE_MAX_FILE_BYTES, apply_download_headers,
+    },
+    internal, member, random, security,
+};
 use axum::{
     Json,
-    body::Bytes,
+    body::Body,
     extract::{Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
 };
+use futures::StreamExt;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
 
 pub(super) const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+const DEFAULT_LOCAL_QUOTA_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
 const MAX_FILENAME_CHARS: usize = 180;
 
 #[derive(Clone)]
 pub(super) struct BlobStore {
     root: PathBuf,
+    gdrive: Option<GoogleDriveBackend>,
+    max_attachment_bytes: usize,
+    local_quota_bytes: u64,
 }
 
 impl BlobStore {
@@ -30,16 +47,64 @@ impl BlobStore {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| std::path::Path::new("."));
+        let root = base.join("hub-blobs");
+        let gdrive = GoogleDriveBackend::from_env(&root);
+        let default_max = if gdrive.is_some() {
+            GoogleDriveBackend::default_max_attachment_bytes()
+        } else {
+            MAX_ATTACHMENT_BYTES
+        };
+        let max_attachment_bytes = std::env::var("HUB_MAX_ATTACHMENT_BYTES")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&v| v >= 1024 * 1024 && v <= 512 * 1024 * 1024)
+            .unwrap_or(default_max);
+        let local_quota_bytes = std::env::var("HUB_LOCAL_BLOB_QUOTA_MB")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&v| v >= 64)
+            .map(|mb| mb.saturating_mul(1024 * 1024))
+            .unwrap_or(DEFAULT_LOCAL_QUOTA_BYTES);
+
+        if gdrive.is_some() {
+            tracing::info!(
+                "hub blob backend: gdrive (max_attachment_bytes={})",
+                max_attachment_bytes
+            );
+        }
         Self {
-            root: base.join("hub-blobs"),
+            root,
+            gdrive,
+            max_attachment_bytes,
+            local_quota_bytes,
         }
     }
 
-    fn blob_path(&self, id: &str) -> Result<PathBuf> {
+    pub(super) fn backend_name(&self) -> &'static str {
+        if self.gdrive.is_some() {
+            "gdrive"
+        } else {
+            "local"
+        }
+    }
+
+    pub(super) fn max_attachment_bytes(&self) -> usize {
+        self.max_attachment_bytes
+    }
+
+    fn legacy_blob_path(&self, id: &str) -> Result<PathBuf> {
         if !valid_attachment_id(id) {
             return Err(error(StatusCode::BAD_REQUEST, "附件编号无效"));
         }
         Ok(self.root.join(id))
+    }
+
+    fn sha256_dir(&self) -> PathBuf {
+        self.root.join("sha256")
+    }
+
+    fn sha256_path(&self, sha256_hex: &str) -> PathBuf {
+        self.sha256_dir().join(sha256_hex)
     }
 
     pub(super) fn avatar_path(&self, account_id: &str) -> Result<PathBuf> {
@@ -60,6 +125,15 @@ pub(super) fn valid_attachment_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
 fn percent_decode_utf8(raw: &str) -> String {
@@ -134,8 +208,8 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn resolve_mime(header_mime: Option<&str>, filename: &str, bytes: &[u8]) -> (String, bool) {
-    if let Some(img) = sniff_image_mime(bytes) {
+fn resolve_mime(header_mime: Option<&str>, filename: &str, head_bytes: &[u8]) -> (String, bool) {
+    if let Some(img) = sniff_image_mime(head_bytes) {
         return (img.to_owned(), true);
     }
     let ext = filename
@@ -154,8 +228,14 @@ fn resolve_mime(header_mime: Option<&str>, filename: &str, bytes: &[u8]) -> (Str
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
+        "ogg" | "opus" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
         _ => header_mime
             .map(str::trim)
             .filter(|m| !m.is_empty() && m.len() <= 120 && !m.contains(['\r', '\n']))
@@ -172,23 +252,121 @@ fn resolve_mime(header_mime: Option<&str>, filename: &str, bytes: &[u8]) -> (Str
     (safe.to_owned(), false)
 }
 
+/// Parse a single HTTP `Range: bytes=...` header into inclusive `(start, end)`.
+/// Returns `Ok(None)` when absent or non-bytes; returns `Err(())` when unsatisfiable.
+fn parse_single_byte_range(raw: Option<&str>, total: u64) -> std::result::Result<Option<(u64, u64)>, ()> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        return Ok(None);
+    };
+    // Multi-range requests fall back to full stream to keep framing simple.
+    if spec.contains(',') {
+        return Ok(None);
+    }
+    if total == 0 {
+        return Err(());
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return Err(());
+    };
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total.saturating_sub(suffix);
+        return Ok(Some((start, total - 1)));
+    }
+    let start: u64 = start_s.parse().map_err(|_| ())?;
+    if start >= total {
+        return Err(());
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        let parsed: u64 = end_s.parse().map_err(|_| ())?;
+        if parsed < start {
+            return Err(());
+        }
+        parsed.min(total - 1)
+    };
+    Ok(Some((start, end)))
+}
+
+fn directory_total_bytes(dir: &std::path::Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+async fn stream_local_file(
+    path: &std::path::Path,
+    range_hdr: Option<&str>,
+    content_type: &str,
+    content_disposition: &str,
+) -> std::result::Result<axum::response::Response, Error> {
+    let meta = tokio::fs::metadata(path)
+        .await
+        .map_err(|_| error(StatusCode::NOT_FOUND, "附件文件不存在"))?;
+    let total = meta.len();
+    let range = parse_single_byte_range(range_hdr, total)
+        .map_err(|_| error(StatusCode::RANGE_NOT_SATISFIABLE, "请求分片范围无效"))?;
+
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| error(StatusCode::NOT_FOUND, "附件文件不存在"))?;
+
+    if let Some((start, end)) = range {
+        let len = end - start + 1;
+        file.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(internal)?;
+        let limited = file.take(len);
+        let stream = ReaderStream::with_capacity(limited, 64 * 1024);
+        let mut resp = (StatusCode::PARTIAL_CONTENT, Body::from_stream(stream)).into_response();
+        let cr = format!("bytes {start}-{end}/{total}");
+        apply_download_headers(
+            resp.headers_mut(),
+            content_type,
+            content_disposition,
+            Some(len),
+            Some(&cr),
+        );
+        Ok(resp)
+    } else {
+        let stream = ReaderStream::with_capacity(file, 64 * 1024);
+        let mut resp = (StatusCode::OK, Body::from_stream(stream)).into_response();
+        apply_download_headers(
+            resp.headers_mut(),
+            content_type,
+            content_disposition,
+            Some(total),
+            None,
+        );
+        Ok(resp)
+    }
+}
+
 pub(super) async fn upload(
     State(db): State<Store>,
     axum::Extension(blobs): axum::Extension<BlobStore>,
     axum::Extension(security): axum::Extension<security::HubSecurity>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Json<Value>> {
-    if body.is_empty() {
-        return Err(error(StatusCode::BAD_REQUEST, "附件内容为空"));
-    }
-    if body.len() > MAX_ATTACHMENT_BYTES {
-        return Err(error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "附件大小超过 20 MiB 上限",
-        ));
-    }
-
     let room_id = headers
         .get("x-hub-room")
         .and_then(|v| v.to_str().ok())
@@ -205,16 +383,16 @@ pub(super) async fn upload(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or("").trim().to_owned());
-    let (mime, is_image) = resolve_mime(hdr_mime.as_deref(), &filename, &body);
-    let size = body.len() as i64;
-    let digest = Sha256::digest(&body).to_vec();
     let token = auth::bearer(&headers)?;
 
-    tokio::task::spawn_blocking(move || {
-        let mut conn = db.lock().map_err(internal)?;
-        let tx = conn.transaction().map_err(internal)?;
+    // Authenticate, rate-limit, and verify room membership BEFORE streaming any bytes to disk.
+    let db_auth = db.clone();
+    let room_auth = room_id.clone();
+    let sec_auth = security.clone();
+    let me: String = tokio::task::spawn_blocking(move || {
+        let conn = db_auth.lock().map_err(internal)?;
         let now = chrono::Utc::now().timestamp_millis();
-        let me: String = tx
+        let me: String = conn
             .query_row(
                 "SELECT account FROM sessions WHERE token_hash=?1 AND expires>?2",
                 params![token, now],
@@ -223,42 +401,180 @@ pub(super) async fn upload(
             .optional()
             .map_err(internal)?
             .ok_or_else(auth::unauthorized)?;
-        security.check_rate("uploads", &me, 30, 60)?;
-        if !member(&tx, &room_id, &me)? {
+        sec_auth.check_rate("uploads", &me, 30, 60)?;
+        if !member(&conn, &room_auth, &me)? {
             return Err(error(StatusCode::FORBIDDEN, "你不是本会话成员"));
         }
-
-        let id = format!("att_{}", random::<18>()?);
-        let target = blobs.blob_path(&id)?;
-        std::fs::create_dir_all(&blobs.root).map_err(internal)?;
-        let tmp = blobs.root.join(format!(".{id}.tmp"));
-        std::fs::write(&tmp, &body).map_err(internal)?;
-        if let Err(err) = std::fs::rename(&tmp, &target) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(internal(err));
-        }
-
-        tx.execute(
-            "INSERT INTO attachments(id,room,uploader,name,mime,size,is_image,sha256,created)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![id, room_id, me, filename, mime, size, is_image, digest, now],
-        )
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&target);
-            internal(e)
-        })?;
-        tx.commit().map_err(internal)?;
-
-        Ok(Json(json!({
-            "id": id,
-            "name": filename,
-            "mime": mime,
-            "size": size,
-            "is_image": is_image,
-        })))
+        Ok::<_, Error>(me)
     })
     .await
-    .map_err(internal)?
+    .map_err(internal)??;
+
+    // Stream request body to temp file while computing SHA-256 and sniffing magic bytes.
+    let tmp_name = format!(".up_{}.tmp", random::<12>()?);
+    let tmp_path = blobs.root.join(&tmp_name);
+    tokio::fs::create_dir_all(&blobs.root)
+        .await
+        .map_err(internal)?;
+    let mut tmp_file = tokio::fs::File::create(&tmp_path).await.map_err(internal)?;
+
+    let max_bytes = blobs.max_attachment_bytes;
+    let mut hasher = Sha256::new();
+    let mut head = Vec::with_capacity(32);
+    let mut total_size: usize = 0;
+    let mut stream = body.into_data_stream();
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(_) => {
+                drop(tmp_file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(error(StatusCode::BAD_REQUEST, "附件上传连接中断"));
+            }
+        };
+        if chunk.is_empty() {
+            continue;
+        }
+        total_size = total_size.saturating_add(chunk.len());
+        if total_size > max_bytes {
+            drop(tmp_file);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            let limit_mb = max_bytes / (1024 * 1024);
+            return Err(error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &format!("附件大小超过 {limit_mb} MiB 上限"),
+            ));
+        }
+        if head.len() < 32 {
+            let take = (32 - head.len()).min(chunk.len());
+            head.extend_from_slice(&chunk[..take]);
+        }
+        hasher.update(&chunk);
+        if let Err(e) = tmp_file.write_all(&chunk).await {
+            drop(tmp_file);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(internal(e));
+        }
+    }
+    if let Err(e) = tmp_file.flush().await {
+        drop(tmp_file);
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(internal(e));
+    }
+    drop(tmp_file);
+
+    if total_size == 0 {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(error(StatusCode::BAD_REQUEST, "附件内容为空"));
+    }
+
+    let (mime, is_image) = resolve_mime(hdr_mime.as_deref(), &filename, &head);
+    let digest = hasher.finalize().to_vec();
+    let sha_hex = hex_encode(&digest);
+
+    // Content-addressed SHA-256 dedup: check if an existing attachment already stored this exact blob.
+    let db_dedup = db.clone();
+    let digest_q = digest.clone();
+    let existing_remote: Option<String> = tokio::task::spawn_blocking(move || {
+        let conn = db_dedup.lock().map_err(internal)?;
+        let mut stmt = conn
+            .prepare("SELECT remote_ref FROM attachments WHERE sha256=?1 ORDER BY created DESC LIMIT 8")
+            .map_err(internal)?;
+        let refs = stmt
+            .query_map(params![digest_q], |r| r.get::<_, String>(0))
+            .map_err(internal)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(internal)?;
+        Ok::<_, Error>(refs.into_iter().find(|r| !r.is_empty()))
+    })
+    .await
+    .map_err(internal)??;
+
+    let remote_ref = if let Some(gdrive) = &blobs.gdrive {
+        if let Some(existing) = existing_remote.filter(|r| r.starts_with(GDRIVE_REF_PREFIX)) {
+            if (total_size as u64) <= HOT_CACHE_MAX_FILE_BYTES {
+                gdrive.store_hot_cache_from_tmp(&tmp_path, &sha_hex).await;
+            } else {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+            }
+            existing
+        } else {
+            let uploaded = match gdrive
+                .upload_file_streaming(&tmp_path, &sha_hex, total_size as u64)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(e);
+                }
+            };
+            if (total_size as u64) <= HOT_CACHE_MAX_FILE_BYTES {
+                gdrive.store_hot_cache_from_tmp(&tmp_path, &sha_hex).await;
+            } else {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+            }
+            uploaded
+        }
+    } else {
+        let sha_dir = blobs.sha256_dir();
+        let target = blobs.sha256_path(&sha_hex);
+        if tokio::fs::metadata(&target).await.is_ok() {
+            // Identical local blob already present -> zero extra disk!
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+        } else {
+            let quota = blobs.local_quota_bytes;
+            let dir_check = sha_dir.clone();
+            let used = tokio::task::spawn_blocking(move || directory_total_bytes(&dir_check))
+                .await
+                .unwrap_or(0);
+            if used.saturating_add(total_size as u64) > quota {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(error(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "服务器附件存储空间已达上限，请使用在线闪传或联系管理员扩容",
+                ));
+            }
+            tokio::fs::create_dir_all(&sha_dir)
+                .await
+                .map_err(internal)?;
+            if let Err(err) = tokio::fs::rename(&tmp_path, &target).await {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(internal(err));
+            }
+        }
+        String::new()
+    };
+
+    let size = total_size as i64;
+    let id = format!("att_{}", random::<18>()?);
+    let id_c = id.clone();
+    let filename_c = filename.clone();
+    let mime_c = mime.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.lock().map_err(internal)?;
+        let tx = conn.transaction().map_err(internal)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        tx.execute(
+            "INSERT INTO attachments(id,room,uploader,name,mime,size,is_image,sha256,created,remote_ref)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![id_c, room_id, me, filename_c, mime_c, size, is_image, digest, now, remote_ref],
+        )
+        .map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        Ok::<_, Error>(())
+    })
+    .await
+    .map_err(internal)??;
+
+    Ok(Json(json!({
+        "id": id,
+        "name": filename,
+        "mime": mime,
+        "size": size,
+        "is_image": is_image,
+    })))
 }
 
 pub(super) async fn download(
@@ -268,10 +584,14 @@ pub(super) async fn download(
     headers: HeaderMap,
 ) -> std::result::Result<axum::response::Response, Error> {
     let token = auth::bearer(&headers)?;
-    let target = blobs.blob_path(&id)?;
+    let legacy_path = blobs.legacy_blob_path(&id)?;
+    let range_hdr = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let id_c = id.clone();
 
-    let (name, mime, bytes) = tokio::task::spawn_blocking(move || {
+    let (name, mime, size, sha_hex, remote_ref) = tokio::task::spawn_blocking(move || {
         let conn = db.lock().map_err(internal)?;
         let now = chrono::Utc::now().timestamp_millis();
         let me: String = conn
@@ -284,11 +604,11 @@ pub(super) async fn download(
             .map_err(internal)?
             .ok_or_else(auth::unauthorized)?;
 
-        let (room, name, mime): (String, String, String) = conn
+        let (room, name, mime, size, sha, remote_ref): (String, String, String, i64, Vec<u8>, String) = conn
             .query_row(
-                "SELECT room, name, mime FROM attachments WHERE id=?1",
+                "SELECT room, name, mime, size, sha256, remote_ref FROM attachments WHERE id=?1",
                 params![id_c],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()
             .map_err(internal)?
@@ -297,31 +617,46 @@ pub(super) async fn download(
         if !member(&conn, &room, &me)? {
             return Err(error(StatusCode::FORBIDDEN, "无权访问该附件"));
         }
-        let data = std::fs::read(&target)
-            .map_err(|_| error(StatusCode::NOT_FOUND, "附件文件不存在"))?;
-        Ok::<_, Error>((name, mime, data))
+        Ok::<_, Error>((name, mime, size.max(0) as u64, hex_encode(&sha), remote_ref))
     })
     .await
     .map_err(internal)??;
 
     let encoded_name = percent_encode_utf8(&name);
-    let mut resp = (StatusCode::OK, bytes).into_response();
-    let hdrs = resp.headers_mut();
-    if let Ok(ct) = HeaderValue::from_str(&mime) {
-        hdrs.insert(header::CONTENT_TYPE, ct);
+    let content_disposition = format!("attachment; filename*=UTF-8''{encoded_name}");
+
+    // 1. Google Drive backed attachment (with local hot-cache check first for instant small files).
+    if let Some(file_id) = remote_ref.strip_prefix(GDRIVE_REF_PREFIX) {
+        let gdrive = blobs.gdrive.as_ref().ok_or_else(|| {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "云端附件后端未启用，无法读取该文件",
+            )
+        })?;
+        let cached = gdrive.cache_path(&sha_hex);
+        if tokio::fs::metadata(&cached).await.is_ok() {
+            return stream_local_file(&cached, range_hdr.as_deref(), &mime, &content_disposition)
+                .await;
+        }
+        return gdrive
+            .stream_download(
+                file_id,
+                &sha_hex,
+                size,
+                range_hdr.as_deref(),
+                &mime,
+                &content_disposition,
+            )
+            .await;
     }
-    if let Ok(cd) = HeaderValue::from_str(&format!(
-        "attachment; filename*=UTF-8''{encoded_name}"
-    )) {
-        hdrs.insert(header::CONTENT_DISPOSITION, cd);
+
+    // 2. New content-addressed local blob (`hub-blobs/sha256/<hex>`).
+    let sha_path = blobs.sha256_path(&sha_hex);
+    if tokio::fs::metadata(&sha_path).await.is_ok() {
+        return stream_local_file(&sha_path, range_hdr.as_deref(), &mime, &content_disposition)
+            .await;
     }
-    hdrs.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=3600"),
-    );
-    hdrs.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    Ok(resp)
+
+    // 3. Backward-compatible legacy pre-v7 blob (`hub-blobs/<att_id>`).
+    stream_local_file(&legacy_path, range_hdr.as_deref(), &mime, &content_disposition).await
 }

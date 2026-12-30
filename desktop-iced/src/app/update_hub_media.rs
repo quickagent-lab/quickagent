@@ -28,23 +28,30 @@ impl QuickAgentApp {
             return Task::none();
         };
         let mut tasks = Vec::new();
+        let mut wanted: Vec<(String, String)> = Vec::new();
         for mail in &self.hub.mails {
-            if mail.kind != "image" {
-                continue;
-            }
-            let Some(meta) = crate::views::hub_media::parse_attachment_meta(mail) else {
-                continue;
-            };
-            if self.hub.media_cache.contains_key(&meta.id)
-                || self.hub.media_fetching.contains(&meta.id)
+            if mail.kind == "image"
+                && let Some(meta) = crate::views::hub_media::parse_attachment_meta(mail)
             {
+                wanted.push((meta.id, meta.name));
+            } else if mail.kind == "video"
+                && let Some(meta) = crate::views::hub_av::parse_video_meta(mail)
+                && !meta.thumb_id.is_empty()
+            {
+                wanted.push((meta.thumb_id, format!("{}_thumb.jpg", meta.name)));
+            } else if mail.kind == "voice"
+                && let Some(meta) = crate::views::hub_av::parse_voice_meta(mail)
+            {
+                wanted.push((meta.id, format!("voice_{}.wav", mail.seq)));
+            }
+        }
+        for (id, name) in wanted {
+            if self.hub.media_cache.contains_key(&id) || self.hub.media_fetching.contains(&id) {
                 continue;
             }
-            self.hub.media_fetching.insert(meta.id.clone());
+            self.hub.media_fetching.insert(id.clone());
             let srv = dev.server.clone();
             let tok = dev.token.clone();
-            let id = meta.id.clone();
-            let name = meta.name.clone();
             let cache_dir = hub_media_cache_dir();
             tasks.push(Task::perform(
                 async move {
@@ -279,6 +286,12 @@ impl QuickAgentApp {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("file.bin")
                     .to_owned();
+
+                if !force_image
+                    && let Some(av_task) = self.try_send_hub_av_path(&room_id, &path, size)
+                {
+                    return av_task;
+                }
 
                 // Large file (> 20 MiB): switch automatically to zero-disk live streaming relay!
                 if !force_image && size > OFFLINE_ATTACHMENT_LIMIT {

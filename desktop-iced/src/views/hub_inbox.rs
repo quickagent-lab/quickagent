@@ -16,7 +16,7 @@ use crate::{
     widgets::leaf_dot,
 };
 use iced::{
-    Alignment, Border, Color, Element, Length, Padding, Shadow, Vector, mouse,
+    Alignment, Color, Element, Length, Padding, mouse,
     widget::{button, column, container, mouse_area, opaque, row, space, text, text_input},
 };
 use quickagent_bridge::hub_inbox::{DelegationPolicy, InboxStatus};
@@ -175,94 +175,7 @@ pub(crate) fn view_hub_notifications(h: &Hub, p: Palette) -> Option<Element<'_, 
 
 /// Floating borderless right-click context menu over any Hub chat message.
 pub(crate) fn view_msg_context_menu(h: &Hub, p: Palette) -> Option<Element<'_, Message>> {
-    if !h.open {
-        return None;
-    }
-    let menu = h.msg_menu.as_ref()?;
-    let dark = p.bg_paper.r < 0.25;
-    let ink1 = rgba(p.ink_1);
-    let brand_deep = rgba(p.brand_deep);
-    let seq = menu.seq;
-
-    let menu_item = |label: &'static str, icon: UiIcon, fg: Color, event: A| {
-        button(
-            row![
-                ui_icon(icon, 13.5, fg),
-                text(label)
-                    .size(12.2)
-                    .font(semibold_font())
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(fg),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([7, 10])
-        .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, fg, 7.0.into()))
-        .on_press(Message::Hub(event))
-    };
-
-    let popup_bg = if dark { p.bg_tint_solid } else { p.bg_paper };
-    let popup_shadow = if dark { 0.44 } else { 0.14 };
-    let popup = opaque(
-        container(
-            column![
-                menu_item(
-                    "交给我的 AI（带上下文）",
-                    UiIcon::ArrowRight,
-                    brand_deep,
-                    A::HandToAi(seq),
-                ),
-                menu_item(
-                    "收入任务收件箱",
-                    UiIcon::Plus,
-                    ink1,
-                    A::SaveMsgToInbox(seq),
-                ),
-                hairline_h(p),
-                menu_item("复制消息内容", UiIcon::Copy, ink1, A::CopyMsg(seq)),
-            ]
-            .spacing(3)
-            .width(Length::Fixed(204.0)),
-        )
-        .padding(6)
-        .style(move |_| container::Style {
-            background: Some(popup_bg.into()),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 12.0.into(),
-            },
-            shadow: Shadow {
-                color: Color::from_rgba(0.04, 0.08, 0.12, popup_shadow),
-                offset: Vector::new(0.0, 8.0),
-                blur_radius: 24.0,
-            },
-            ..Default::default()
-        }),
-    );
-
-    let left = menu.anchor.x.max(12.0);
-    let top = menu.anchor.y.max(12.0);
-    Some(
-        mouse_area(
-            container(popup)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(Padding {
-                    top,
-                    right: 12.0,
-                    bottom: 12.0,
-                    left,
-                }),
-        )
-        .on_press(Message::Hub(A::CloseMsgMenu))
-        .on_right_press(Message::Hub(A::CloseMsgMenu))
-        .into(),
-    )
+    crate::views::hub_msg_menu::view_msg_context_menu(h, p)
 }
 
 /// Task Inbox + Digital Employee Whitelist rendered cleanly on pure paper (zero nested bordered boxes).

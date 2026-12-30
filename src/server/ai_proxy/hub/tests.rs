@@ -1013,3 +1013,591 @@ async fn avatars_preset_custom_upload_and_sync_propagation() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn hub_v7_reply_recall_events_and_range_dedup_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hub.db");
+    let (url, server) = start(&db_path).await;
+
+    let alice = account(&url, "AliceV7", "desktop").await;
+    let bob = account(&url, "BobV7", "desktop").await;
+
+    // Make Alice & Bob friends via direct room
+    let req = post(
+        &url,
+        "friends/request",
+        &alice,
+        json!({ "name": "BobV7" }),
+        200,
+    )
+    .await;
+    assert_eq!(req["status"], "pending");
+    let bob_sync0 = post(&url, "sync", &bob, json!({ "after": 0 }), 200).await;
+    let req_id = bob_sync0["friend_requests"][0]["id"].as_str().unwrap().to_owned();
+    let acc = post(
+        &url,
+        "friends/accept",
+        &bob,
+        json!({ "request_id": req_id }),
+        200,
+    )
+    .await;
+    let room_id = acc["room_id"].as_str().unwrap().to_owned();
+
+    // 1. Alice sends original message; Bob replies with reply_to_seq
+    let m1 = post(
+        &url,
+        "messages",
+        &alice,
+        json!({
+            "room_id": room_id,
+            "client_id": "v7-m1",
+            "kind": "text",
+            "text": "hello original"
+        }),
+        200,
+    )
+    .await;
+    let seq1 = m1["seq"].as_i64().unwrap();
+
+    let m2 = post(
+        &url,
+        "messages",
+        &bob,
+        json!({
+            "room_id": room_id,
+            "client_id": "v7-m2",
+            "kind": "text",
+            "text": "replying to you",
+            "reply_to_seq": seq1
+        }),
+        200,
+    )
+    .await;
+    let seq2 = m2["seq"].as_i64().unwrap();
+    assert!(seq2 > seq1);
+
+    // Reject invalid reply_to_seq
+    post(
+        &url,
+        "messages",
+        &bob,
+        json!({
+            "room_id": room_id,
+            "client_id": "v7-bad-reply",
+            "kind": "text",
+            "text": "bad reply",
+            "reply_to_seq": 999999
+        }),
+        400,
+    )
+    .await;
+
+    // Sync delivers reply_to_seq and advances cursors
+    let s1 = post(
+        &url,
+        "sync",
+        &bob,
+        json!({ "after": 0, "event_after": 0 }),
+        200,
+    )
+    .await;
+    let cursor1 = s1["cursor"].as_i64().unwrap();
+    let ev_cursor1 = s1["event_cursor"].as_i64().unwrap();
+    assert_eq!(s1["messages"][1]["reply_to_seq"], seq1);
+
+    // 2. Non-sender cannot recall Alice's message; Alice recalls it and Bob receives incremental event
+    post(
+        &url,
+        "messages/recall",
+        &bob,
+        json!({ "room_id": room_id, "seq": seq1 }),
+        403,
+    )
+    .await;
+    let recalled = post(
+        &url,
+        "messages/recall",
+        &alice,
+        json!({ "room_id": room_id, "seq": seq1 }),
+        200,
+    )
+    .await;
+    assert_eq!(recalled["ok"], true);
+    assert!(recalled["recalled_at"].as_i64().unwrap() > 0);
+
+    // Even though Bob's message cursor is already past seq1, event_after delivers the recall event!
+    let s2 = post(
+        &url,
+        "sync",
+        &bob,
+        json!({ "after": cursor1, "event_after": ev_cursor1 }),
+        200,
+    )
+    .await;
+    assert!(s2["messages"].as_array().unwrap().is_empty());
+    let events = s2["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["kind"], "recall");
+    assert_eq!(events[0]["payload"]["seq"], seq1);
+    assert!(s2["event_cursor"].as_i64().unwrap() > ev_cursor1);
+
+    // Fresh sync redacts recalled body
+    let fresh = post(&url, "sync", &bob, json!({ "after": 0 }), 200).await;
+    let m1_fresh = fresh["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["seq"] == seq1)
+        .unwrap();
+    assert_eq!(m1_fresh["text"], "");
+    assert!(m1_fresh["recalled_at"].as_i64().is_some());
+
+    // 3. Content-addressed SHA-256 dedup + HTTP Range streaming download
+    let client = Client::new();
+    let payload = b"0123456789abcdefghijklmnopqrstuvwxyz".to_vec();
+    let u1 = client
+        .post(format!("{url}/attachments/upload"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Room", &room_id)
+        .header("X-Hub-Filename", "demo.txt")
+        .body(payload.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(u1.status(), StatusCode::OK);
+    let att1 = u1.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_owned();
+
+    // Second upload of identical bytes deduplicates to the exact same physical sha256 file
+    let u2 = client
+        .post(format!("{url}/attachments/upload"))
+        .bearer_auth(&bob)
+        .header("X-Hub-Room", &room_id)
+        .header("X-Hub-Filename", "demo_copy.txt")
+        .body(payload.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(u2.status(), StatusCode::OK);
+    let att2 = u2.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_owned();
+    assert_ne!(att1, att2);
+    let sha_files: Vec<_> = std::fs::read_dir(dir.path().join("hub-blobs").join("sha256"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(sha_files.len(), 1, "identical uploads must share one sha256 blob");
+
+    // Partial HTTP Range download returns 206 Partial Content with exact slice
+    let dl_range = client
+        .get(format!("{url}/attachments/{att2}"))
+        .bearer_auth(&alice)
+        .header("Range", "bytes=10-15")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(dl_range.headers()["accept-ranges"], "bytes");
+    assert_eq!(
+        dl_range.headers()["content-range"],
+        format!("bytes 10-15/{}", payload.len())
+    );
+    assert_eq!(dl_range.bytes().await.unwrap().as_ref(), b"abcdef");
+
+    // Invalid Range returns 416
+    let dl_bad_range = client
+        .get(format!("{url}/attachments/{att2}"))
+        .bearer_auth(&alice)
+        .header("Range", "bytes=999-1000")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_bad_range.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn hub_v8_forward_pins_reactions_favorites_unfriend_and_blocklist() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, server) = start(&dir.path().join("hub.db")).await;
+    let client = Client::new();
+
+    let alice = account(&url, "AliceV8", "desktop").await;
+    let bob = account(&url, "BobV8", "desktop").await;
+    let carol = account(&url, "CarolV8", "desktop").await;
+
+    // Helper: make two accounts friends
+    let make_friends = |a_tok: String, b_tok: String, b_name: &'static str| {
+        let url = url.clone();
+        async move {
+            post(&url, "friends/request", &a_tok, json!({ "name": b_name }), 200).await;
+            let s = post(&url, "sync", &b_tok, json!({ "after": 0 }), 200).await;
+            let req_id = s["friend_requests"][0]["id"].as_str().unwrap().to_owned();
+            let acc = post(&url, "friends/accept", &b_tok, json!({ "request_id": req_id }), 200).await;
+            acc["room_id"].as_str().unwrap().to_owned()
+        }
+    };
+    let dm_ab = make_friends(alice.clone(), bob.clone(), "BobV8").await;
+    let dm_ac = make_friends(alice.clone(), carol.clone(), "CarolV8").await;
+
+    // Alice uploads an image in dm_ab and posts two messages
+    let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+    let up = client
+        .post(format!("{url}/attachments/upload"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Room", &dm_ab)
+        .header("X-Hub-Filename", "shot.png")
+        .body(png.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up.status(), StatusCode::OK);
+    let att_meta: Value = up.json().await.unwrap();
+    let att_id_ab = att_meta["id"].as_str().unwrap().to_owned();
+
+    let s_img = post(
+        &url,
+        "messages",
+        &alice,
+        json!({
+            "room_id": dm_ab,
+            "client_id": "v8-img",
+            "kind": "image",
+            "text": att_meta.to_string()
+        }),
+        200,
+    )
+    .await["seq"]
+        .as_i64()
+        .unwrap();
+    let s_txt = post(
+        &url,
+        "messages",
+        &bob,
+        json!({
+            "room_id": dm_ab,
+            "client_id": "v8-txt",
+            "kind": "text",
+            "text": "定位到根因了"
+        }),
+        200,
+    )
+    .await["seq"]
+        .as_i64()
+        .unwrap();
+
+    // 1. Merged forward from dm_ab -> dm_ac clones attachment for dm_ac (Carol can download it!)
+    let fwd_m = post(
+        &url,
+        "messages/forward",
+        &alice,
+        json!({
+            "mode": "merged",
+            "source_room_id": dm_ab,
+            "seqs": [s_img, s_txt],
+            "target_room_ids": [dm_ac],
+            "note": "发你看下排查记录"
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(fwd_m["delivered"], 1);
+
+    let carol_sync = post(&url, "sync", &carol, json!({ "after": 0 }), 200).await;
+    let msgs = carol_sync["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 2); // 1 merged card + 1 note
+    assert_eq!(msgs[0]["kind"], "forward");
+    let card: Value = serde_json::from_str(msgs[0]["text"].as_str().unwrap()).unwrap();
+    let bundle_id = card["bundle_id"].as_str().unwrap().to_owned();
+    assert_eq!(card["count"], 2);
+
+    let bundle_resp = client
+        .get(format!("{url}/forward-bundles/{bundle_id}"))
+        .bearer_auth(&carol)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bundle_resp.status(), StatusCode::OK);
+    let bundle: Value = bundle_resp.json().await.unwrap();
+    let items = bundle["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let cloned_att_id = serde_json::from_str::<Value>(items[0]["text"].as_str().unwrap()).unwrap()
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(cloned_att_id, att_id_ab);
+    // Carol can download cloned attachment (200) while original dm_ab attachment remains forbidden (403)
+    assert_eq!(
+        client
+            .get(format!("{url}/attachments/{cloned_att_id}"))
+            .bearer_auth(&carol)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{url}/attachments/{att_id_ab}"))
+            .bearer_auth(&carol)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 2. Individual forward delivers separate messages
+    let fwd_i = post(
+        &url,
+        "messages/forward",
+        &alice,
+        json!({
+            "mode": "individual",
+            "source_room_id": dm_ab,
+            "seqs": [s_img, s_txt],
+            "target_room_ids": [dm_ac]
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(fwd_i["delivered"], 2);
+
+    // 3. Pin, reaction, favorites, and room prefs
+    post(&url, "messages/pin", &alice, json!({ "room_id": dm_ab, "seq": s_txt, "pinned": true }), 200).await;
+    post(&url, "messages/react", &alice, json!({ "room_id": dm_ab, "seq": s_txt, "emoji": "👍" }), 200).await;
+    let fav = post(&url, "favorites/add", &alice, json!({ "room_id": dm_ab, "seq": s_txt }), 200).await;
+    let fav_id = fav["id"].as_str().unwrap().to_owned();
+    post(&url, "rooms/prefs", &alice, json!({ "room_id": dm_ab, "read_seq": s_txt, "pinned": true, "muted": false }), 200).await;
+
+    let alice_sync = post(&url, "sync", &alice, json!({ "after": 0 }), 200).await;
+    assert_eq!(alice_sync["pins"][&dm_ab][0]["seq"], s_txt);
+    assert_eq!(alice_sync["reactions"][0]["emoji"], "👍");
+    assert_eq!(alice_sync["reactions"][0]["count"], 1);
+    assert_eq!(alice_sync["room_prefs"][&dm_ab]["pinned"], true);
+
+    let favs = client
+        .get(format!("{url}/favorites"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(favs["items"].as_array().unwrap().len(), 1);
+    post(&url, "favorites/remove", &alice, json!({ "id": fav_id }), 200).await;
+
+    // 4. Soft friend removal: Bob loses ability to send DM to Alice, Alice's room disappears
+    let bob_id = alice_sync["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == dm_ab)
+        .unwrap()["peer_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    post(&url, "friends/remove", &alice, json!({ "peer_id": bob_id }), 200).await;
+    post(
+        &url,
+        "messages",
+        &bob,
+        json!({ "room_id": dm_ab, "client_id": "v8-after-rm", "kind": "text", "text": "hi?" }),
+        403,
+    )
+    .await;
+
+    // 5. Blocklist enforcement: Alice blocks Bob -> blocks friend requests & hides Alice from Bob's directory
+    post(&url, "contacts/block", &alice, json!({ "target_id": bob_id }), 200).await;
+    post(&url, "friends/request", &bob, json!({ "name": "AliceV8" }), 403).await;
+    let bob_dir = post(&url, "contacts/directory", &bob, json!({ "query": "AliceV8" }), 200).await;
+    assert!(bob_dir["users"].as_array().unwrap().is_empty());
+
+    let blocks = client
+        .get(format!("{url}/contacts/blocks"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(blocks["blocked_users"].as_array().unwrap().len(), 1);
+
+    // Unblock restores ability to request friendship
+    post(&url, "contacts/unblock", &alice, json!({ "target_id": bob_id }), 200).await;
+    post(&url, "friends/request", &bob, json!({ "name": "AliceV8" }), 200).await;
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn hub_phase4_video_audio_voice_messages_and_cross_room_forwarding() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, server) = start(&dir.path().join("hub.db")).await;
+    let client = Client::new();
+
+    let alice = account(&url, "AliceAV", "desktop").await;
+    let bob = account(&url, "BobAV", "desktop").await;
+    let carol = account(&url, "CarolAV", "desktop").await;
+
+    let make_friends = |a_tok: String, b_tok: String, b_name: &'static str| {
+        let url = url.clone();
+        async move {
+            post(&url, "friends/request", &a_tok, json!({ "name": b_name }), 200).await;
+            let s = post(&url, "sync", &b_tok, json!({ "after": 0 }), 200).await;
+            let req_id = s["friend_requests"][0]["id"].as_str().unwrap().to_owned();
+            let acc = post(&url, "friends/accept", &b_tok, json!({ "request_id": req_id }), 200).await;
+            acc["room_id"].as_str().unwrap().to_owned()
+        }
+    };
+    let dm_ab = make_friends(alice.clone(), bob.clone(), "BobAV").await;
+    let dm_ac = make_friends(alice.clone(), carol.clone(), "CarolAV").await;
+
+    // Upload video + JPEG cover thumbnail + voice WAV in dm_ab
+    let vid_id = client
+        .post(format!("{url}/attachments/upload"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Room", &dm_ab)
+        .header("X-Hub-Filename", "demo.mp4")
+        .body(b"fake-mp4-stream-payload".to_vec())
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let thumb_id = client
+        .post(format!("{url}/attachments/upload"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Room", &dm_ab)
+        .header("X-Hub-Filename", "cover.jpg")
+        .body(vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4])
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let voice_id = client
+        .post(format!("{url}/attachments/upload"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Room", &dm_ab)
+        .header("X-Hub-Filename", "voice.wav")
+        .body(b"RIFF____WAVEfmt data".to_vec())
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Post video & voice messages
+    let v_seq = post(
+        &url,
+        "messages",
+        &alice,
+        json!({
+            "room_id": dm_ab,
+            "client_id": "av-vid-1",
+            "kind": "video",
+            "text": json!({
+                "id": vid_id,
+                "name": "demo.mp4",
+                "mime": "video/mp4",
+                "size": 23,
+                "duration_ms": 14000,
+                "width": 1280,
+                "height": 720,
+                "thumb_id": thumb_id
+            }).to_string()
+        }),
+        200,
+    )
+    .await["seq"]
+        .as_i64()
+        .unwrap();
+
+    let r_seq = post(
+        &url,
+        "messages",
+        &alice,
+        json!({
+            "room_id": dm_ab,
+            "client_id": "av-voice-1",
+            "kind": "voice",
+            "text": json!({
+                "id": voice_id,
+                "mime": "audio/wav",
+                "size": 20,
+                "duration_ms": 5200,
+                "peaks": [20, 40, 80, 60]
+            }).to_string()
+        }),
+        200,
+    )
+    .await["seq"]
+        .as_i64()
+        .unwrap();
+
+    // Forward video + voice individually to Carol (clones BOTH video id and thumb_id!)
+    post(
+        &url,
+        "messages/forward",
+        &alice,
+        json!({
+            "mode": "individual",
+            "source_room_id": dm_ab,
+            "seqs": [v_seq, r_seq],
+            "target_room_ids": [dm_ac]
+        }),
+        200,
+    )
+    .await;
+
+    let carol_sync = post(&url, "sync", &carol, json!({ "after": 0 }), 200).await;
+    let c_msgs = carol_sync["messages"].as_array().unwrap();
+    assert_eq!(c_msgs.len(), 2);
+    assert_eq!(c_msgs[0]["kind"], "video");
+    assert_eq!(c_msgs[1]["kind"], "voice");
+    let fwd_vid: Value = serde_json::from_str(c_msgs[0]["text"].as_str().unwrap()).unwrap();
+    let cloned_vid = fwd_vid["id"].as_str().unwrap();
+    let cloned_thumb = fwd_vid["thumb_id"].as_str().unwrap();
+    assert_ne!(cloned_vid, vid_id);
+    assert_ne!(cloned_thumb, thumb_id);
+    assert_eq!(
+        client
+            .get(format!("{url}/attachments/{cloned_vid}"))
+            .bearer_auth(&carol)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{url}/attachments/{cloned_thumb}"))
+            .bearer_auth(&carol)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    server.abort();
+}

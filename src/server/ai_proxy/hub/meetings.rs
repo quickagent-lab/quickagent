@@ -118,6 +118,9 @@ pub(super) async fn invite(
         if member(db, &input.room_id, &peer)? {
             return Err(error(StatusCode::CONFLICT, "该账号已在会议中"));
         }
+        if contacts::is_blocked_between(db, me, &peer)? {
+            return Err(error(StatusCode::FORBIDDEN, "存在拉黑关系，无法发送会议邀请"));
+        }
         db.execute(
             "INSERT OR IGNORE INTO invites VALUES(?1,?2)",
             params![input.room_id, peer],

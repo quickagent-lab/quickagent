@@ -6441,6 +6441,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "qa-media-player"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "image",
+ "libloading",
+]
+
+[[package]]
 name = "qa-plugin-design"
 version = "0.1.0"
 dependencies = [
@@ -6640,6 +6649,7 @@ dependencies = [
  "qa-iced-state",
  "qa-iced-ui",
  "qa-lsp",
+ "qa-media-player",
  "qa-terminal",
  "quickagent-bridge",
  "reqwest",

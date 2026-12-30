@@ -35,10 +35,12 @@ fn hash(value: &str) -> Vec<u8> {
     Sha256::digest(value.as_bytes()).to_vec()
 }
 
+mod actions;
 mod auth;
 mod avatars;
 mod contacts;
 mod file_relay;
+mod gdrive;
 mod groups;
 mod media;
 mod meetings;
@@ -59,10 +61,12 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
     let security = security::HubSecurity::new(config.clone());
     let invite_required = security.invite_required();
     let blobs = media::BlobStore::beside_db(path);
+    let max_attachment_bytes = blobs.max_attachment_bytes();
+    let storage_backend = blobs.backend_name();
     let file_relays = file_relay::FileRelayHub::default();
     let upload_route = Router::new()
         .route("/attachments/upload", post(media::upload))
-        .layer(DefaultBodyLimit::max(media::MAX_ATTACHMENT_BYTES + 4096));
+        .layer(DefaultBodyLimit::disable());
     let avatar_upload_route = Router::new()
         .route("/profile/avatar/upload", post(avatars::upload_custom))
         .layer(DefaultBodyLimit::max(avatars::MAX_AVATAR_BYTES + 4096));
@@ -76,7 +80,27 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
                 Json(json!({
                     "version": 2,
                     "invite_required": invite_required,
-                    "features": ["relay-session-v1", "media-v1", "stickers-v1", "file-relay-v1", "contacts-v1", "avatars-v1"],
+                    "max_attachment_bytes": max_attachment_bytes,
+                    "storage_backend": storage_backend,
+                    "features": [
+                        "relay-session-v1",
+                        "media-v1",
+                        "stickers-v1",
+                        "file-relay-v1",
+                        "contacts-v1",
+                        "avatars-v1",
+                        "events-v1",
+                        "reply-v1",
+                        "recall-v1",
+                        "forward-v1",
+                        "pins-v1",
+                        "reactions-v1",
+                        "favorites-v1",
+                        "blocks-v1",
+                        "room-prefs-v1",
+                        "media-av-v1",
+                        "voice-msg-v1"
+                    ],
                 }))
             }),
         )
@@ -93,9 +117,13 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/groups/project", post(groups::project))
         .route("/groups/agent", post(groups::agent))
         .route("/contacts/directory", post(contacts::directory))
+        .route("/contacts/block", post(contacts::block_user))
+        .route("/contacts/unblock", post(contacts::unblock_user))
+        .route("/contacts/blocks", get(contacts::list_blocks))
         .route("/friends/request", post(contacts::send_request))
         .route("/friends/accept", post(contacts::accept_request))
         .route("/friends/decline", post(contacts::decline_request))
+        .route("/friends/remove", post(contacts::remove_friend))
         .route("/profile/avatar", post(avatars::set_preset))
         .route("/avatars/{account_id}", get(avatars::download_custom))
         .route("/voice/{room}", get(voice::connect))
@@ -112,6 +140,15 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/file-relay/{offer_id}/cancel", post(file_relay::cancel))
         .route("/file-relay/{offer_id}/status", get(file_relay::status))
         .route("/messages", post(send))
+        .route("/messages/recall", post(recall))
+        .route("/messages/forward", post(actions::forward))
+        .route("/messages/pin", post(actions::set_pin))
+        .route("/messages/react", post(actions::toggle_reaction))
+        .route("/forward-bundles/{id}", get(actions::get_forward_bundle))
+        .route("/favorites", get(actions::favorite_list))
+        .route("/favorites/add", post(actions::favorite_add))
+        .route("/favorites/remove", post(actions::favorite_remove))
+        .route("/rooms/prefs", post(actions::set_room_prefs))
         .route("/sync", post(sync))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .merge(upload_route)
@@ -216,6 +253,8 @@ struct Outgoing {
     kind: String,
     text: String,
     agent_id: Option<String>,
+    #[serde(default)]
+    reply_to_seq: Option<i64>,
 }
 async fn send(
     State(db): State<Store>,
@@ -226,10 +265,20 @@ async fn send(
 ) -> Result<Json<Value>> {
     run(db, Some(headers), move |db, me, now| {
         security.check_rate("messages", me, 90, 60)?;
-        let Outgoing { room_id, client_id, kind, text, agent_id } = input;
+        let Outgoing { room_id, client_id, kind, text, agent_id, reply_to_seq } = input;
         if !matches!(
             kind.as_str(),
-            "text" | "task" | "mention" | "agent" | "image" | "file" | "file_live" | "sticker"
+            "text"
+                | "task"
+                | "mention"
+                | "agent"
+                | "image"
+                | "file"
+                | "file_live"
+                | "sticker"
+                | "video"
+                | "audio"
+                | "voice"
         ) || matches!(kind.as_str(), "mention" | "agent") != agent_id.is_some()
             || client_id.trim().is_empty()
             || client_id.len() > 100
@@ -244,7 +293,20 @@ async fn send(
         if !member(db, &room_id, me)? {
             return Err(error(StatusCode::FORBIDDEN, "你不是本会话成员"));
         }
-        if matches!(kind.as_str(), "image" | "file") {
+        contacts::ensure_direct_can_interact(db, &room_id, me)?;
+        if let Some(rseq) = reply_to_seq {
+            let valid_reply: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM posts WHERE seq=?1 AND room=?2)",
+                    params![rseq, room_id],
+                    |r| r.get(0),
+                )
+                .map_err(internal)?;
+            if !valid_reply {
+                return Err(error(StatusCode::BAD_REQUEST, "引用的原消息不存在或不属于当前会话"));
+            }
+        }
+        if matches!(kind.as_str(), "image" | "file" | "audio" | "voice") {
             let parsed: Value = serde_json::from_str(&text)
                 .map_err(|_| error(StatusCode::BAD_REQUEST, "附件消息格式无效"))?;
             let att_id = parsed["id"]
@@ -260,6 +322,53 @@ async fn send(
                 .map_err(internal)?;
             if !belongs {
                 return Err(error(StatusCode::FORBIDDEN, "附件不属于当前会话或不存在"));
+            }
+        } else if kind == "video" {
+            let parsed: Value = serde_json::from_str(&text)
+                .map_err(|_| error(StatusCode::BAD_REQUEST, "视频消息格式无效"))?;
+            let has_att = if let Some(att_id) = parsed["id"].as_str().filter(|s| !s.is_empty()) {
+                if !media::valid_attachment_id(att_id) {
+                    return Err(error(StatusCode::BAD_REQUEST, "视频附件编号无效"));
+                }
+                let belongs: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM attachments WHERE id=?1 AND room=?2)",
+                        params![att_id, room_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(internal)?;
+                if !belongs {
+                    return Err(error(StatusCode::FORBIDDEN, "视频附件不属于当前会话"));
+                }
+                true
+            } else {
+                false
+            };
+            let has_offer = if let Some(oid) = parsed["offer_id"].as_str().filter(|s| !s.is_empty()) {
+                if !file_relays.offer_belongs_to_room(oid, &room_id) {
+                    return Err(error(StatusCode::FORBIDDEN, "视频闪传任务不属于当前会话"));
+                }
+                true
+            } else {
+                false
+            };
+            if !has_att && !has_offer {
+                return Err(error(StatusCode::BAD_REQUEST, "视频消息缺少附件或闪传编号"));
+            }
+            if let Some(tid) = parsed["thumb_id"].as_str().filter(|s| !s.is_empty()) {
+                if !media::valid_attachment_id(tid) {
+                    return Err(error(StatusCode::BAD_REQUEST, "视频封面编号无效"));
+                }
+                let ok: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM attachments WHERE id=?1 AND room=?2)",
+                        params![tid, room_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(internal)?;
+                if !ok {
+                    return Err(error(StatusCode::FORBIDDEN, "视频封面不属于当前会话"));
+                }
             }
         } else if kind == "file_live" {
             let parsed: Value = serde_json::from_str(&text)
@@ -296,10 +405,74 @@ async fn send(
                 return Err(error(StatusCode::FORBIDDEN,"只能以自己的 Agent 回复"));
             }
         }
-        db.execute("INSERT INTO posts(room,sender,client_id,kind,body,created,agent) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![room_id,me,client_id,kind,text,now,agent_id]).map_err(internal)?;
+        db.execute(
+            "INSERT INTO posts(room,sender,client_id,kind,body,created,agent,reply_to_seq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![room_id,me,client_id,kind,text,now,agent_id,reply_to_seq],
+        )
+        .map_err(internal)?;
         Ok(json!({"seq":db.last_insert_rowid()}))
     }).await
+}
+
+const RECALL_WINDOW_MS: i64 = 120_000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecallInput {
+    room_id: String,
+    seq: i64,
+}
+
+async fn recall(
+    State(db): State<Store>,
+    axum::Extension(security): axum::Extension<security::HubSecurity>,
+    headers: HeaderMap,
+    Json(input): Json<RecallInput>,
+) -> Result<Json<Value>> {
+    run(db, Some(headers), move |db, me, now| {
+        security.check_rate("recall", me, 30, 60)?;
+        if !member(db, &input.room_id, me)? {
+            return Err(error(StatusCode::FORBIDDEN, "你不是本会话成员"));
+        }
+        let Some((sender, created, recalled_at)): Option<(String, i64, Option<i64>)> = db
+            .query_row(
+                "SELECT sender, created, recalled_at FROM posts WHERE seq=?1 AND room=?2",
+                params![input.seq, input.room_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(internal)?
+        else {
+            return Err(error(StatusCode::NOT_FOUND, "消息不存在"));
+        };
+        if sender != me {
+            return Err(error(StatusCode::FORBIDDEN, "只能撤回自己发送的消息"));
+        }
+        if let Some(existing) = recalled_at {
+            return Ok(json!({ "ok": true, "seq": input.seq, "recalled_at": existing }));
+        }
+        if now.saturating_sub(created) > RECALL_WINDOW_MS {
+            return Err(error(StatusCode::BAD_REQUEST, "发送超过 2 分钟的消息无法撤回"));
+        }
+        db.execute(
+            "UPDATE posts SET recalled_at=?1, body='' WHERE seq=?2",
+            params![now, input.seq],
+        )
+        .map_err(internal)?;
+        let payload = json!({
+            "seq": input.seq,
+            "recalled_at": now,
+            "by": me,
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO room_events(room,kind,payload,created) VALUES(?1,'recall',?2,?3)",
+            params![input.room_id, payload, now],
+        )
+        .map_err(internal)?;
+        Ok(json!({ "ok": true, "seq": input.seq, "recalled_at": now }))
+    })
+    .await
 }
 
 fn rooms(
@@ -311,7 +484,8 @@ fn rooms(
 ) -> Result<Vec<Value>> {
     let mut stmt=db.prepare("SELECT r.id,r.kind,
         CASE WHEN r.kind='direct' THEN COALESCE(a.name,a.legacy_label||'（待升级）') ELSE COALESCE(r.project,a.name||' 的会议 · '||substr(r.code,-4)) END,
-        EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.seen>?2-30000 AND s.expires>?2),
+        EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.seen>?2-30000 AND s.expires>?2)
+          AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker=a.id AND b.blocked=?1) OR (b.blocker=?1 AND b.blocked=a.id)),
         (SELECT COUNT(*) FROM members m WHERE m.room=r.id),r.owner=?1,r.project,
         (SELECT json_group_array(json_object('id',g.id,'name',g.name,'owner',g.owner,'account',a2.name))
          FROM agents g JOIN accounts a2 ON a2.id=g.owner WHERE g.room=r.id AND g.enabled=1),
@@ -334,6 +508,8 @@ fn rooms(
 #[derive(Deserialize)]
 struct SyncRequest {
     after: i64,
+    #[serde(default)]
+    event_after: i64,
 }
 async fn sync(
     axum::Extension(calls): axum::Extension<voice::Calls>,
@@ -343,18 +519,45 @@ async fn sync(
     Json(input): Json<SyncRequest>,
 ) -> Result<Json<Value>> {
     run(db,Some(headers),move|db,me,now|{
-        let mut stmt=db.prepare("SELECT p.seq,p.room,p.sender,COALESCE(a.name,a.legacy_label),p.kind,p.body,p.created,p.agent,g.name,g.owner
+        let mut stmt=db.prepare("SELECT p.seq,p.room,p.sender,COALESCE(a.name,a.legacy_label),p.kind,p.body,p.created,p.agent,g.name,g.owner,p.reply_to_seq,p.recalled_at
             FROM members m JOIN posts p ON p.room=m.room JOIN accounts a ON a.id=p.sender LEFT JOIN agents g ON g.id=p.agent
             WHERE m.account=?1 AND p.seq>m.after_seq AND p.seq>?2 ORDER BY p.seq LIMIT 101").map_err(internal)?;
         let mut messages=stmt.query_map(params![me,input.after],|r|{
+            let recalled_at: Option<i64> = r.get(11)?;
+            let text: String = if recalled_at.is_some() { String::new() } else { r.get(5)? };
             Ok(json!({"seq":r.get::<_,i64>(0)?,"room_id":r.get::<_,String>(1)?,"from":r.get::<_,String>(2)?,
-                "sender":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?,"text":r.get::<_,String>(5)?,"created_at":r.get::<_,i64>(6)?,
+                "sender":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?,"text":text,"created_at":r.get::<_,i64>(6)?,
                 "agent_id":r.get::<_,Option<String>>(7)?,"agent_name":r.get::<_,Option<String>>(8)?,
-                "agent_owner":r.get::<_,Option<String>>(9)?}))
+                "agent_owner":r.get::<_,Option<String>>(9)?,
+                "reply_to_seq":r.get::<_,Option<i64>>(10)?,
+                "recalled_at":recalled_at}))
         }).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
         let more=messages.len()>100;
         messages.truncate(100);
         let cursor=messages.last().and_then(|m|m["seq"].as_i64()).unwrap_or(input.after);
+
+        let mut ev_stmt = db.prepare(
+            "SELECT e.event_id, e.room, e.kind, e.payload, e.created
+             FROM members m JOIN room_events e ON e.room = m.room
+             WHERE m.account=?1 AND e.event_id>?2
+             ORDER BY e.event_id LIMIT 200",
+        ).map_err(internal)?;
+        let events = ev_stmt.query_map(params![me, input.event_after], |r| {
+            let raw_payload: String = r.get(3)?;
+            let payload = serde_json::from_str::<Value>(&raw_payload).unwrap_or(Value::Null);
+            Ok(json!({
+                "event_id": r.get::<_, i64>(0)?,
+                "room_id": r.get::<_, String>(1)?,
+                "kind": r.get::<_, String>(2)?,
+                "payload": payload,
+                "created_at": r.get::<_, i64>(4)?,
+            }))
+        }).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+        let event_cursor = events
+            .last()
+            .and_then(|e| e["event_id"].as_i64())
+            .unwrap_or(input.event_after);
+
         Ok(json!({
             "rooms": rooms(db, me, now, &calls, &shares)?,
             "invitations": meetings::pending(db, me, now)?,
@@ -367,6 +570,12 @@ async fn sync(
             "messages": messages,
             "cursor": cursor,
             "more": more,
+            "events": events,
+            "event_cursor": event_cursor,
+            "pins": actions::sync_pins(db, me)?,
+            "reactions": actions::sync_reactions(db, me)?,
+            "room_prefs": actions::sync_room_prefs(db, me)?,
+            "blocked_users": contacts::blocked_users(db, me)?,
         }))
     }).await
 }

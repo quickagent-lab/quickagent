@@ -25,6 +25,7 @@ members = [
     "crates/qa-lsp",
     "crates/qa-editor-core",
     "crates/qa-terminal",
+    "crates/qa-media-player",
 ]
 resolver = "3"
 
@@ -40,6 +41,7 @@ qa-iced-embed = { path = "crates/qa-iced-embed" }
 qa-lsp = { path = "crates/qa-lsp" }
 qa-editor-core = { path = "crates/qa-editor-core" }
 qa-terminal = { path = "crates/qa-terminal" }
+qa-media-player = { path = "crates/qa-media-player" }
 mimalloc = { version = "0.1", default-features = false }
 flate2 = "1"
 anyhow = "1"

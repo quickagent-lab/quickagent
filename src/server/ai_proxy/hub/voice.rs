@@ -110,6 +110,7 @@ async fn authorize(db: Store, headers: HeaderMap, room: String) -> Result<(Strin
         if !member(db, &room, me)? {
             return Err(error(StatusCode::FORBIDDEN, "仅成员可以通话"));
         }
+        contacts::ensure_direct_can_interact(db, &room, me)?;
         let name: String = db
             .query_row("SELECT name FROM accounts WHERE id=?1", [me], |r| r.get(0))
             .map_err(internal)?;

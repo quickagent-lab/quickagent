@@ -7,6 +7,7 @@ pub mod file_edit;
 pub(crate) mod git_tools;
 pub(crate) mod http_probe;
 pub mod hub_inbox;
+pub mod hub_local_db;
 pub(crate) mod page_tools;
 pub(crate) mod plan_tools;
 pub(crate) mod process_sandbox;

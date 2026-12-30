@@ -136,6 +136,14 @@ fn hermitcrab_handles() -> &'static [image::Handle] {
     })
 }
 
+pub fn sticker_raw_bytes(id: &str) -> Option<&'static [u8]> {
+    SPROUTY_STICKERS
+        .iter()
+        .chain(HERMITCRAB_STICKERS.iter())
+        .find(|s| s.id == id)
+        .map(|s| s.bytes)
+}
+
 pub fn sticker_handle(id: &str) -> Option<(image::Handle, &'static str)> {
     if let Some(idx) = SPROUTY_STICKERS.iter().position(|s| s.id == id) {
         return Some((

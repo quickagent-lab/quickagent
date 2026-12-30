@@ -145,6 +145,7 @@ async fn authenticate_and_check_room(
         if !member(&conn, &room_id, &me)? {
             return Err(error(StatusCode::FORBIDDEN, "你不是本会话成员"));
         }
+        super::contacts::ensure_direct_can_interact(&conn, &room_id, &me)?;
         Ok((me, name))
     })
     .await

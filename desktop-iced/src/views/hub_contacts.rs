@@ -196,6 +196,14 @@ fn view_user_row<'a>(h: &'a Hub, user: &'a HubDirectoryUser, ready: bool, p: Pal
                 text("已申请").size(11.0).color(ink3).into()
             }
         }
+        "blocked" => compact_btn(
+            "移出黑名单",
+            A::UnblockUser(user.id.clone()),
+            ready,
+            false,
+            true,
+            p,
+        ),
         _ => compact_btn(
             "+ 加好友",
             A::FriendRequestSend {
@@ -303,6 +311,17 @@ fn view_incoming_card<'a>(
             compact_btn(
                 "拒绝",
                 A::FriendRequestDecline(req.id.clone()),
+                ready,
+                false,
+                true,
+                p,
+            ),
+            compact_btn(
+                "拉黑",
+                A::BlockUser {
+                    target_id: req.peer_id.clone(),
+                    name: req.peer_name.clone(),
+                },
                 ready,
                 false,
                 true,
@@ -538,6 +557,44 @@ pub(crate) fn view_contacts_panel<'a>(h: &'a Hub, p: Palette) -> Element<'a, Mes
             }
             col = col.push(hairline_h(p)).push(off_col);
         }
+    }
+
+    // 5. Blocklist management (unblock anytime with one click)
+    if !h.blocked_users.is_empty() {
+        let mut blk_col = column![
+            row![
+                text(format!("黑名单 · {}", h.blocked_users.len()))
+                    .size(11.8)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.coral)),
+                space::horizontal(),
+                text("已拦截私聊与申请")
+                    .size(10.4)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(5);
+        for b in &h.blocked_users {
+            blk_col = blk_col.push(
+                row![
+                    crate::views::hub_avatars::user_avatar(h, Some(&b.id), &b.name, 26.0, false, p),
+                    text(&b.name)
+                        .size(12.2)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    space::horizontal(),
+                    compact_btn("解除拉黑", A::UnblockUser(b.id.clone()), ready, false, true, p),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            );
+        }
+        col = col.push(hairline_h(p)).push(blk_col);
     }
 
     col.into()

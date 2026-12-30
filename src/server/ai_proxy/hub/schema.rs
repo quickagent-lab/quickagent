@@ -5,22 +5,37 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version == 8 {
+        return tx.commit();
+    }
+    if version == 7 {
+        v8_phase2_tables(&tx)?;
+        return tx.commit();
+    }
     if version == 6 {
+        v7_events_and_media(&tx)?;
+        v8_phase2_tables(&tx)?;
         return tx.commit();
     }
     if version == 5 {
         avatars(&tx)?;
+        v7_events_and_media(&tx)?;
+        v8_phase2_tables(&tx)?;
         return tx.commit();
     }
     if version == 4 {
         contacts(&tx)?;
         avatars(&tx)?;
+        v7_events_and_media(&tx)?;
+        v8_phase2_tables(&tx)?;
         return tx.commit();
     }
     if version == 3 {
         attachments(&tx)?;
         contacts(&tx)?;
         avatars(&tx)?;
+        v7_events_and_media(&tx)?;
+        v8_phase2_tables(&tx)?;
         return tx.commit();
     }
     if version == 2 {
@@ -28,6 +43,8 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
         attachments(&tx)?;
         contacts(&tx)?;
         avatars(&tx)?;
+        v7_events_and_media(&tx)?;
+        v8_phase2_tables(&tx)?;
         return tx.commit();
     }
     if version != 0 {
@@ -71,6 +88,8 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
     attachments(&tx)?;
     contacts(&tx)?;
     avatars(&tx)?;
+    v7_events_and_media(&tx)?;
+    v8_phase2_tables(&tx)?;
     tx.commit()
 }
 
@@ -123,5 +142,74 @@ fn avatars(tx: &Connection) -> rusqlite::Result<()> {
     tx.execute_batch(
         "ALTER TABLE accounts ADD COLUMN avatar TEXT NOT NULL DEFAULT '';
       PRAGMA user_version=6;",
+    )
+}
+
+fn v7_events_and_media(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE posts ADD COLUMN reply_to_seq INTEGER;
+      ALTER TABLE posts ADD COLUMN recalled_at INTEGER;
+      ALTER TABLE attachments ADD COLUMN remote_ref TEXT NOT NULL DEFAULT '';
+      CREATE INDEX IF NOT EXISTS attachment_sha256 ON attachments(sha256);
+      CREATE TABLE IF NOT EXISTS room_events(
+        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        room TEXT NOT NULL REFERENCES rooms,
+        kind TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS room_events_room_id ON room_events(room, event_id);
+      PRAGMA user_version=7;",
+    )
+}
+
+fn v8_phase2_tables(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS room_pins(
+        room TEXT NOT NULL REFERENCES rooms,
+        seq INTEGER NOT NULL,
+        pinned_by TEXT NOT NULL REFERENCES accounts,
+        pinned_at INTEGER NOT NULL,
+        PRIMARY KEY(room, seq));
+      CREATE TABLE IF NOT EXISTS post_reactions(
+        room TEXT NOT NULL REFERENCES rooms,
+        seq INTEGER NOT NULL,
+        account TEXT NOT NULL REFERENCES accounts,
+        emoji TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY(room, seq, account, emoji));
+      CREATE INDEX IF NOT EXISTS post_reactions_room ON post_reactions(room, seq);
+      CREATE TABLE IF NOT EXISTS forward_bundles(
+        id TEXT PRIMARY KEY,
+        room TEXT NOT NULL REFERENCES rooms,
+        creator TEXT NOT NULL REFERENCES accounts,
+        title TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS user_favorites(
+        id TEXT PRIMARY KEY,
+        account TEXT NOT NULL REFERENCES accounts,
+        room TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        payload TEXT NOT NULL,
+        created INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS user_favorites_acct ON user_favorites(account, created DESC);
+      CREATE TABLE IF NOT EXISTS user_blocks(
+        blocker TEXT NOT NULL REFERENCES accounts,
+        blocked TEXT NOT NULL REFERENCES accounts,
+        created INTEGER NOT NULL,
+        PRIMARY KEY(blocker, blocked),
+        CHECK(blocker <> blocked));
+      CREATE INDEX IF NOT EXISTS user_blocks_blocked ON user_blocks(blocked);
+      CREATE TABLE IF NOT EXISTS user_room_prefs(
+        account TEXT NOT NULL REFERENCES accounts,
+        room TEXT NOT NULL REFERENCES rooms,
+        read_seq INTEGER NOT NULL DEFAULT 0,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        muted INTEGER NOT NULL DEFAULT 0,
+        updated INTEGER NOT NULL,
+        PRIMARY KEY(account, room));
+      PRAGMA user_version=8;",
     )
 }

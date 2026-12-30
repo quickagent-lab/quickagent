@@ -65,11 +65,47 @@ pub(crate) struct Hub {
     pub directory_results: Option<HubDirectoryPage>,
     pub notified_friend_reqs: std::collections::HashSet<String>,
     pub initial_sync_done: bool,
+    pub staged_files: Vec<HubStagedFile>,
+    pub reply_to: HashMap<String, i64>,
+    pub highlighted_seq: Option<i64>,
+    pub recalled_texts: HashMap<i64, String>,
+    pub deleted_seqs: std::collections::HashSet<i64>,
+    // Phase 2 state
+    pub selecting: bool,
+    pub selected_seqs: std::collections::HashSet<i64>,
+    pub forward_draft: Option<HubForwardDraft>,
+    pub forward_reader: Option<HubForwardBundle>,
+    pub pins: HashMap<String, Vec<HubPin>>,
+    pub reactions: Vec<HubReaction>,
+    pub room_prefs: HashMap<String, HubRoomPref>,
+    pub blocked_users: Vec<HubBlockedUser>,
+    pub zoom_seq: Option<i64>,
+    pub zoom_font_size: f32,
+    pub translations: HashMap<i64, String>,
+    pub hidden_translations: std::collections::HashSet<i64>,
+    pub search_open: bool,
+    pub search_query: String,
+    pub search_tab: HubSearchTab,
+    pub favorites_open: bool,
+    pub favorites: Vec<HubFavoriteItem>,
+    pub favorites_tab: String,
+    pub reminder_seq: Option<i64>,
+    pub reminders: Vec<quickagent_bridge::hub_local_db::HubReminder>,
+    pub due_reminders: Vec<quickagent_bridge::hub_local_db::HubReminder>,
+    // Phase 3 state
+    pub screenshot: Option<ScreenshotSession>,
+    pub longshot: Option<LongShotPreview>,
+    // Phase 4 state
+    pub media_player: Option<ActiveMediaPlayer>,
+    pub voice_player: Option<ActiveVoicePlayer>,
+    pub voice_recorder: Option<ActiveVoiceRecorder>,
+    pub voice_played: std::collections::HashSet<i64>,
     polling: bool,
     serial: u64,
     cursor: i64,
+    event_cursor: i64,
     seen: HashMap<String, i64>,
-    retry_id: Option<String>,
+    pub(super) retry_id: Option<String>,
     drafts: HashMap<String, (String, bool, Option<String>)>,
     resume: Option<(String, String)>,
     deciding: Option<String>,
@@ -85,6 +121,44 @@ fn credentials() -> std::path::PathBuf {
 
 fn receipts() -> std::path::PathBuf {
     desktop_data_dir().join("hub-read-v2.json")
+}
+
+fn local_db_path() -> std::path::PathBuf {
+    desktop_data_dir().join("hub-local.db")
+}
+
+fn mail_to_cached(m: &HubMail) -> quickagent_bridge::hub_local_db::CachedMail {
+    quickagent_bridge::hub_local_db::CachedMail {
+        seq: m.seq,
+        from: m.from.clone(),
+        room_id: m.room_id.clone(),
+        sender: m.sender.clone(),
+        created_at: m.created_at,
+        kind: m.kind.clone(),
+        text: m.text.clone(),
+        agent_id: m.agent_id.clone(),
+        agent_owner: m.agent_owner.clone(),
+        agent_name: m.agent_name.clone(),
+        reply_to_seq: m.reply_to_seq,
+        recalled_at: m.recalled_at,
+    }
+}
+
+fn cached_to_mail(c: quickagent_bridge::hub_local_db::CachedMail) -> HubMail {
+    HubMail {
+        seq: c.seq,
+        from: c.from,
+        room_id: c.room_id,
+        sender: c.sender,
+        created_at: c.created_at,
+        kind: c.kind,
+        text: c.text,
+        agent_id: c.agent_id,
+        agent_owner: c.agent_owner,
+        agent_name: c.agent_name,
+        reply_to_seq: c.reply_to_seq,
+        recalled_at: c.recalled_at,
+    }
 }
 
 fn credentials_mirror() -> std::path::PathBuf {
@@ -143,10 +217,67 @@ impl Hub {
             }
             if let Some(d) = hub.device.as_ref() {
                 let _ = save_device(d);
+                hub.load_local_cache();
             }
             hub.status = "正在连接…".into();
         }
         hub
+    }
+
+    pub(super) fn load_local_cache(&mut self) {
+        let Some(dev) = &self.device else { return };
+        let snap = quickagent_bridge::hub_local_db::load_snapshot(
+            &local_db_path(),
+            &dev.server,
+            &dev.id,
+        );
+        self.cursor = snap.cursor;
+        self.event_cursor = snap.event_cursor;
+        self.mails = snap.mails.into_iter().map(cached_to_mail).collect();
+        self.deleted_seqs = snap.deleted_seqs.into_iter().collect();
+        self.reminders = snap.reminders;
+        self.translations = snap.translations;
+        self.voice_played = snap.voice_played.into_iter().collect();
+    }
+
+    pub(super) fn persist_voice_played(&self, seq: i64) {
+        let Some(dev) = &self.device else { return };
+        quickagent_bridge::hub_local_db::mark_voice_played(&local_db_path(), &dev.server, &dev.id, seq);
+    }
+
+    pub(super) fn persist_reminder(&self, r: &quickagent_bridge::hub_local_db::HubReminder) {
+        let Some(dev) = &self.device else { return };
+        quickagent_bridge::hub_local_db::upsert_reminder(&local_db_path(), &dev.server, &dev.id, r);
+    }
+
+    pub(super) fn delete_reminder(&self, id: &str) {
+        quickagent_bridge::hub_local_db::remove_reminder(&local_db_path(), id);
+    }
+
+    pub(super) fn persist_translation(&self, seq: i64, translated: &str) {
+        let Some(dev) = &self.device else { return };
+        quickagent_bridge::hub_local_db::save_translation(
+            &local_db_path(),
+            &dev.server,
+            &dev.id,
+            seq,
+            translated,
+        );
+    }
+
+    pub(super) fn persist_local_cache(&self) {
+        let Some(dev) = &self.device else { return };
+        let cached: Vec<_> = self.mails.iter().map(mail_to_cached).collect();
+        let deleted: Vec<i64> = self.deleted_seqs.iter().copied().collect();
+        quickagent_bridge::hub_local_db::save_snapshot(
+            &local_db_path(),
+            &dev.server,
+            &dev.id,
+            self.cursor,
+            self.event_cursor,
+            &cached,
+            &deleted,
+        );
     }
 
     pub fn legacy_server(&self) -> Option<&str> {
@@ -217,18 +348,33 @@ impl Hub {
             .unwrap_or_default()
     }
 
-    pub fn unread(&self, room: &str) -> bool {
-        let Some(d) = &self.device else { return false };
-        let seen = self.seen.get(&self.key(room)).copied().unwrap_or(0);
+    pub fn unread_count(&self, room: &str) -> usize {
+        let Some(d) = &self.device else { return 0 };
+        let local_seen = self.seen.get(&self.key(room)).copied().unwrap_or(0);
+        let remote_seen = self.room_prefs.get(room).map(|p| p.read_seq).unwrap_or(0);
+        let seen = local_seen.max(remote_seen);
         self.mails
             .iter()
-            .rev()
-            .any(|m| m.room_id == room && m.from != d.id && m.seq > seen)
-            || (!self.seen.contains_key(&self.key(room))
-                && self
-                    .rooms
-                    .iter()
-                    .any(|r| r.id == room && r.kind == "meeting"))
+            .filter(|m| {
+                m.room_id == room
+                    && m.from != d.id
+                    && m.seq > seen
+                    && m.recalled_at.is_none()
+                    && !self.deleted_seqs.contains(&m.seq)
+            })
+            .count()
+    }
+
+    pub fn unread(&self, room: &str) -> bool {
+        if self.unread_count(room) > 0 {
+            return true;
+        }
+        self.device.is_some()
+            && !self.seen.contains_key(&self.key(room))
+            && self
+                .rooms
+                .iter()
+                .any(|r| r.id == room && r.kind == "meeting")
     }
 
     fn read_selected(&mut self, persist: bool) {
@@ -331,7 +477,10 @@ impl Hub {
         if self.device.is_none() || self.busy || self.polling || self.confirming {
             return Task::none();
         }
-        self.call("sync", json!({"after": self.cursor}))
+        self.call(
+            "sync",
+            json!({"after": self.cursor, "event_after": self.event_cursor}),
+        )
     }
 
     fn apply_page(&mut self, page: HubPage, persist: bool) -> bool {
@@ -346,6 +495,10 @@ impl Hub {
         self.outgoing_requests = page.outgoing_requests;
         self.me_avatar = page.me_avatar;
         self.user_avatars = page.avatars;
+        self.pins = page.pins;
+        self.reactions = page.reactions;
+        self.room_prefs = page.room_prefs;
+        self.blocked_users = page.blocked_users;
         self.reconcile_directory_from_sync();
         self.notify_new_friend_requests();
         if self.active != page.active {
@@ -358,9 +511,33 @@ impl Hub {
             self.select(room.id.clone());
         }
         self.status = "已连接".into();
+        let had_updates = !page.messages.is_empty() || !page.events.is_empty();
         self.cursor = page.cursor;
-        self.mails.extend(page.messages);
+        if page.event_cursor > self.event_cursor {
+            self.event_cursor = page.event_cursor;
+        }
+        for incoming in page.messages {
+            if let Some(existing) = self.mails.iter_mut().find(|m| m.seq == incoming.seq) {
+                *existing = incoming;
+            } else {
+                self.mails.push(incoming);
+            }
+        }
+        for ev in page.events {
+            if ev.kind == "recall"
+                && let Some(seq) = ev.payload["seq"].as_i64()
+            {
+                let recalled_at = ev.payload["recalled_at"].as_i64().unwrap_or(ev.created_at);
+                if let Some(m) = self.mails.iter_mut().find(|m| m.seq == seq) {
+                    m.recalled_at = Some(recalled_at);
+                    m.text.clear();
+                }
+            }
+        }
         self.read_selected(persist);
+        if persist && had_updates {
+            self.persist_local_cache();
+        }
         page.more
     }
 }
@@ -427,7 +604,11 @@ impl QuickAgentApp {
                     return h.call("contacts/directory", json!({ "query": q }));
                 }
             }
-            A::Tick => return h.sync(),
+            A::Tick => {
+                self.check_due_hub_reminders();
+                let av_task = self.poll_hub_av_state();
+                return Task::batch([av_task, self.hub.sync()]);
+            }
             A::VoiceLeave => {
                 h.voice = None;
                 h.notice = "已挂断".into();
@@ -498,6 +679,9 @@ impl QuickAgentApp {
                                     }
                                 }
                                 h.device = Some(device);
+                                if persist {
+                                    h.load_local_cache();
+                                }
                                 h.status = "正在连接…".into();
                             }
                             HubReply::Created(m) => {
@@ -573,9 +757,45 @@ impl QuickAgentApp {
                                 h.notice = "已更新我的 Agent 成员".into();
                                 h.agent_name.clear();
                             }
+                            HubReply::Done if op == "messages/forward" => {
+                                h.notice = "消息已转发".into();
+                            }
+                            HubReply::Done if op == "messages/pin" => {
+                                h.notice = "置顶状态已更新".into();
+                            }
+                            HubReply::Done if op == "messages/react" => {}
+                            HubReply::Done if op == "favorites/add" => {
+                                h.notice = "已加入个人收藏夹".into();
+                            }
+                            HubReply::Done if op == "favorites/remove" => {
+                                h.notice = "已移出收藏夹".into();
+                            }
+                            HubReply::Done if op == "rooms/prefs" => {}
+                            HubReply::Done if op == "friends/remove" => {
+                                h.selected.clear();
+                                h.notice = "已解除好友关系".into();
+                            }
+                            HubReply::Done if op == "contacts/block" => {
+                                h.selected.clear();
+                                h.notice = "已加入黑名单，已拦截其私聊与申请".into();
+                            }
+                            HubReply::Done if op == "contacts/unblock" => {
+                                h.notice = "已移出黑名单".into();
+                            }
                             HubReply::Done => h.notice = "已拒绝邀请".into(),
+                            HubReply::Recalled { seq, recalled_at } => {
+                                if let Some(m) = h.mails.iter_mut().find(|m| m.seq == seq) {
+                                    m.recalled_at = Some(recalled_at);
+                                    m.text.clear();
+                                }
+                                if persist {
+                                    h.persist_local_cache();
+                                }
+                                h.notice = "消息已撤回".into();
+                            }
                             HubReply::Sent => {
                                 h.targets.remove(&h.selected);
+                                h.reply_to.remove(&h.selected);
                                 h.draft.clear();
                                 h.editor = Default::default();
                                 h.retry_id = None;
@@ -739,6 +959,99 @@ impl QuickAgentApp {
             | A::PolicyColleagueInput(_)
             | A::PolicySet { .. }
             | A::PolicyRemove(_) => return self.update_hub_inbox(action),
+            A::PasteClipboard
+            | A::PasteResolved { .. }
+            | A::StageLocalPaths(_)
+            | A::RemoveStagedFile(_)
+            | A::ClearStagedFiles
+            | A::SendStagedFiles
+            | A::SetReplyTo(_)
+            | A::JumpToMsg(_)
+            | A::RecallMsg(_)
+            | A::ReEditRecalled(_)
+            | A::DeleteMsgLocal(_)
+            | A::CopyImageToClipboard(_)
+            | A::SaveAttachmentAs(_)
+            | A::SaveAttachmentResolved { .. }
+            | A::Toast(_, _) => return self.update_hub_actions(action),
+            A::EnterMultiSelect(_)
+            | A::ToggleSelectMsg(_)
+            | A::ExitMultiSelect
+            | A::MultiSelectDelete
+            | A::MultiSelectFavorite
+            | A::MultiSelectHandToAi
+            | A::OpenForwardPicker { .. }
+            | A::CloseForwardPicker
+            | A::ForwardSetMode(_)
+            | A::ForwardToggleTarget(_)
+            | A::ForwardSearch(_)
+            | A::ForwardNote(_)
+            | A::SubmitForward
+            | A::OpenForwardBundle(_)
+            | A::ForwardBundleLoaded(_)
+            | A::CloseForwardReader
+            | A::TogglePinMsg(_)
+            | A::ToggleReaction { .. }
+            | A::OpenZoomReader(_)
+            | A::CloseZoomReader
+            | A::ZoomFontDelta(_)
+            | A::TranslateMsg(_)
+            | A::TranslateResolved { .. }
+            | A::HideTranslation(_)
+            | A::OpenSearch
+            | A::CloseSearch
+            | A::SearchQuery(_)
+            | A::SearchTab(_)
+            | A::OpenFavorites
+            | A::CloseFavorites
+            | A::FavoritesLoaded(_)
+            | A::AddFavorite(_)
+            | A::RemoveFavorite(_)
+            | A::FavoritesTab(_)
+            | A::OpenReminderPicker(_)
+            | A::CloseReminderPicker
+            | A::CreateReminder { .. }
+            | A::DismissReminder(_)
+            | A::RemoveFriend { .. }
+            | A::BlockUser { .. }
+            | A::UnblockUser(_)
+            | A::ToggleRoomPin(_)
+            | A::ToggleRoomMute(_) => return self.update_hub_phase2(action),
+            A::StartScreenCapture
+            | A::EditImageMsg(_)
+            | A::ScreenCaptured(_)
+            | A::ShotSetTool(_)
+            | A::ShotSetColor(_)
+            | A::ShotPointerDown(_, _)
+            | A::ShotPointerMove(_, _)
+            | A::ShotPointerUp(_, _)
+            | A::ShotUndo
+            | A::ShotResetCrop
+            | A::ShotExport(_)
+            | A::ShotClose
+            | A::GenerateLongShot(_)
+            | A::LongShotReady(_)
+            | A::LongShotTogglePrivacy
+            | A::LongShotToggleWatermark
+            | A::LongShotExport(_)
+            | A::LongShotClose => return self.update_hub_phase3(action),
+            A::StartVoiceRecord
+            | A::CancelVoiceRecord
+            | A::FinishVoiceRecord
+            | A::VoiceUploaded { .. }
+            | A::VideoUploaded { .. }
+            | A::AudioUploaded { .. }
+            | A::ToggleVoicePlay(_)
+            | A::TranscribeVoice(_)
+            | A::OpenMediaPlayer { .. }
+            | A::CloseMediaPlayer
+            | A::MediaPlayerToggle
+            | A::MediaPlayerSeek(_)
+            | A::MediaPlayerSpeed(_)
+            | A::MediaPlayerToggleMute
+            | A::MediaPlayerToggleLoop
+            | A::MediaPlayerOpenExternal
+            | A::MediaPlayerSaveAs => return self.update_hub_phase4(action),
             _ if !h.rooms.iter().any(|r| r.id == h.selected) => {}
             A::VoiceJoin => {
                 if h.voice.is_none() {
@@ -837,6 +1150,9 @@ impl QuickAgentApp {
                 h.retry_id = None;
             }
             A::Send(_) => {
+                if !h.staged_files.is_empty() {
+                    return self.update_hub_actions(A::SendStagedFiles);
+                }
                 if h.draft.trim().is_empty() || h.selected.is_empty() {
                     return Task::none();
                 }
@@ -869,6 +1185,7 @@ impl QuickAgentApp {
                 }
                 let body = body.to_owned();
                 let agent_id = agent_id.cloned();
+                let reply_to_seq = h.reply_to.get(&h.selected).copied();
                 let id = h
                     .retry_id
                     .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
@@ -877,7 +1194,8 @@ impl QuickAgentApp {
                     "messages",
                     json!({
                         "room_id": h.selected, "client_id": id,
-                        "kind":kind, "text":body, "agent_id":agent_id
+                        "kind":kind, "text":body, "agent_id":agent_id,
+                        "reply_to_seq": reply_to_seq
                     }),
                 );
             }
@@ -1071,6 +1389,8 @@ mod tests {
             agent_id: None,
             agent_owner: None,
             agent_name: None,
+            reply_to_seq: None,
+            recalled_at: None,
         };
         let _ = app.process_new_hub_messages(&[mail_human]);
         assert_eq!(app.hub.inbox.tasks.len(), 1);
@@ -1105,6 +1425,8 @@ mod tests {
             agent_id: None,
             agent_owner: None,
             agent_name: None,
+            reply_to_seq: None,
+            recalled_at: None,
         };
         let _ = app.process_new_hub_messages(&[mail_ai]);
         assert_eq!(app.hub.inbox.tasks[0].status, InboxStatus::AiReviewing);

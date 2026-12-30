@@ -1,0 +1,14 @@
+[package]
+name = "qa-media-player"
+version = "0.1.0"
+edition = "2024"
+description = "Reusable cross-platform audio/video playback, WAV codec, waveform & microphone recorder for QuickAgent"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal = "0.18.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"

@@ -12,6 +12,7 @@ use crate::{
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector,
+    keyboard::{Key, key::Named},
     widget::{
         button, column, container, mouse_area, row, scrollable, space, stack, text, text_editor,
         text_input,
@@ -20,6 +21,7 @@ use iced::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 enum BtnKind {
     Primary,
     Soft,
@@ -587,7 +589,11 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
     for room in visible_rooms {
         let selected = h.selected == room.id;
         let unread = h.unread(&room.id);
-        let last_mail = h.mails.iter().rev().find(|m| m.room_id == room.id);
+        let last_mail = h
+            .mails
+            .iter()
+            .rev()
+            .find(|m| m.room_id == room.id && !h.deleted_seqs.contains(&m.seq));
         let last_time = last_mail.map(|m| format_mail_time(m.created_at)).unwrap_or_default();
 
         let status_line: String = if !room.shares.is_empty() {
@@ -595,26 +601,7 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
         } else if !room.voice.is_empty() {
             format!("● 语音中 · {} 人", room.voice.len())
         } else if let Some(m) = last_mail {
-            let summary = if let Some((_, lbl)) = crate::views::hub_media::parse_sticker_payload(m)
-            {
-                format!("[表情] {lbl}")
-            } else if let Some(live) = crate::views::hub_media::parse_live_file_meta(m) {
-                format!("[闪传] {}", live.name)
-            } else if let Some(meta) = crate::views::hub_media::parse_attachment_meta(m) {
-                if m.kind == "image" {
-                    format!("[图片] {}", meta.name)
-                } else {
-                    format!("[文件] {}", meta.name)
-                }
-            } else {
-                let preview: String = m.text.chars().take(20).collect();
-                if m.text.chars().count() > 20 {
-                    format!("{preview}…")
-                } else {
-                    preview
-                }
-            };
-            summary
+            crate::views::hub_msg_menu::summarize_mail_snippet(m, 20)
         } else if room.kind == "meeting" {
             format!(
                 "{} · {} 人",
@@ -667,11 +654,11 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
 
         let mut sub_line = row![
             container(
-                text(status_line)
-                    .size(11.2)
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(status_color),
+                crate::views::hub_emoji::render_emoji_aware_single_line(
+                    &status_line,
+                    11.2,
+                    status_color,
+                ),
             )
             .width(Length::Fill)
             .clip(true),
@@ -680,7 +667,13 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
-        if unread && !selected {
+        let unread_n = h.unread_count(&room.id);
+        let room_muted = h.room_prefs.get(&room.id).is_some_and(|pr| pr.muted);
+        if unread_n > 0 && !selected {
+            sub_line = sub_line.push(crate::views::hub_msg_menu::view_unread_badge(
+                unread_n, room_muted, p,
+            ));
+        } else if unread && !selected {
             sub_line = sub_line.push(leaf_dot(6.5, brand));
         }
 
@@ -902,9 +895,47 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         ));
     }
 
+    top_bar = top_bar
+        .push(btn("记录", Some(UiIcon::Search), A::OpenSearch, ready, BtnKind::Ghost, p))
+        .push(btn("收藏", None, A::OpenFavorites, ready, BtnKind::Ghost, p));
+    if room.kind != "meeting"
+        && let Some(peer_id) = &room.peer_id
+    {
+        top_bar = top_bar
+            .push(btn(
+                "删好友",
+                None,
+                A::RemoveFriend {
+                    peer_id: peer_id.clone(),
+                    name: room.name.clone(),
+                },
+                ready,
+                BtnKind::Ghost,
+                p,
+            ))
+            .push(btn(
+                "拉黑",
+                None,
+                A::BlockUser {
+                    target_id: peer_id.clone(),
+                    name: room.name.clone(),
+                },
+                ready,
+                BtnKind::DangerSoft,
+                p,
+            ));
+    }
+
     let mut stage = column![top_bar, hairline_h(p)]
         .width(Length::Fill)
         .height(Length::Fill);
+
+    if let Some(due_bar) = crate::views::hub_msg_menu::view_due_reminder_bar(h, p) {
+        stage = stage.push(due_bar).push(hairline_h(p));
+    }
+    if let Some(pin_bar) = crate::views::hub_msg_menu::view_room_pins_bar(h, &room.id, p) {
+        stage = stage.push(pin_bar).push(hairline_h(p));
+    }
 
     if !room.voice.is_empty() {
         stage = stage
@@ -938,9 +969,19 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         .width(Length::Fill);
     let mut empty = true;
 
-    for mail in h.mails.iter().filter(|m| m.room_id == room.id) {
+    for mail in h
+        .mails
+        .iter()
+        .filter(|m| m.room_id == room.id && !h.deleted_seqs.contains(&m.seq))
+    {
         empty = false;
         let own = device.is_some_and(|d| mail.from == d.id);
+        if mail.recalled_at.is_some() {
+            history = history.push(crate::views::hub_msg_menu::view_recalled_row(
+                h, mail, own, p,
+            ));
+            continue;
+        }
         let time_str = format_mail_time(mail.created_at);
         let alias = mail.agent_name.as_deref().unwrap_or("Agent");
         let badge: Option<(String, Color)> = match mail.kind.as_str() {
@@ -981,13 +1022,39 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         }
 
         let bubble: Element<'_, Message> =
-            if let Some(media_el) = crate::views::hub_media::view_media_message(h, mail, own, p) {
-                media_el
+            if let Some(fwd_el) = crate::views::hub_msg_menu::view_forward_card(h, mail, own, p) {
+                fwd_el
+            } else if let Some(av_el) = crate::views::hub_av::view_av_message(h, mail, own, p) {
+                av_el
+            } else if let Some(media_el) = crate::views::hub_media::view_media_message(h, mail, own, p) {
+                if let Some(rseq) = mail.reply_to_seq {
+                    column![
+                        crate::views::hub_msg_menu::view_reply_quote_pill(h, rseq, own, p),
+                        media_el,
+                    ]
+                    .spacing(4)
+                    .align_x(if own { Alignment::End } else { Alignment::Start })
+                    .into()
+                } else {
+                    media_el
+                }
             } else {
-                let mut bubble_col = column![
-                    crate::views::hub_emoji::render_emoji_aware_text(&mail.text, 13.5, 1.56, ink1),
-                ]
-                .spacing(8);
+                let mut bubble_col = column![].spacing(6);
+                if let Some(rseq) = mail.reply_to_seq {
+                    bubble_col = bubble_col.push(
+                        crate::views::hub_msg_menu::view_reply_quote_pill(h, rseq, own, p),
+                    );
+                }
+                bubble_col = bubble_col.push(
+                    crate::views::hub_emoji::render_selectable_emoji_text(
+                        &mail.text,
+                        13.5,
+                        1.56,
+                        492.0,
+                        ink1,
+                        p.brand_soft,
+                    ),
+                );
 
                 if device.is_some_and(|d| mail.may_stage(&d.id, room)) {
                     bubble_col = bubble_col.push(
@@ -1011,6 +1078,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                 } else {
                     p.bg_paper
                 };
+                let highlighted = h.highlighted_seq == Some(mail.seq);
                 let shadow_alpha = if own {
                     if dark { 0.22 } else { 0.04 }
                 } else if dark {
@@ -1025,8 +1093,8 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                         .style(move |_| container::Style {
                             background: Some(bubble_bg.into()),
                             border: Border {
-                                color: Color::TRANSPARENT,
-                                width: 0.0,
+                                color: if highlighted { brand } else { Color::TRANSPARENT },
+                                width: if highlighted { 1.5 } else { 0.0 },
                                 radius: 12.0.into(),
                             },
                             shadow: Shadow {
@@ -1041,42 +1109,41 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                 .into()
             };
 
+        let mut msg_stack = column![meta, bubble]
+            .spacing(4)
+            .align_x(if own { Alignment::End } else { Alignment::Start });
+        if let Some(rx) = crate::views::hub_msg_menu::view_reaction_pills(h, &room.id, mail.seq, p) {
+            msg_stack = msg_stack.push(rx);
+        }
+        if let Some(tr) = crate::views::hub_msg_menu::view_translation_card(h, mail.seq, p) {
+            msg_stack = msg_stack.push(tr);
+        }
+
+        let mut msg_row = row![].spacing(10).width(Length::Fill).align_y(Alignment::Start);
+        if h.selecting {
+            msg_row = msg_row.push(crate::views::hub_msg_menu::view_select_checkbox(h, mail.seq, p));
+        }
         if own {
             let own_id = device.map(|d| d.id.as_str());
             let own_name = device.map(|d| d.name.as_str()).unwrap_or(&mail.sender);
-            history = history.push(
-                row![
-                    space::horizontal(),
-                    column![meta, bubble]
-                        .spacing(4)
-                        .align_x(Alignment::End),
-                    crate::views::hub_avatars::user_avatar(h, own_id, own_name, 30.0, false, p),
-                ]
-                .spacing(10)
-                .width(Length::Fill)
-                .align_y(Alignment::Start),
-            );
+            msg_row = msg_row
+                .push(space::horizontal())
+                .push(msg_stack)
+                .push(crate::views::hub_avatars::user_avatar(h, own_id, own_name, 30.0, false, p));
         } else {
-            history = history.push(
-                row![
-                    crate::views::hub_avatars::user_avatar(
-                        h,
-                        Some(&mail.from),
-                        &mail.sender,
-                        30.0,
-                        false,
-                        p,
-                    ),
-                    column![meta, bubble]
-                        .spacing(4)
-                        .align_x(Alignment::Start),
-                    space::horizontal(),
-                ]
-                .spacing(10)
-                .width(Length::Fill)
-                .align_y(Alignment::Start),
-            );
+            msg_row = msg_row
+                .push(crate::views::hub_avatars::user_avatar(
+                    h,
+                    Some(&mail.from),
+                    &mail.sender,
+                    30.0,
+                    false,
+                    p,
+                ))
+                .push(msg_stack)
+                .push(space::horizontal());
         }
+        history = history.push(msg_row);
     }
 
     if empty {
@@ -1146,12 +1213,22 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         );
     }
 
+    if let Some(reply_bar) =
+        crate::views::hub_msg_menu::view_composer_reply_bar(h, &room.id, p)
+    {
+        stage = stage.push(hairline_h(p)).push(reply_bar);
+    }
+
+    if let Some(staged_bar) = crate::views::hub_msg_menu::view_staged_files_bar(h, p) {
+        stage = stage.push(hairline_h(p)).push(staged_bar);
+    }
+
     if h.picker_open {
         stage = stage.push(crate::views::hub_media::view_picker_popover(h, p));
     }
 
     // Classic TIM integrated bottom composer directly on pure paper, separated by a single hairline.
-    let can_send = ready && !h.uploading && !h.draft.trim().is_empty();
+    let can_send = ready && !h.uploading && (!h.draft.trim().is_empty() || !h.staged_files.is_empty());
     let mode_label = if h.targets.contains_key(&room.id) {
         "取消 @"
     } else if h.task {
@@ -1181,14 +1258,10 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             BtnKind::Ghost,
             p,
         ),
-        btn(
-            "文件",
-            Some(UiIcon::Folder),
-            A::PickFile,
-            ready && !h.uploading,
-            BtnKind::Ghost,
-            p,
-        ),
+        btn("文件", Some(UiIcon::Folder), A::PickFile, ready && !h.uploading, BtnKind::Ghost, p),
+        btn("截图", None, A::StartScreenCapture, ready && !h.uploading, BtnKind::Ghost, p),
+        btn("长图", None, A::GenerateLongShot(Vec::new()), ready && !h.uploading, BtnKind::Ghost, p),
+        btn("发语音", None, A::StartVoiceRecord, ready && !h.uploading && h.voice.is_none(), BtnKind::Ghost, p),
         btn(
             mode_label,
             None,
@@ -1215,20 +1288,50 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         } else if h.voice.is_some() {
             "切会话或关窗将挂断语音"
         } else {
-            "支持发图片、文件、Emoji 与小绿团表情包"
+            "Enter 发送 · Ctrl+V 贴图/文件 · 拖入发送"
         })
         .size(11.0)
+        .wrapping(text::Wrapping::None)
         .shaping(text::Shaping::Advanced)
         .color(if h.uploading { brand_deep } else { rgba(p.ink_4) }),
     ]
     .spacing(5)
     .align_y(Alignment::Center);
 
+    let send_room_id = room.id.clone();
     let editor_widget = text_editor(&h.editor)
-        .placeholder("输入消息，与同事或 Agent 协作…")
+        .placeholder("输入消息，或直接 Ctrl+V 粘贴图片/文件、拖入文件发送…")
         .size(13.5)
         .height(68)
         .on_action(move |edit| Message::Hub(A::Draft(h.selected.clone(), edit)))
+        .key_binding(move |key_press| {
+            let mods = key_press.modifiers;
+            if matches!(key_press.key, Key::Named(Named::Enter)) {
+                if mods.shift() {
+                    return Some(text_editor::Binding::Enter);
+                }
+                if !mods.command() && !mods.alt() && !mods.control() {
+                    return Some(text_editor::Binding::Custom(Message::Hub(A::Send(
+                        send_room_id.clone(),
+                    ))));
+                }
+            }
+            let is_cmd_v = mods.command()
+                && !mods.shift()
+                && !mods.alt()
+                && (key_press.key.to_latin(key_press.physical_key) == Some('v')
+                    || matches!(&key_press.key, Key::Character(c) if c.eq_ignore_ascii_case("v")));
+            let is_shift_insert = mods.shift()
+                && !mods.command()
+                && !mods.alt()
+                && matches!(key_press.key, Key::Named(Named::Insert));
+            if is_cmd_v || is_shift_insert {
+                return Some(text_editor::Binding::Custom(Message::Hub(
+                    A::PasteClipboard,
+                )));
+            }
+            text_editor::Binding::from_key_press(key_press)
+        })
         .style(move |_theme, _status| text_editor::Style {
             background: Background::Color(Color::TRANSPARENT),
             border: Border {
@@ -1254,17 +1357,27 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
     ]
     .align_y(Alignment::Center);
 
-    stage = stage.push(hairline_h(p)).push(
-        container(column![composer_toolbar, editor_widget, composer_footer].spacing(6))
-            .padding(Padding {
-                top: 8.0,
-                right: 20.0,
-                bottom: 12.0,
-                left: 16.0,
-            })
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
-    );
+    if h.selecting {
+        stage = stage
+            .push(hairline_h(p))
+            .push(crate::views::hub_msg_menu::view_multiselect_bar(h, p));
+    } else if let Some(rec) = &h.voice_recorder {
+        stage = stage
+            .push(hairline_h(p))
+            .push(crate::views::hub_av::view_voice_recorder_bar(rec, p));
+    } else {
+        stage = stage.push(hairline_h(p)).push(
+            container(column![composer_toolbar, editor_widget, composer_footer].spacing(6))
+                .padding(Padding {
+                    top: 8.0,
+                    right: 20.0,
+                    bottom: 12.0,
+                    left: 16.0,
+                })
+                .width(Length::Fill)
+                .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
+        );
+    }
 
     stage.into()
 }
@@ -1705,7 +1818,6 @@ pub(crate) fn page(h: &Hub, p: Palette) -> Element<'_, Message> {
     let ready = !h.busy;
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
-    let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
 
     if let Some(device) = &h.device {
@@ -1796,43 +1908,7 @@ pub(crate) fn page(h: &Hub, p: Palette) -> Element<'_, Message> {
             .height(Length::Fill);
 
         if h.confirming {
-            root_col = root_col.push(
-                container(
-                    container(
-                        column![
-                            row![
-                                leaf_dot(8.0, rgba(p.coral)),
-                                text("确认退出 Hub 登录？")
-                                    .size(15.5)
-                                    .font(bold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                            ]
-                            .spacing(10)
-                            .align_y(Alignment::Center),
-                            text("仅退出本机当前登录，未发送的 Hub 草稿将被清除；服务器记录和其他设备不受影响。")
-                                .size(12.8)
-                                .line_height(1.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                            row![
-                                space::horizontal(),
-                                btn("取消", None, A::CancelLogout, ready, BtnKind::Ghost, p),
-                                btn("确认退出", None, A::Logout, ready, BtnKind::Danger, p),
-                            ]
-                            .spacing(8),
-                        ]
-                        .spacing(14),
-                    )
-                    .padding(24)
-                    .max_width(420.0)
-                    .style(move |_| paper_shadow_style(p, 14.0, 6.0, 22.0)),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
-            );
+            root_col = root_col.push(crate::views::hub_msg_menu::view_confirm_logout(ready, p));
         } else {
             let mut workspace = row![
                 view_room_list(h, p),
@@ -1861,17 +1937,20 @@ pub(crate) fn page(h: &Hub, p: Palette) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
+        let mut layers = stack![base].width(Length::Fill).height(Length::Fill);
         if h.avatar_picker_open {
-            stack![
-                base,
-                crate::views::hub_avatars::view_avatar_picker_overlay(h, p),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-        } else {
-            base.into()
+            layers = layers.push(crate::views::hub_avatars::view_avatar_picker_overlay(h, p));
         }
+        if let Some(overlay) = crate::views::hub_overlays::view_active_overlay(h, p) {
+            layers = layers.push(overlay);
+        }
+        if let Some(shot) = crate::views::hub_screenshot::view_screenshot_overlay(h, p) {
+            layers = layers.push(shot);
+        }
+        if let Some(mp) = crate::views::hub_av::view_media_player_overlay(h, p) {
+            layers = layers.push(mp);
+        }
+        layers.into()
     } else {
         let login_card = container(view_login(h, p))
             .padding(28)

@@ -82,6 +82,13 @@ impl QuickAgentApp {
                 self.apply_composer_clipboard(origin, paths, String::new()).1
             }
             Message::AttachmentsPicked(paths) => {
+                if self.state.active_dock == ActiveDock::Hub
+                    && self.hub.open
+                    && self.hub.device.is_some()
+                    && !self.hub.selected.is_empty()
+                {
+                    return self.update_hub(HubAction::StageLocalPaths(paths));
+                }
                 if self.state.active_dock == ActiveDock::Nes
                     && paths.len() == 1
                     && is_nes_cartridge_candidate(&paths[0])

@@ -122,7 +122,7 @@ pub struct HubMeeting {
     pub expires_at: i64,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct HubMail {
     pub seq: i64,
     pub from: String,
@@ -134,6 +134,10 @@ pub struct HubMail {
     pub agent_id: Option<String>,
     pub agent_owner: Option<String>,
     pub agent_name: Option<String>,
+    #[serde(default)]
+    pub reply_to_seq: Option<i64>,
+    #[serde(default)]
+    pub recalled_at: Option<i64>,
 }
 impl HubMail {
     pub fn may_stage(&self, me: &str, room: &HubRoom) -> bool {
@@ -190,6 +194,145 @@ pub struct HubDirectoryPage {
     pub query: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct HubRoomEvent {
+    pub event_id: i64,
+    pub room_id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubStagedFile {
+    pub path: std::path::PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub is_image: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubPin {
+    pub seq: i64,
+    #[serde(default)]
+    pub pinned_by: String,
+    #[serde(default)]
+    pub pinned_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubReaction {
+    pub room_id: String,
+    pub seq: i64,
+    pub emoji: String,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub mine: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubRoomPref {
+    #[serde(default)]
+    pub read_seq: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubBlockedUser {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubForwardPreviewItem {
+    pub sender: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubForwardCardMeta {
+    pub bundle_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub preview: Vec<HubForwardPreviewItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubForwardBundleItem {
+    #[serde(default)]
+    pub sender_id: String,
+    pub sender: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub created_at: i64,
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubForwardBundle {
+    pub id: String,
+    #[serde(default)]
+    pub room_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub items: Vec<HubForwardBundleItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct HubFavoriteItem {
+    pub id: String,
+    pub room_id: String,
+    pub seq: i64,
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HubForwardMode {
+    #[default]
+    Individual,
+    Merged,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HubForwardDraft {
+    pub source_room_id: String,
+    pub seqs: Vec<i64>,
+    pub mode: HubForwardMode,
+    pub selected_targets: Vec<String>,
+    pub query: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HubSearchTab {
+    #[default]
+    All,
+    Images,
+    Files,
+    Links,
+    Code,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct HubPage {
     pub rooms: Vec<HubRoom>,
@@ -208,6 +351,18 @@ pub struct HubPage {
     pub messages: Vec<HubMail>,
     pub cursor: i64,
     pub more: bool,
+    #[serde(default)]
+    pub events: Vec<HubRoomEvent>,
+    #[serde(default)]
+    pub event_cursor: i64,
+    #[serde(default)]
+    pub pins: std::collections::HashMap<String, Vec<HubPin>>,
+    #[serde(default)]
+    pub reactions: Vec<HubReaction>,
+    #[serde(default)]
+    pub room_prefs: std::collections::HashMap<String, HubRoomPref>,
+    #[serde(default)]
+    pub blocked_users: Vec<HubBlockedUser>,
 }
 
 #[derive(Clone)]
@@ -225,6 +380,10 @@ pub enum HubReply {
     },
     FriendAccepted(String),
     AvatarUpdated(String),
+    Recalled {
+        seq: i64,
+        recalled_at: i64,
+    },
     Done,
     Sent,
 }
@@ -244,6 +403,56 @@ pub struct HubLiveFileMeta {
     pub offer_id: String,
     pub name: String,
     pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubVideoMeta {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub offer_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub thumb_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubAudioMeta {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub peaks: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubVoiceMeta {
+    pub id: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub peaks: Vec<u8>,
+    #[serde(default)]
+    pub transcript: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +576,152 @@ pub enum HubAction {
     HandToAi(i64),
     SaveMsgToInbox(i64),
     CopyMsg(i64),
+    CopyImageToClipboard(i64),
+    SaveAttachmentAs(i64),
+    SaveAttachmentResolved {
+        source: std::path::PathBuf,
+        dest: std::path::PathBuf,
+    },
+    SetReplyTo(Option<i64>),
+    JumpToMsg(i64),
+    RecallMsg(i64),
+    ReEditRecalled(i64),
+    DeleteMsgLocal(i64),
+    PasteClipboard,
+    PasteResolved {
+        files: Vec<String>,
+        fallback_text: Option<String>,
+    },
+    StageLocalPaths(Vec<String>),
+    RemoveStagedFile(usize),
+    ClearStagedFiles,
+    SendStagedFiles,
+    Toast(String, bool),
+    // Phase 2: multi-select, forwarding, pins, reactions, zoom/translate, search, favorites, reminders, friend/block governance
+    EnterMultiSelect(i64),
+    ToggleSelectMsg(i64),
+    ExitMultiSelect,
+    MultiSelectDelete,
+    MultiSelectFavorite,
+    MultiSelectHandToAi,
+    OpenForwardPicker {
+        seqs: Vec<i64>,
+        mode: HubForwardMode,
+    },
+    CloseForwardPicker,
+    ForwardSetMode(HubForwardMode),
+    ForwardToggleTarget(String),
+    ForwardSearch(String),
+    ForwardNote(String),
+    SubmitForward,
+    OpenForwardBundle(String),
+    ForwardBundleLoaded(Result<HubForwardBundle, String>),
+    CloseForwardReader,
+    TogglePinMsg(i64),
+    ToggleReaction {
+        seq: i64,
+        emoji: String,
+    },
+    OpenZoomReader(i64),
+    CloseZoomReader,
+    ZoomFontDelta(f32),
+    TranslateMsg(i64),
+    TranslateResolved {
+        seq: i64,
+        result: Result<String, String>,
+    },
+    HideTranslation(i64),
+    OpenSearch,
+    CloseSearch,
+    SearchQuery(String),
+    SearchTab(HubSearchTab),
+    OpenFavorites,
+    CloseFavorites,
+    FavoritesLoaded(Result<Vec<HubFavoriteItem>, String>),
+    AddFavorite(i64),
+    RemoveFavorite(String),
+    FavoritesTab(String),
+    OpenReminderPicker(i64),
+    CloseReminderPicker,
+    CreateReminder {
+        seq: i64,
+        minutes: i64,
+        label: String,
+    },
+    DismissReminder(String),
+    RemoveFriend {
+        peer_id: String,
+        name: String,
+    },
+    BlockUser {
+        target_id: String,
+        name: String,
+    },
+    UnblockUser(String),
+    ToggleRoomPin(String),
+    ToggleRoomMute(String),
+    // Phase 3: screen capture, image annotation & offscreen 2x DPI chat long-screenshot
+    StartScreenCapture,
+    EditImageMsg(i64),
+    ScreenCaptured(Result<(u32, u32, Vec<u8>), String>),
+    ShotSetTool(u8),
+    ShotSetColor([u8; 4]),
+    ShotPointerDown(f32, f32),
+    ShotPointerMove(f32, f32),
+    ShotPointerUp(f32, f32),
+    ShotUndo,
+    ShotResetCrop,
+    ShotExport(u8),
+    ShotClose,
+    GenerateLongShot(Vec<i64>),
+    LongShotReady(Result<(std::path::PathBuf, u32, u32, Vec<u8>), String>),
+    LongShotTogglePrivacy,
+    LongShotToggleWatermark,
+    LongShotExport(u8),
+    LongShotClose,
+    // Phase 4: qa-media-player, video/audio messages & real-time voice recording
+    StartVoiceRecord,
+    CancelVoiceRecord,
+    FinishVoiceRecord,
+    VoiceUploaded {
+        room_id: String,
+        duration_ms: u64,
+        peaks: Vec<u8>,
+        result: Result<HubAttachmentMeta, String>,
+    },
+    VideoUploaded {
+        room_id: String,
+        name: String,
+        size: u64,
+        duration_ms: u64,
+        width: u32,
+        height: u32,
+        thumb_id: String,
+        result: Result<HubAttachmentMeta, String>,
+    },
+    AudioUploaded {
+        room_id: String,
+        name: String,
+        size: u64,
+        duration_ms: u64,
+        peaks: Vec<u8>,
+        result: Result<HubAttachmentMeta, String>,
+    },
+    ToggleVoicePlay(i64),
+    TranscribeVoice(i64),
+    OpenMediaPlayer {
+        seq: i64,
+        title: String,
+        is_video: bool,
+    },
+    CloseMediaPlayer,
+    MediaPlayerToggle,
+    MediaPlayerSeek(u64),
+    MediaPlayerSpeed(f32),
+    MediaPlayerToggleMute,
+    MediaPlayerToggleLoop,
+    MediaPlayerOpenExternal,
+    MediaPlayerSaveAs,
     InboxExecute {
         id: String,
         auto_send: bool,

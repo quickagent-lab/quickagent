@@ -9,7 +9,7 @@
 
 ### 1.1 左侧会话列表 Emoji 渲染黑白/发灰 & 截断问题
 - **现象**：主聊天区里 `😄🤣😄` 已是全彩，但左侧会话列表预览行里 `😄` 仍退化为单色线框字形（仅部分新版 Emoji 彩色）。
-- **定位**：[desktop-iced/src/views/hub.rs](file:///home/goodtime/Documents/project/codex-workspace-mcp/desktop-iced/src/views/hub.rs#L600-L670) 中 `view_room_list` 的 `status_line` 仍直接用普通 `text(...)` 渲染，未走 [hub_emoji.rs](file:///home/goodtime/Documents/project/codex-workspace-mcp/desktop-iced/src/views/hub_emoji.rs#L34) 的 `render_emoji_aware_text(...)`。
+- **定位**：`desktop-iced/src/views/hub.rs` 中 `view_room_list` 的 `status_line` 仍直接用普通 `text(...)` 渲染，未走 `desktop-iced/src/views/hub_emoji.rs` 的 `render_emoji_aware_text(...)`。
 - **修复要点**：
   1. 会话列表最后一条消息预览（以及引用条、置顶条、搜索结果摘要）统一改用 `render_emoji_aware_text`（单行模式）。
   2. 预览截断由 `m.text.chars().take(20)` 改为 `unicode_segmentation::UnicodeSegmentation::graphemes(true).take(20)`，避免把带 ZWJ/肤色修饰符的复合 Emoji 从中间截断成乱码。
@@ -26,16 +26,15 @@
   1. **纯文本**：正常插入输入框光标位置；
   2. **剪贴板图片（截图 / 浏览器复制图片）**：自动识别为待发送图片，弹出发送前预览确认框（或输入框上方待发附件预览条），回车即可直接发出；
   3. **在系统文件管理器里 `Ctrl+C` 复制的单个或多个文件**：在 Hub 输入框按 `Ctrl+V` 自动读取剪贴板里的本地文件路径列表并进入待发队列，**按文件类型与大小自动分流**：
-     - 图片（`.png/.jpg/.jpeg/.webp/.gif`）→ 走图片消息（可切“原图/文件”发送）；
+     - 图片（`.png/.jpg/.jpeg/.webp/.gif`）→ 走图片消息（支持“压缩图 / 原图 / 文件”切换；非原图模式按 EXIF Orientation 旋正并剥离 GPS/相机元数据）；
      - 视频（`.mp4/.mov/.webm/.mkv`）→ 走视频消息（抽封面 + 时长）；
      - 音频（`.mp3/.wav/.ogg/.m4a/.flac`）→ 走音频消息；
-     - 普通文档/压缩包等（`<= 50 MB`）→ 走 `/media/upload` 离线文件卡片；
-     - 超大文件（`> 50 MB` 至 `10 GiB`）→ 自动提示或一键走已有 `file-relay-v1` **0 占盘在线闪传**！
-- **三端跨平台读取剪贴板文件列表实现要点**（遵循 `AGENTS.md`）：
-  - **Windows**：Win32 `OpenClipboard` + `GetClipboardData(CF_HDROP)` + `DragQueryFileW`（Unicode 宽字符，剥离 `\\?\` 前缀）；
-  - **macOS**：`NSPasteboard` 读取 `NSURL` / `NSFilenamesPboardType`；
-  - **Linux**：X11/Wayland 剪贴板读取 `text/uri-list` / `x-special/gnome-copied-files`，解码 `file://` URI 并跳过目录或提示打包。
-- **拖拽发送联动**：同时支持直接从文件管理器拖拽单/多个文件到 Hub 聊天区，共用同一套「待发预览确认 + 类型分流」链路。
+     - 普通文档/压缩包等（现网默认 `<= 20 MiB`，如需放宽至 `50 MiB` 须同步调整服务端 `media::MAX_ATTACHMENT_BYTES`、`DefaultBodyLimit` 及客户端 `OFFLINE_ATTACHMENT_LIMIT`）→ 走 `/attachments/upload` 离线文件卡片；
+     - 超大文件（超过离线阈值至 `10 GiB`）→ 自动提示或一键走已有 `file-relay-v1` **0 占盘在线闪传**！
+- **复用现有三端剪贴板底座并补齐缺口**（遵循 `AGENTS.md`）：
+  - 直接复用 `desktop-iced/crates/qa-iced-kernel/src/links_and_diff.rs` 已实现的 `read_os_clipboard_files_or_image()`（Windows Win32 `CF_HDROP`/位图、macOS AppleScript、Linux Wayland + 纯 Rust `x11rb`）；
+  - **补齐缺口**：① macOS 分支当前 `the clipboard as «class furl»` 仅读取单个文件，需升级支持多文件列表；② 窗口级拖拽落点 `desktop-iced/src/app/update_chat_send.rs` 中 `Message::AttachmentsPicked` 需增加 `ActiveDock::Hub` 分流。
+- **拖拽与发送前确认联动**：同时支持直接从文件管理器拖拽单/多个文件到 Hub 聊天区，共用同一套「待发预览队列（可增删项、切压缩/原图、附带文字说明）+ 类型分流」链路。
 
 ---
 
@@ -86,23 +85,20 @@
   - 弹窗顶部明确标示当前模式：**「逐条转发（共 N 条）」** 或 **「合并转发（打包为 1 条聊天记录）」**，并允许在发送前一键切换。
   - 支持搜索并**多选多个目标**（最近会话、好友列表、项目群/普通群），右侧显示已选接收者芯片列表。
   - 底部附带可选「**附言**」输入框（例如转发时顺手写一句“你看下这段排查日志”），点击「发送 (N)」同时投递到所有已选目标会话。
-  - 附件类消息（图片/文件/视频/音频）转发时直接引用服务端已有的 `attachment_id`，**零重复上传**（服务端校验转发者对原附件所在房间有读取权限后授权访问或快速克隆引用）。
+  - 附件类消息（图片/文件/视频/音频）转发时由服务端校验转发者对原房间有读取权限，并按 `sha256` 内容寻址复用底层 blob、为目标房间生成新的 `attachment_id`（或写入 `attachment_grants` 房间授权映射），实现**零重复上传、零额外占盘且严格保持房间级访问隔离**（避免直接传原 `attachment_id` 导致目标房间成员下载 403）。
 - **合并转发卡片（`kind: "forward"`）**：
   - **聊天内展示**：无边框浅阴影纸面卡片，标题如 `梁辰和李明的聊天记录` / `QuickAgent 联调群的聊天记录`，下方展示前 3–4 条摘要（支持全彩 Emoji 与 `[图片]` / `[视频]` / `[文件]` / `[语音]` 标签），底部浅灰小字标注 `聊天记录 · 共 N 条`。
-  - **点击查看详情**：弹出独立阅读模态层，按时间轴完整还原合并记录内的文本、图片（可点开缩放）、表情包、文件（可下载）、视频/音频（可播放）以及嵌套的二级合并转发卡片，且详情窗内同样支持划选复制与再次转发。
-  - **协议数据结构**：
+  - **点击查看详情**：弹出独立阅读模态层，按时间轴完整还原合并记录内的文本、图片（可点开缩放）、表情包、文件（可下载）、视频/音频（可播放）以及嵌套的二级合并转发卡片（限定最大嵌套深度如 3 层防递归膨胀），且详情窗内同样支持划选复制与再次转发。
+  - **16 KiB 上限与按需加载设计**：受限于服务端单条消息正文 `<= 16 KiB`，合并转发正文只保存轻量化摘要 + `bundle_id`（完整记录存 `forward_bundles` 表或作为 JSON 附件按需拉取并本地缓存），其中包含的附件 ID 同样在转发时完成跨房间授权：
     ```json
     {
       "title": "QuickAgent v0.2.7 联调群的聊天记录",
       "source_room": "QuickAgent v0.2.7 联调群",
-      "items": [
-        {
-          "sender": "李明",
-          "avatar": "preset:av_cat",
-          "created_at": 1760000000000,
-          "kind": "text",
-          "text": "已经定位到代理问题了"
-        }
+      "count": 12,
+      "bundle_id": "fwd_xxxxxxxxxxxx",
+      "preview": [
+        { "sender": "李明", "summary": "已经定位到代理问题了" },
+        { "sender": "梁辰", "summary": "[图片] proxy_trace.png" }
       ]
     }
     ```
@@ -139,12 +135,12 @@
 - AI 对话附件中的视频/音频卡片预览
 - 录屏 / 演示素材回放
 
-**推荐跨平台技术选型（纯 Rust / 零黑框 / Linux+Windows+macOS 三端一致）**：
-- **音频解码 & 播放**：`symphonia`（纯 Rust 解码 MP3/AAC/FLAC/WAV/OGG/Opus/MP4 音轨）+ `cpal`（项目已有音频底层，跨三端原生输出）。
+**推荐跨平台技术选型（纯 Rust / 零黑框 / 保护 `cargo-xwin` 交叉编译与发布包体积）**：
+- **音频解码 & 播放**：`symphonia`（纯 Rust 解码 MP3/AAC/FLAC/WAV/OGG/Opus/MP4 音轨）+ 抽离复用现有 `hub_voice` 的双后端音频输出抽象（Windows/macOS 走 `cpal`，Linux 沿用 `libloading` 动态加载 `libpulse-simple.so.0`，**禁止在 Linux 引入构建期 ALSA 硬依赖**）。
 - **视频解码与帧渲染**：
-  - 方案 A（推荐，全格式兼容）：`ffmpeg-next` / 静态或随包轻量解码器，解码输出 RGBA/YUV 帧通过 `iced::widget::image::Handle::from_rgba` 或 `iced_wgpu` 纹理高效刷新（参考 `qa-plugin-nes` 60fps 零拷贝纹理刷新架构！），并由音频主时钟驱动 A/V 同步。
-  - 方案 B（纯 Rust 轻量首期）：MP4/WebM 容器解析 + `openh264` / `dav1d`（AV1）/ `vpx`，零外部动态库依赖。
-  - 无论选哪种，外部子进程（如若调用 `ffprobe`/`ffmpeg` 抽封面）在 Windows 下必须加 `CREATE_NO_WINDOW (0x08000000)`。
+  - 方案 A（推荐首期，保轻量与 `cargo-xwin` 交叉编译）：纯 Rust 容器/轻量解码器（或探测系统可选 `ffmpeg` 降级，Windows 强制 `CREATE_NO_WINDOW`），将重解码器做可选 Cargo feature / 插件隔离，避免直接强绑 `ffmpeg-next` 带来 C 交叉编译、包体膨胀与 LGPL/GPL 授权复杂度。
+  - 方案 B（后续全格式增强）：独立插件或可选 feature 接入全格式解码器；解码输出 RGBA/YUV 帧通过 `iced::widget::image::Handle::from_rgba` 或 `iced_wgpu` 纹理高效刷新（参考 `qa-plugin-nes` 60fps 零拷贝纹理刷新架构），由音频主时钟驱动 A/V 同步。
+  - **解码安全边界**：不可信网络媒体统一在后台 worker 线程解码，限制最大帧分辨率（如 `<= 4096×4096`）与单文件解码内存预算，防止畸形文件 OOM。
 - **播放器控件能力**：
   - 播放 / 暂停（空格键）、可拖拽进度条（悬停预览时间戳）、已播/总时长
   - 音量滑块 + 静音开关、倍速切换（`0.5x / 1.0x / 1.25x / 1.5x / 2.0x`）
@@ -155,8 +151,8 @@
   - 选择 `.mp4` / `.mov` / `.webm` / `.mkv`（支持拖拽或文件选择）。
   - 发送前本地自动抽取：**首帧封面缩略图**（JPEG/WebP）、**时长（秒）**、**宽高分辨率**、**文件大小**。
   - 分级传输策略：
-    - 小于阈值（如 `<= 50 MB`）：走服务端 `/media/upload`（封面 + 视频文件），支持离线接收、随时回看；
-    - 超大视频（`> 50 MB` 至 `10 GiB`）：自动提示走已有 **`file-relay-v1` 在线闪传**（0 占盘），接收完成后同样直接渲染为可播放视频卡片！
+    - 小于离线阈值（现网 `<= 20 MiB`，可按配额同步调至 `50 MiB`）：走服务端 `/attachments/upload`（封面 + 视频文件），支持离线接收、随时回看；
+    - 超大视频（超过离线阈值至 `10 GiB`）：自动提示走已有 **`file-relay-v1` 在线闪传**（0 占盘），接收完成后同样直接渲染为可播放视频卡片！
 - **聊天展示**：
   - 圆角无边框纸面视频封面卡片（按原比例自适应宽高，最大 280×220），居中半透明播放图标，右下角显示时长（如 `01:24`）与文件大小。
   - 点击即打开 `qa-media-player` 弹层/独立窗口流畅播放；右键支持另存为、转发、收藏、引用、删除。
@@ -165,7 +161,7 @@
 - **音频文件消息**（`.mp3` / `.wav` / `.m4a` / `.ogg` / `.flac`）：
   - 聊天内渲染为紧凑纸面音频卡片：播放/暂停按钮 + 静态/动态进度波形条 + 文件名 + 时长，点右上角可在 `qa-media-player` 展开（支持倍速/循环）。
 - **实时录音发语音**：
-  - 复用 `desktop-iced/src/kernel/hub_voice.rs` 已有音频采集能力（`cpal` 麦克风输入，跨 Windows / macOS / Linux）。
+  - 复用 `desktop-iced/src/kernel/hub_voice.rs` 已有跨平台音频采集抽象（Windows/macOS 走 `cpal`，Linux 走 `libpulse-simple.so.0` 动态加载）。
   - **交互**：
     - 输入栏新增「麦克风 / 语音」按钮（支持点击开始录音 / 长按说话，最短 1 秒、最长 60 秒）。
     - 录音时输入框切换为实时音量跳动波形条 + 计时器 + `取消` / `发送` 按钮。
@@ -193,14 +189,18 @@
    - 发送中显示转圈、发送失败显示红色 `!` 一键重发（本地持久化 Outbox，切房间/重启不丢草稿）。
    - 私聊支持「已读 / 未读」小字标识、对方「正在输入…」状态。
 5. **富文本增强：URL 识别 & 代码块气泡**
-   - 消息中自动识别 `http(s)://` 链接高亮可点击打开（含安全确认）。
+   - 消息中自动识别 `http(s)://` 链接高亮可点击打开（严格协议白名单仅允许 `http://` / `https://`，屏蔽 `file://`、`javascript:` 等危险协议；外链跳转前展示完整真实域名二次确认）。
    - 自动识别 Markdown 代码块（```` ```lang ... ``` ````），渲染带语法高亮 + 一键复制按钮的代码卡片（程序员联调极度好用）。
 6. **好友关系管理：删除好友 & 拉黑 / 解除拉黑**
-   - **删除好友**：在私聊顶部资料栏 / 左侧会话右键 / 右侧联系人列表提供「删除好友」（二次确认，支持可选勾选「同时清空本地聊天记录」）；删除后解除好友关系，不再允许直接私聊（如需恢复需重新发起好友申请）。
-   - **拉黑 / 黑名单管理**：在好友资料卡、陌生人搜索结果、好友申请卡片及群成员菜单均可一键「加入黑名单」；拉黑后自动拦截对方的私聊消息、好友申请与文件闪传，对对方隐藏自身在线状态，群聊内支持折叠屏蔽被拉黑者的发言；在右侧「发现」面板提供「黑名单」列表支持随时一键解除拉黑。
+   - **删除好友**：在私聊顶部资料栏 / 左侧会话右键 / 右侧联系人列表提供「删除好友」（二次确认，支持可选勾选「同时清空本地聊天记录」）；服务端采用**关系软解除**（不可物理 `DELETE FROM rooms`，避免外键冲突或误删对方记录），解除后对方保留只读历史、发消息提示“已不是好友”；重新加回好友时复用 `dm:{lo}:{hi}` 并结合 `members.after_seq` 隔离旧记录。
+   - **拉黑 / 黑名单管理**：在好友资料卡、陌生人搜索结果、好友申请卡片及群成员菜单均可一键「加入黑名单」；拉黑后自动拦截对方的私聊消息、好友申请、群邀请（`/meetings/invite`）、语音接入（`/voice/{room}`）与文件闪传，在 `/contacts/directory` 与 `/sync` 中对对方隐藏自身在线状态，群聊内支持折叠屏蔽被拉黑者的发言；在右侧「发现」面板提供「黑名单」列表支持随时一键解除拉黑。
 7. **群聊基础管理补全**
    - 修改群名称、发布/查看群公告、从好友列表拉人进群、查看群成员列表、群主移交/踢人/退出群聊。
-8. **QuickAgent 独有 AI 协作闭环**
+8. **办公群高频交互加分项**
+   - **表情回应（Emoji Reaction）**：Hover 消息快速点 👍 / ✅ / 👀 / 😂，大幅减少工作群“收到”刷屏。
+   - **防抢滚动 & 精准跳楼**：向上翻历史时来新消息不强拉回底部，改为悬浮 `↓ N 条新消息` 胶囊；点击引用条/搜索结果若目标 `seq` 未加载，按 `before_seq` 向前分页拉取并闪烁高亮。
+   - **草稿持久化 & 多端状态同步**：切换房间/重启保留草稿、引用对象与待发附件（左侧标红 `[草稿]`）；同账号多端登录同步已读水位、会话置顶/免打扰与收藏。
+9. **QuickAgent 独有 AI 协作闭环**
    - 多选消息 → **「让 AI 总结这段讨论并生成待办/代码修改计划」**。
    - 语音消息 → **「语音转文字 + 提炼要点」**。
    - 图片消息 → **「交给 AI 看图定位报错 / OCR 提取文字」**。
@@ -211,20 +211,35 @@
 
 当前线上 Hub 处于 Schema `v6`（`relay-session-v1`, `media-v1`, `stickers-v1`, `file-relay-v1`, `contacts-v1`, `avatars-v1`）。建议分步升级为 `v7` / `v8`（全部向后兼容旧客户端）：
 
-- **消息扩展字段**（`messages` 表新增列，默认 `NULL`）：
+- **消息扩展字段**（`posts` 表新增列，默认 `NULL`）：
   - `reply_to_seq INTEGER`（引用回复指向的原消息 `seq`）
   - `recalled_at INTEGER`（非空表示已撤回）
+- **变更事件增量同步（解决 `/sync` 仅拉新 `seq` 无法感知历史修改的问题）**：
+  - 新增单调递增的 `room_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT, kind TEXT, payload_json TEXT, created INTEGER)`（或版本化 `state_rev`），`/sync` 支持传 `event_after` 返回增量事件（撤回、置顶变更、表情回应、已读水位、群变更、好友移除/拉黑）；中长期再补充一条轻量 WebSocket/SSE 变更推送通道（断线无缝降级回 `/sync` 轮询）。
 - **新增消息 `kind`**：
   - `video`：`{"id","name","mime","size","duration_ms","width","height","thumb_id"}`（或关联 `offer_id` 走闪传）
   - `audio`：`{"id","name","mime","size","duration_ms","peaks":[...]}`
   - `voice`：`{"id","mime","size","duration_ms","peaks":[...],"transcript":null}`
-  - `forward`（合并转发）：`{"title","items":[...]}`
+  - `forward`（合并转发）：正文仅存轻量摘要 + `bundle_id`（避免超 16 KiB 上限），完整列表存 `forward_bundles` 表或附件按需拉取
+- **附件存储、跨房间转发与轻量 VPS 运维约束（按 1 GiB RAM / 15 GiB 可用磁盘基线设计）**：
+  - **可插拔 `BlobStore` 架构**：支持 `local`（默认本地 `hub-blobs/`）、`gdrive`（Google Drive API v3 OAuth 2.0 `drive.file` 最小权限，服务端首次启动自动创建专属目录 `QuickAgent-Hub-Blobs`，VPS 仅保留 ~512 MiB 小文件热点 LRU 缓存以防 QPS 限流，大视频/大文件全流式穿透，离线附件上限在 `gdrive`/S3 模式下可按需放宽至 100–500 MiB）与后续 `s3`（Cloudflare R2 / OSS / COS）；
+  - 本地磁盘模式下离线附件上限默认维持 **`20 MiB`**（超过即走 `file-relay-v1` 0 占盘在线闪传），避免大文件把小内存/小盘 VPS 打爆；
+  - `POST /attachments/upload` 改为流式落盘（`BodyDataStream` 边写临时文件边算 `sha256`，不再整包 `Bytes` 驻留内存）；`GET /attachments/{id}` 改为 `tokio::fs::File` + `ReaderStream` 流式传输并支持 `Accept-Ranges: bytes`（防并发下载 OOM，支持播放器 seek）；
+  - Blob 按 `sha256` 内容寻址去重存储，转发时为目标房间颁发新 `attachment_id`（或 `attachment_grants` 映射）指向同一 blob，实现 0 重复上传、0 额外占盘且保持房间级权限隔离；
+  - 服务端增加可配磁盘总配额（如默认 `<= 4 GiB`）+ 引用计数/TTL 自动清理；客户端 `<desktop_data_dir>/hub-cache` 同步加容量上限与 LRU 淘汰；
+  - 服务端升级部署前先对 `hub.sqlite3` 做在线备份，并在本地/CI 编译好 Linux `x86_64` 独立 `--hub-only` 二进制后替换重启（避免在 1 GiB 小机本机编译）。
 - **新增表与关系接口**：
   - `room_pins (room_id, seq, pinned_by, pinned_at)` — 置顶消息
+  - `post_reactions (room_id, seq, account_id, emoji, created_at)` — 消息表情回应
+  - `forward_bundles (id, room_id, creator_id, payload_json, created_at)` — 合并转发包
   - `user_favorites (id, account_id, room_id, seq, kind, payload_json, created_at)` — 个人收藏
+  - `user_room_prefs (account_id, room_id, read_seq, pinned, muted, updated_at)` — 多端已读/置顶/免打扰同步
   - `user_blocks (blocker_id, blocked_id, created_at)` — 黑名单关系表
-  - 新增好友关系路由：`POST /friends/remove`（删除好友）、`POST /contacts/block`（拉黑）、`POST /contacts/unblock`（移出黑名单）、`GET /contacts/blocks`（黑名单列表，并在 `/sync`、`/messages`、`/friends/request`、`/file-relay/offer` 中统一校验拉黑拦截）
-- **本地端侧表**（客户端 SQLite，无需全压给服务器）：
+  - 新增好友关系路由：`POST /friends/remove`（软解除好友关系，保留对方只读历史）、`POST /contacts/block`（拉黑）、`POST /contacts/unblock`（移出黑名单）、`GET /contacts/blocks`（黑名单列表，并在 `/sync`、`/contacts/directory`、`/messages`、`/friends/request`、`/meetings/invite`、`/voice/{room}`、`/file-relay/offer` 中统一校验拉黑拦截）
+- **客户端本地持久化 SQLite（新增基础层，按 `server + account_id` 隔离）**：
+  - 当前 `desktop-iced` 仅用 JSON 存登录态与已读游标、`hub.mails` 纯内存重启全量重拉；需引入本地 `hub-local.db` 持久化：
+  - `hub_messages`（本地历史缓存 + FTS5 全文搜索与分类媒体墙）
+  - `hub_outbox`（发送队列/失败重发与草稿持久化）
   - `hub_reminders`（定时提醒）
   - `hub_deleted_seqs`（本地单向删除）
   - `hub_translations`（译文缓存）
@@ -236,10 +251,10 @@
 
 | 阶段 | 内容 | 预计体量 |
 | --- | --- | --- |
-| **Phase 1（立即可做、体验飙升）** | 修左侧列表 Emoji 彩色 + 复合字形截断；输入框 `Ctrl+V` 直接粘贴复制的文件/图片发送 & 拖拽发文件；消息文本划取复制；引用回复 + 撤回/重新编辑 + 删除 + 另存为 + 图片复制剪贴板 | 中 |
-| **Phase 2（微信级右键、多选与转发、好友治理）** | 消息多选 + **逐条转发 / 打包合并转发（含记录详情窗）**；完整文本/图片右键菜单（放大阅读、AI 翻译、搜一搜、收藏、提醒、置顶）；**删除好友与拉黑/黑名单管理**；未读角标与搜索记录 | 中大 |
+| **Phase 1（立即可做、体验飙升）** | 修左侧列表 Emoji 彩色 + 复合字形截断；复用 `read_os_clipboard_files_or_image` 实现 `Ctrl+V` 贴图/贴文件（含 macOS 多文件补齐）与 `ActiveDock::Hub` 拖拽发文件；消息文本划取复制；服务端 `v7` 增量事件同步基础（`room_events`）+ 引用回复 + 撤回/重新编辑 + 删除 + 另存为 + 图片复制剪贴板；客户端本地 `hub-local.db` 底座 | 中 |
+| **Phase 2（微信级右键、多选与转发、好友治理）** | 消息多选 + **逐条转发 / 打包合并转发（`forward_bundles` + 跨房间 `sha256` 附件授权 + 记录详情窗）**；完整文本/图片右键菜单（放大阅读、AI 翻译、搜一搜、收藏、提醒、置顶、表情回应）；**删除好友（软解除）与拉黑/黑名单全路由拦截**；未读角标、多端已读/置顶同步、防抢滚动与全文搜索/媒体墙 | 中大 |
 | **Phase 3（截图 & 长截图）** | 跨平台框选截图 + 轻量标注工具；多选聊天离屏高清长截图合成（支持隐私打码） | 中 |
-| **Phase 4（独立音视频模块 & 语音）** | 新建 `desktop-iced/crates/qa-media-player`；接入视频消息（封面+时长+播放）、音频波形条、按住录音发语音 + AI 语音转文字 | 大 |
+| **Phase 4（独立音视频模块 & 语音）** | 新建 `desktop-iced/crates/qa-media-player`（复用 Win/macOS `cpal` + Linux `libpulse-simple` 音频抽象，保 `cargo-xwin` 轻量构建）；服务端附件流式 `Range` 下载与磁盘配额/TTL；接入视频消息（封面+时长+播放）、音频波形条、按住录音发语音 + AI 语音转文字 | 大 |
 
 ---
 
