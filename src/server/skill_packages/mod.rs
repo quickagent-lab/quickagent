@@ -184,6 +184,12 @@ fn load_with(root: &Path, origin: Origin, native: Option<NativeBackend>) -> Resu
                 !page.entry.trim().is_empty() && !page.entry.contains('\0'),
                 "invalid native UI entry"
             );
+            if let Some(proto) = page.embed.as_deref() {
+                ensure!(
+                    proto == "iced-embed-v1",
+                    "unsupported native UI embed protocol: {proto}"
+                );
+            }
             // Validate path stays within package root without failing load if the optional
             // platform binary has not been built/synced yet (soft degradation to Web UI).
             let normalized = page.entry.replace('\\', "/");

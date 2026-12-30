@@ -43,6 +43,27 @@ pub(crate) struct Hub {
     pub policy_input: String,
     pub notifications: Vec<HubNotification>,
     pub msg_menu: Option<HubMsgContextMenu>,
+    pub picker_open: bool,
+    pub picker_tab: HubPickerTab,
+    pub emoji_cat: usize,
+    pub avatar_picker_open: bool,
+    pub me_avatar: String,
+    pub user_avatars: HashMap<String, String>,
+    pub avatar_cache: HashMap<String, std::path::PathBuf>,
+    pub avatar_fetching: std::collections::HashSet<String>,
+    pub uploading: bool,
+    pub media_cache: HashMap<String, std::path::PathBuf>,
+    pub media_fetching: std::collections::HashSet<String>,
+    pub live_relay: crate::kernel::hub_file_relay::LiveRelayStore,
+    pub live_transfers: HashMap<String, HubLiveTransfer>,
+    pub room_filter: String,
+    pub online_users: Vec<HubDirectoryUser>,
+    pub friend_requests: Vec<HubFriendRequest>,
+    pub outgoing_requests: Vec<HubFriendRequest>,
+    pub directory_query: String,
+    pub directory_note: String,
+    pub directory_results: Option<HubDirectoryPage>,
+    pub notified_friend_reqs: std::collections::HashSet<String>,
     pub initial_sync_done: bool,
     polling: bool,
     serial: u64,
@@ -165,6 +186,30 @@ impl Hub {
         )
     }
 
+    pub(super) fn serial_next(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
+    pub(super) fn send_custom_message(
+        &mut self,
+        room_id: &str,
+        client_id: &str,
+        kind: &str,
+        body: String,
+    ) -> Task<Message> {
+        self.call(
+            "messages",
+            json!({
+                "room_id": room_id,
+                "client_id": client_id,
+                "kind": kind,
+                "text": body,
+                "agent_id": null,
+            }),
+        )
+    }
+
     fn key(&self, room: &str) -> String {
         self.device
             .as_ref()
@@ -222,6 +267,7 @@ impl Hub {
     }
 
     fn sign_out(&mut self, persist: bool, expired: bool) {
+        self.live_relay.cancel_all();
         let Some(d) = self.device.take() else { return };
         self.select(String::new());
         let mut next = Self {
@@ -249,7 +295,7 @@ impl Hub {
         *self = next;
     }
 
-    fn call(&mut self, op: &'static str, body: serde_json::Value) -> Task<Message> {
+    pub(super) fn call(&mut self, op: &'static str, body: serde_json::Value) -> Task<Message> {
         let (server, token) = match op {
             "upgrade" if self.can_upgrade() => {
                 let old = self.legacy.as_ref().unwrap();
@@ -295,6 +341,13 @@ impl Hub {
         }
         self.rooms = page.rooms;
         self.invitations = page.invitations;
+        self.online_users = page.online_users;
+        self.friend_requests = page.friend_requests;
+        self.outgoing_requests = page.outgoing_requests;
+        self.me_avatar = page.me_avatar;
+        self.user_avatars = page.avatars;
+        self.reconcile_directory_from_sync();
+        self.notify_new_friend_requests();
         if self.active != page.active {
             self.colleague.clear();
         }
@@ -315,12 +368,16 @@ impl Hub {
 impl QuickAgentApp {
     pub(super) fn update_hub(&mut self, action: A) -> Task<Message> {
         let persist = self.persist_ui_prefs;
-        let h = &mut self.hub;
         match action {
             A::Open => {
+                self.state.active_dock = ActiveDock::Hub;
+                self.state.active_modal = None;
+                self.state.open_row_menu = None;
+                let h = &mut self.hub;
                 h.open = true;
                 h.panel_open = h.rooms.is_empty()
                     || !h.invitations.is_empty()
+                    || !h.friend_requests.is_empty()
                     || h.active.is_some()
                     || h.pending_inbox_count() > 0;
                 h.read_selected(persist);
@@ -330,13 +387,23 @@ impl QuickAgentApp {
                 return h.sync();
             }
             A::Close => {
+                let h = &mut self.hub;
                 h.voice = None;
                 h.guest_share = None;
                 h.msg_menu = None;
                 h.open = false;
                 h.password.clear();
                 h.confirming = false;
+                if self.state.active_dock == ActiveDock::Hub {
+                    self.state.active_dock = ActiveDock::Home;
+                }
+                return Task::none();
             }
+            _ => {}
+        }
+        let h = &mut self.hub;
+        match action {
+            A::Open | A::Close => unreachable!(),
             A::NotifClick(_) | A::NotifDismiss(_) | A::InboxReload => {
                 return self.update_hub_inbox(action);
             }
@@ -351,6 +418,14 @@ impl QuickAgentApp {
             A::SetPanelTab(tab) => {
                 h.panel_open = true;
                 h.panel_tab = tab;
+                if tab == HubPanelTab::Contacts
+                    && h.directory_results.is_none()
+                    && h.device.is_some()
+                    && !h.busy
+                {
+                    let q = h.directory_query.trim().to_owned();
+                    return h.call("contacts/directory", json!({ "query": q }));
+                }
             }
             A::Tick => return h.sync(),
             A::VoiceLeave => {
@@ -393,6 +468,8 @@ impl QuickAgentApp {
                             tasks.push(self.hub.sync());
                         }
                         tasks.push(self.process_new_hub_messages(&new_mails));
+                        tasks.push(self.queue_missing_hub_image_downloads());
+                        tasks.push(self.queue_missing_hub_avatar_downloads());
                         return Task::batch(tasks);
                     }
                     Ok(HubReply::Done) if op == "logout" => h.sign_out(persist, false),
@@ -435,6 +512,50 @@ impl QuickAgentApp {
                                 h.panel_tab = HubPanelTab::Meetings;
                             }
                             HubReply::Joined(id) => h.select(id),
+                            HubReply::Directory(page) => {
+                                h.directory_results = Some(page);
+                                return Task::none();
+                            }
+                            HubReply::FriendRequested { status, room_id } => {
+                                h.directory_note.clear();
+                                match status.as_str() {
+                                    "accepted" => {
+                                        h.notice = "对方也向你发过申请，已自动成为好友".into();
+                                        if let Some(id) = room_id {
+                                            h.select(id);
+                                        }
+                                    }
+                                    "already_friend" => {
+                                        h.notice = "你们已经是好友了".into();
+                                        if let Some(id) = room_id {
+                                            h.select(id);
+                                        }
+                                    }
+                                    _ => {
+                                        h.notice = "好友申请已发送，等待对方确认".into();
+                                    }
+                                }
+                            }
+                            HubReply::FriendAccepted(room_id) => {
+                                h.notice = "已通过好友申请，现在可以开始聊天了".into();
+                                h.select(room_id);
+                            }
+                            HubReply::AvatarUpdated(avatar) => {
+                                h.me_avatar = avatar.clone();
+                                if let Some(d) = &h.device {
+                                    if avatar.is_empty() {
+                                        h.user_avatars.remove(&d.id);
+                                    } else {
+                                        h.user_avatars.insert(d.id.clone(), avatar);
+                                    }
+                                }
+                                h.avatar_picker_open = false;
+                                h.notice = "头像已更新".into();
+                                return Task::none();
+                            }
+                            HubReply::Done if op == "friends/decline" => {
+                                h.notice = "已处理好友申请".into();
+                            }
                             HubReply::Done if op == "meetings/close" => {
                                 h.active = None;
                                 h.colleague.clear();
@@ -562,6 +683,42 @@ impl QuickAgentApp {
                     h.read_selected(persist);
                 }
             }
+            A::RoomFilter(_)
+            | A::OpenContactsTab
+            | A::ContactSearchInput(_)
+            | A::ContactNoteInput(_)
+            | A::ContactSearch
+            | A::ContactClearSearch
+            | A::FriendRequestSend { .. }
+            | A::FriendRequestAccept(_)
+            | A::FriendRequestDecline(_)
+            | A::OpenDirectRoom(_) => return self.update_hub_contacts(action),
+            A::TogglePicker
+            | A::SetPickerTab(_)
+            | A::SetEmojiCategory(_)
+            | A::ClosePicker
+            | A::ToggleAvatarPicker
+            | A::CloseAvatarPicker
+            | A::SelectPresetAvatar(_)
+            | A::PickCustomAvatar
+            | A::UploadCustomAvatar(_)
+            | A::AvatarUploaded(_)
+            | A::AvatarFetched { .. }
+            | A::InsertEmoji(_)
+            | A::SendSticker { .. }
+            | A::PickImage
+            | A::PickFile
+            | A::SendLocalPath { .. }
+            | A::AttachmentUploaded { .. }
+            | A::FetchAttachment { .. }
+            | A::AttachmentFetched { .. }
+            | A::PreviewImage { .. }
+            | A::LiveFileOfferCreated { .. }
+            | A::LiveFileAccept { .. }
+            | A::LiveFileStartReceive { .. }
+            | A::LiveFileCancel(_)
+            | A::LiveFileOpenDir(_)
+            | A::LiveFilePoll => return self.update_hub_media(action),
             A::ShareStart { .. }
             | A::ShareJoin { .. }
             | A::ShareLeave
@@ -819,6 +976,19 @@ mod tests {
 
         let _ = app.update_hub(A::SetPanelTab(HubPanelTab::Meetings));
         assert_eq!(app.hub.panel_tab, HubPanelTab::Meetings);
+
+        app.hub.device = Some(HubDevice {
+            server: "http://10.254.0.1:41201".into(),
+            name: "梁辰".into(),
+            id: "me".into(),
+            token: "tok".into(),
+        });
+        let _ = app.update_hub(A::RoomFilter("赵敏".into()));
+        assert_eq!(app.hub.room_filter, "赵敏");
+        let _ = app.update_hub(A::OpenContactsTab);
+        assert!(app.hub.panel_open);
+        assert_eq!(app.hub.panel_tab, HubPanelTab::Contacts);
+        assert_eq!(app.hub.directory_query, "赵敏");
     }
 
     #[test]
@@ -884,6 +1054,7 @@ mod tests {
             host: true,
             project: Some("QA".into()),
             agents: vec![],
+            peer_id: None,
             voice: vec![],
             shares: vec![],
         }];

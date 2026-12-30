@@ -170,11 +170,38 @@ pub async fn request(
             HubReply::Joined(room.to_owned())
         }
         "groups/agent" | "groups/project" | "logout" | "meetings/close" | "meetings/invite"
-        | "meetings/decline" => {
+        | "meetings/decline" | "friends/decline" => {
             if serde_json::from_slice::<Value>(&data).map_err(invalid)?["ok"] != true {
                 return Err("Hub 操作未确认".into());
             }
             HubReply::Done
+        }
+        "contacts/directory" => {
+            HubReply::Directory(serde_json::from_slice(&data).map_err(invalid)?)
+        }
+        "friends/request" => {
+            let value: Value = serde_json::from_slice(&data).map_err(invalid)?;
+            let status = value["status"]
+                .as_str()
+                .ok_or("好友申请回执无效")?
+                .to_owned();
+            let room_id = value["room_id"].as_str().map(String::from);
+            HubReply::FriendRequested { status, room_id }
+        }
+        "friends/accept" => {
+            let value: Value = serde_json::from_slice(&data).map_err(invalid)?;
+            let room = value["room_id"].as_str().ok_or("同意好友回执无效")?;
+            if room.is_empty() {
+                return Err("同意好友回执无效".into());
+            }
+            HubReply::FriendAccepted(room.to_owned())
+        }
+        "profile/avatar" => {
+            let value: Value = serde_json::from_slice(&data).map_err(invalid)?;
+            if value["ok"] != true {
+                return Err("头像更新未确认".into());
+            }
+            HubReply::AvatarUpdated(value["avatar"].as_str().unwrap_or_default().to_owned())
         }
         "messages" => {
             let Sent { seq } = serde_json::from_slice(&data).map_err(invalid)?;
@@ -186,6 +213,260 @@ pub async fn request(
         "sync" => HubReply::Synced(serde_json::from_slice(&data).map_err(invalid)?),
         _ => return Err("未知通讯操作".into()),
     })
+}
+
+pub async fn upload_attachment(
+    server: String,
+    token: String,
+    room_id: String,
+    path: std::path::PathBuf,
+) -> Result<crate::state::HubAttachmentMeta, String> {
+    let server = server_origin(&server)?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("无法读取本地文件：{e}"))?;
+    if bytes.is_empty() {
+        return Err("不能发送空文件".into());
+    }
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err("文件超过 20 MiB 上限".into());
+    }
+    let filename = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("file.bin")
+        .to_owned();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{server}/agent/hub/v2/attachments/upload"))
+        .bearer_auth(token)
+        .header("X-Hub-Room", room_id)
+        .header("X-Hub-Filename", urlencoding::encode(&filename).as_ref())
+        .header("Content-Type", "application/octet-stream")
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|_| "附件上传失败，请检查网络连接")?;
+    let status = resp.status();
+    let body = resp.bytes().await.map_err(|_| "上传连接中断")?;
+    if !status.is_success() {
+        let err = serde_json::from_slice::<Value>(&body).unwrap_or(json!({}));
+        return Err(err["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("附件上传失败 (HTTP {status})")));
+    }
+    serde_json::from_slice(&body).map_err(|_| "附件回执格式无效".into())
+}
+
+pub async fn download_attachment(
+    server: String,
+    token: String,
+    id: String,
+    name: String,
+    cache_dir: std::path::PathBuf,
+) -> Result<std::path::PathBuf, String> {
+    let server = server_origin(&server)?;
+    let safe_name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(100)
+        .collect();
+    let dest_name = if safe_name.trim().is_empty() {
+        id.clone()
+    } else {
+        format!("{id}_{safe_name}")
+    };
+    let dest = cache_dir.join(dest_name);
+    if tokio::fs::metadata(&dest).await.is_ok() {
+        return Ok(dest);
+    }
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| format!("无法创建缓存目录：{e}"))?;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(format!(
+            "{server}/agent/hub/v2/attachments/{}",
+            urlencoding::encode(&id)
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "附件下载失败，请检查网络连接")?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("附件下载失败 (HTTP {status})"));
+    }
+    let bytes = resp.bytes().await.map_err(|_| "下载连接中断")?;
+    let tmp = dest.with_extension("part");
+    tokio::fs::write(&tmp, &bytes)
+        .await
+        .map_err(|e| format!("写入本地缓存失败：{e}"))?;
+    if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(format!("保存附件失败：{e}"));
+    }
+    Ok(dest)
+}
+
+/// Center-crop, resize to 192×192, apply an anti-aliased circular alpha mask, and encode PNG.
+fn prepare_circular_avatar_png(raw_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use image::imageops::FilterType;
+    let img = image::load_from_memory(raw_bytes)
+        .map_err(|_| "无法识别该图片，请选择 PNG / JPEG / WebP / GIF 图片".to_owned())?;
+    let (w, h) = (img.width(), img.height());
+    let side = w.min(h).max(1);
+    let x0 = (w - side) / 2;
+    let y0 = (h - side) / 2;
+    let cropped = img.crop_imm(x0, y0, side, side);
+    let mut rgba = cropped.resize_exact(192, 192, FilterType::Lanczos3).to_rgba8();
+    let cx = 95.5_f32;
+    let cy = 95.5_f32;
+    let r_outer = 95.0_f32;
+    let r_inner = 93.2_f32;
+    for (x, y, px) in rgba.enumerate_pixels_mut() {
+        let dx = x as f32 - cx;
+        let dy = y as f32 - cy;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist >= r_outer {
+            px[3] = 0;
+        } else if dist > r_inner {
+            let t = ((r_outer - dist) / (r_outer - r_inner)).clamp(0.0, 1.0);
+            px[3] = ((px[3] as f32) * t).round() as u8;
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| format!("头像编码失败：{e}"))?;
+    Ok(out.into_inner())
+}
+
+pub async fn upload_custom_avatar(
+    server: String,
+    token: String,
+    path: std::path::PathBuf,
+) -> Result<String, String> {
+    let server = server_origin(&server)?;
+    let raw = tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("无法读取本地图片：{e}"))?;
+    if raw.is_empty() {
+        return Err("图片文件为空".into());
+    }
+    if raw.len() > 16 * 1024 * 1024 {
+        return Err("原图超过 16 MiB，请换一张更小的图片".into());
+    }
+    let png_bytes = tokio::task::spawn_blocking(move || prepare_circular_avatar_png(&raw))
+        .await
+        .map_err(|e| format!("头像处理失败：{e}"))??;
+    if png_bytes.len() > 2 * 1024 * 1024 {
+        return Err("处理后头像仍超过 2 MiB".into());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{server}/agent/hub/v2/profile/avatar/upload"))
+        .bearer_auth(token)
+        .header("Content-Type", "image/png")
+        .body(png_bytes)
+        .send()
+        .await
+        .map_err(|_| "头像上传失败，请检查网络连接")?;
+    let status = resp.status();
+    let body = resp.bytes().await.map_err(|_| "上传连接中断")?;
+    if !status.is_success() {
+        let err = serde_json::from_slice::<Value>(&body).unwrap_or(json!({}));
+        return Err(err["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("头像上传失败 (HTTP {status})")));
+    }
+    let parsed: Value = serde_json::from_slice(&body).map_err(|_| "头像回执格式无效")?;
+    parsed["avatar"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .ok_or_else(|| "头像回执无效".into())
+}
+
+pub async fn download_custom_avatar(
+    server: String,
+    token: String,
+    account_id: String,
+    version: String,
+    cache_dir: std::path::PathBuf,
+) -> Result<std::path::PathBuf, String> {
+    let server = server_origin(&server)?;
+    let safe_ver: String = version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect();
+    let safe_id: String = account_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect();
+    let avatars_dir = cache_dir.join("avatars");
+    let dest = avatars_dir.join(format!("{safe_id}_{safe_ver}.png"));
+    if tokio::fs::metadata(&dest).await.is_ok() {
+        return Ok(dest);
+    }
+    tokio::fs::create_dir_all(&avatars_dir)
+        .await
+        .map_err(|e| format!("无法创建头像缓存目录：{e}"))?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(format!(
+            "{server}/agent/hub/v2/avatars/{}",
+            urlencoding::encode(&account_id)
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "头像下载失败")?;
+    if !resp.status().is_success() {
+        return Err(format!("头像下载失败 (HTTP {})", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|_| "头像下载中断")?;
+    let circular = tokio::task::spawn_blocking(move || prepare_circular_avatar_png(&bytes))
+        .await
+        .map_err(|e| format!("头像处理失败：{e}"))??;
+    let tmp = dest.with_extension("part");
+    tokio::fs::write(&tmp, &circular)
+        .await
+        .map_err(|e| format!("保存头像缓存失败：{e}"))?;
+    if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(format!("保存头像缓存失败：{e}"));
+    }
+    Ok(dest)
 }
 
 #[cfg(test)]

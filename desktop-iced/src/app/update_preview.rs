@@ -173,21 +173,27 @@ impl QuickAgentApp {
                     is_img
                 };
 
+                let reveal_task = self.auto_reveal_active_tab_in_explorer();
+
                 if already_loaded {
                     if let Some((start, _)) = lines
                         && let Some(tab) = self.state.active_preview_tab_mut()
                     {
                         Self::scroll_tab_to_doc_line(tab, start);
                     }
-                    return Task::none();
+                    return reveal_task;
                 }
 
-                self.fetch_preview_tab_doc(norm_path)
+                Task::batch([self.fetch_preview_tab_doc(norm_path), reveal_task])
             }
             Message::SelectPreviewTab(idx) => {
                 if idx < self.state.open_preview_tabs.len() {
                     self.state.active_preview_idx = idx;
-                    return Task::batch([self.restore_preview_scroll(), self.lsp_sync_active_tab()]);
+                    return Task::batch([
+                        self.restore_preview_scroll(),
+                        self.lsp_sync_active_tab(),
+                        self.auto_reveal_active_tab_in_explorer(),
+                    ]);
                 }
                 Task::none()
             }
@@ -215,7 +221,10 @@ impl QuickAgentApp {
                         self.state.active_preview_idx -= 1;
                     }
                 }
-                self.ensure_preview_catalog()
+                Task::batch([
+                    self.ensure_preview_catalog(),
+                    self.auto_reveal_active_tab_in_explorer(),
+                ])
             }
             Message::RefreshActivePreviewTab => {
                 let ws = self.state.active_session_workspace();
@@ -279,10 +288,16 @@ impl QuickAgentApp {
             }
             Message::ToggleEditorOverview => {
                 self.state.editor_overview = !self.state.editor_overview;
+                let reveal = if self.state.editor_overview {
+                    self.auto_reveal_active_tab_in_explorer()
+                } else {
+                    Task::none()
+                };
                 Task::batch([
                     self.restore_preview_scroll(),
                     self.ensure_preview_catalog(),
                     self.lsp_sync_active_tab(),
+                    reveal,
                 ])
             }
             Message::ToggleEditorChanges => {
@@ -692,5 +707,61 @@ mod inspector_tests {
         assert!(tab.dirty && !tab.saving);
         assert_eq!(tab.code.text(), "newer edit");
         assert_eq!(tab.doc.as_ref().unwrap().version, "2");
+    }
+
+    #[test]
+    fn opening_and_switching_tabs_auto_reveals_file_in_workspace_tree() {
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+        app.state.selected_workspace = Some("/tmp/demo-java-repo".into());
+        app.state.editor.reset_for_workspace("/tmp/demo-java-repo".into());
+
+        // Opening a deeply nested file expands only its ancestor dirs (never the filename itself)
+        let _ = app.update(Message::PreviewFile(
+            "screen/jrw/ftp/AlarmFtpTestController.java".into(),
+        ));
+        assert!(app.state.editor.expanded_dirs.contains("screen"));
+        assert!(app.state.editor.expanded_dirs.contains("screen/jrw"));
+        assert!(app.state.editor.expanded_dirs.contains("screen/jrw/ftp"));
+        assert!(
+            !app.state
+                .editor
+                .expanded_dirs
+                .contains("screen/jrw/ftp/AlarmFtpTestController.java")
+        );
+        assert_eq!(
+            app.state.editor.selected_tree_path.as_deref(),
+            Some("screen/jrw/ftp/AlarmFtpTestController.java")
+        );
+        assert!(!app.state.editor.selected_tree_is_dir);
+        assert_eq!(
+            app.state.editor.pending_reveal_path.as_deref(),
+            Some("screen/jrw/ftp/AlarmFtpTestController.java")
+        );
+
+        // Open a second file in a different package, then switch back to tab 0
+        let _ = app.update(Message::PreviewFile("config/application.yml".into()));
+        assert!(app.state.editor.expanded_dirs.contains("config"));
+        assert_eq!(
+            app.state.editor.selected_tree_path.as_deref(),
+            Some("config/application.yml")
+        );
+
+        let _ = app.update(Message::SelectPreviewTab(0));
+        assert_eq!(
+            app.state.editor.selected_tree_path.as_deref(),
+            Some("screen/jrw/ftp/AlarmFtpTestController.java")
+        );
+
+        // Collapse all, then click Locate Opened File (`RevealActiveFile`) -> re-expands & locates
+        let _ = app.update(Message::Editor(EditorMessage::CollapseAllDirs));
+        assert!(!app.state.editor.expanded_dirs.contains("screen/jrw/ftp"));
+        let _ = app.update(Message::Editor(EditorMessage::RevealActiveFile));
+        assert!(app.state.editor.expanded_dirs.contains("screen"));
+        assert!(app.state.editor.expanded_dirs.contains("screen/jrw"));
+        assert!(app.state.editor.expanded_dirs.contains("screen/jrw/ftp"));
+        assert_eq!(
+            app.state.editor.selected_tree_path.as_deref(),
+            Some("screen/jrw/ftp/AlarmFtpTestController.java")
+        );
     }
 }

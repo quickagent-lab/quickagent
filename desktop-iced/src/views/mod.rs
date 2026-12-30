@@ -1,6 +1,11 @@
 pub mod chat;
+pub mod embedded_plugin;
 pub mod hub;
+pub mod hub_avatars;
+pub mod hub_contacts;
+pub mod hub_emoji;
 pub mod hub_inbox;
+pub mod hub_media;
 pub mod hub_share;
 pub mod event_tree;
 pub mod db;
@@ -17,7 +22,7 @@ pub use qa_iced_state::snow_effect;
 pub mod weather;
 pub mod ssh;
 pub use qa_iced_ui::{
-    bold_font, leaf_primary_btn, mono_font, panel_resizer, semibold_font, split_portions,
-    status_color, typography, ui, ui_font,
+    bold_font, emoji_font, leaf_primary_btn, mono_font, panel_resizer, semibold_font,
+    split_portions, status_color, typography, ui, ui_font,
 };
 pub mod workbenches;

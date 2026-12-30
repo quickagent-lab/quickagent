@@ -3,51 +3,74 @@
 
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
 use crate::kernel::{FileOpenKind, classify_file_open_kind, workspace_basename};
-use crate::state::{AppRuntime, EditorMessage, EditorSidebarTab, InlineFsOp, Message};
+use crate::state::{AppRuntime, EditorMessage, EditorSidebarTab, EditorUiState, InlineFsOp, Message};
 use crate::theme::{Palette, borderless_input, flat_button, flat_surface, paper_scroll, rgba};
 use crate::views::{mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
-use iced::widget::{Id, button, column, container, mouse_area, row, space, text, text_input};
+use iced::widget::{Id, button, column, container, mouse_area, row, space, text, text_input, tooltip};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
+
+pub const EXPLORER_TREE_SCROLL_ID: &str = "editor-explorer-tree-scroll";
+pub const EXPLORER_TREE_ROW_HEIGHT: f32 = 26.0;
+
+pub fn explorer_tree_scroll_id() -> Id {
+    Id::new(EXPLORER_TREE_SCROLL_ID)
+}
 
 fn tiny_action_btn<'a>(
     icon: UiIcon,
-    label: &'static str,
+    tip: &'static str,
     p: Palette,
     msg: Message,
 ) -> Element<'a, Message> {
-    let ink2 = rgba(p.ink_2);
-    let content: Element<'a, Message> = if label.is_empty() {
-        container(ui_icon(icon, 13.0, ink2))
+    tiny_action_btn_styled(icon, tip, false, p, msg)
+}
+
+fn tiny_action_btn_styled<'a>(
+    icon: UiIcon,
+    tip: &'static str,
+    accent: bool,
+    p: Palette,
+    msg: Message,
+) -> Element<'a, Message> {
+    let fg = if accent {
+        rgba(p.brand_deep)
+    } else {
+        rgba(p.ink_2)
+    };
+    let bg = if accent {
+        p.brand_soft
+    } else {
+        Color::TRANSPARENT
+    };
+    let btn = button(
+        container(ui_icon(icon, 13.0, fg))
             .width(Length::Fixed(22.0))
             .height(Length::Fixed(22.0))
             .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .into()
-    } else {
-        row![
-            ui_icon(icon, 12.0, ink2),
-            text(label)
-                .size(10.5)
-                .font(ui_font())
-                .wrapping(text::Wrapping::None)
+            .align_y(Alignment::Center),
+    )
+    .padding(0)
+    .style(flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 6.0.into()))
+    .on_press(msg);
+    if tip.is_empty() {
+        return btn.into();
+    }
+    let ink1 = rgba(p.ink_1);
+    tooltip(
+        btn,
+        container(
+            text(tip)
+                .size(11.0)
                 .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .into()
-    };
-    button(content)
-        .padding(if label.is_empty() { [0, 0] } else { [3, 6] })
-        .style(flat_button(
-            Color::TRANSPARENT,
-            p.bg_tint_hover,
-            rgba(p.ink_1),
-            6.0.into(),
-        ))
-        .on_press(msg)
-        .into()
+                .color(ink1),
+        )
+        .padding([4, 8])
+        .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
+        tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .into()
 }
 
 fn git_badge_style(code: char, p: Palette) -> (&'static str, Color) {
@@ -69,7 +92,11 @@ fn render_dir_rows<'a>(
     p: Palette,
 ) -> iced::widget::Column<'a, Message> {
     let (ink1, ink2, ink3) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3));
-    let active_file = app.active_preview_tab().map(|t| t.path.as_str());
+    let ws = app.active_session_workspace();
+    let active_file_owned = app
+        .active_preview_tab()
+        .and_then(|t| EditorUiState::normalize_rel_path(&ws, &t.path));
+    let active_file = active_file_owned.as_deref();
     let selected = app.editor.selected_tree_path.as_deref();
     let indent = (depth.min(10) * 14 + 6) as f32;
 
@@ -181,8 +208,19 @@ fn render_dir_rows<'a>(
         } else {
             let git_code = app.editor.git_status.get(&entry.rel_path).copied();
             let open_kind = classify_file_open_kind(&entry.rel_path);
+            let leading: Element<'a, Message> = if is_open_tab {
+                container(
+                    container(space().width(Length::Fixed(2.5)).height(Length::Fixed(13.0)))
+                        .style(move |_| flat_surface(rgba(p.brand), 2.0.into())),
+                )
+                .width(Length::Fixed(12.0))
+                .align_x(Alignment::Center)
+                .into()
+            } else {
+                space().width(Length::Fixed(12.0)).into()
+            };
             let mut r = row![
-                space().width(Length::Fixed(12.0)),
+                leading,
                 material_file_icon(&entry.rel_path, 15.0),
                 text(entry.name.as_str())
                     .size(12.0)
@@ -608,28 +646,38 @@ pub fn view_explorer_panel<'a>(
 
     header = header.push(space::horizontal());
     if ed.sidebar_tab == EditorSidebarTab::Explorer || !show_search_tab {
+        let has_active_file = app.active_preview_tab().is_some();
+        if has_active_file {
+            header = header.push(tiny_action_btn_styled(
+                UiIcon::Locate,
+                "定位当前打开的文件",
+                true,
+                p,
+                Message::Editor(EditorMessage::RevealActiveFile),
+            ));
+        }
         header = header
             .push(tiny_action_btn(
                 UiIcon::Plus,
-                "",
+                "新建文件",
                 p,
                 Message::Editor(EditorMessage::StartNewFile(String::new())),
             ))
             .push(tiny_action_btn(
                 UiIcon::Folder,
-                "",
+                "新建文件夹",
                 p,
                 Message::Editor(EditorMessage::StartNewFolder(String::new())),
             ))
             .push(tiny_action_btn(
                 UiIcon::Layers,
-                "",
+                "全部折叠",
                 p,
                 Message::Editor(EditorMessage::CollapseAllDirs),
             ))
             .push(tiny_action_btn(
                 UiIcon::Rewind,
-                "",
+                "刷新文件树",
                 p,
                 Message::Editor(EditorMessage::RefreshTree),
             ));
@@ -763,6 +811,7 @@ pub fn view_explorer_panel<'a>(
 
     body = body.push(
         paper_scroll(tree_rows, p)
+            .id(explorer_tree_scroll_id())
             .width(Length::Fill)
             .height(Length::Fill),
     );

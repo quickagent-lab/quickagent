@@ -123,6 +123,7 @@ fn main() -> iced::Result {
 pub(crate) struct QuickAgentApp {
     pub(crate) state: AppRuntime,
     hub: app::Hub,
+    pub(crate) embedded_host: Option<qa_iced_embed::EmbedHost>,
     pub(crate) text_cache: MacTextCache,
     pub(crate) headless_preset: Option<String>,
     pub(crate) persist_ui_prefs: bool,
@@ -230,6 +231,7 @@ impl QuickAgentApp {
             medical_studio: MedicalStudioState::default(),
             nes_studio: NesStudioState::default(),
             soulsmod_studio: SoulsModStudioState::default(),
+            embedded_plugin: EmbeddedPluginState::default(),
             studio3d: {
                 let mut st = Studio3DState::default();
                 if load_prefs {
@@ -425,6 +427,7 @@ impl QuickAgentApp {
             text_cache,
             headless_preset: None,
             hub: app::Hub::load(load_prefs),
+            embedded_host: None,
             persist_ui_prefs: load_prefs,
             lsp: Arc::new(qa_lsp::LspManager::new()),
             terminal: Arc::new(qa_terminal::TerminalManager::new()),
@@ -799,6 +802,12 @@ impl QuickAgentApp {
                     .map(|_| Message::Hub(HubAction::SharePoll)),
             );
         }
+        if self.hub.live_relay.has_active() {
+            subscriptions.push(
+                time::every(Duration::from_millis(250))
+                    .map(|_| Message::Hub(HubAction::LiveFilePoll)),
+            );
+        }
         if self.state.client.as_ref().is_some_and(|c| c.is_embedded()) {
             // No polling or mirrored document: hand each RPC to the ordinary Elm update loop.
             subscriptions.push(Subscription::run(|| {
@@ -869,6 +878,16 @@ impl QuickAgentApp {
             subscriptions.push(
                 time::every(Duration::from_millis(160))
                     .map(|_| Message::Medical(MedicalMessage::CineTick)),
+            );
+        }
+        if self.state.active_dock == ActiveDock::EmbeddedPlugin && self.embedded_host.is_some() {
+            let period = if self.state.embedded_plugin.needs_tick || self.state.embedded_plugin.loading {
+                Duration::from_millis(33)
+            } else {
+                Duration::from_millis(60)
+            };
+            subscriptions.push(
+                time::every(period).map(|_| Message::EmbeddedPlugin(EmbeddedPluginMessage::Poll)),
             );
         }
         if self.state.active_dock == ActiveDock::Studio3D && self.state.studio3d.timeline_playing {
@@ -976,6 +995,8 @@ impl QuickAgentApp {
             ActiveDock::Nes => views::office::view_nes_studio(&self.state, p),
             ActiveDock::SoulsMod => views::office::view_soulsmod_studio(&self.state, p),
             ActiveDock::Studio3D => views::office::view_studio3d(&self.state, p),
+            ActiveDock::EmbeddedPlugin => views::embedded_plugin::view_embedded_plugin(&self.state, p),
+            ActiveDock::Hub => views::hub::page(&self.hub, p),
         };
 
         let make_resizer = |side: ResizeSide| views::panel_resizer(&self.state, side, p);
@@ -1100,9 +1121,6 @@ impl QuickAgentApp {
         }
         if let Some(host_bar) = views::hub_share::view_host_share_overlay(&self.hub, p) {
             layers.push(host_bar);
-        }
-        if self.hub.open {
-            layers.push(views::hub::overlay(&self.hub, p));
         }
         if let Some(notif_cards) = views::hub_inbox::view_hub_notifications(&self.hub, p) {
             layers.push(notif_cards);

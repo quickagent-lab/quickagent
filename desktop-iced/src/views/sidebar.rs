@@ -129,6 +129,7 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette, unread: bool) -> Element<'
         top_group = top_group.push(paper_tooltip(btn, tip, p));
     }
 
+    let hub_active = app.active_dock == ActiveDock::Hub;
     let hub_inner: Element<'a, Message> = if unread {
         iced::widget::stack![
             container(dock_icon(DockIcon::Hub, 24.0, brand))
@@ -155,7 +156,7 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette, unread: bool) -> Element<'
         .height(Length::Fill)
         .into()
     } else {
-        container(dock_icon(DockIcon::Hub, 24.0, ink3))
+        container(dock_icon(DockIcon::Hub, 24.0, if hub_active { brand } else { ink3 }))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Alignment::Center)
@@ -164,8 +165,13 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette, unread: bool) -> Element<'
     };
     let hub = button(hub_inner)
         .width(36).height(36).padding(0)
-        .style(flat_button(if unread { p.brand_soft } else { Color::TRANSPARENT }, p.bg_tint_solid, ink1, leaf_stamp_radius()))
-        .on_press(Message::Hub(HubAction::Open));
+        .style(flat_button(
+            if hub_active || unread { p.brand_soft } else { Color::TRANSPARENT },
+            if hub_active { p.brand_soft } else { p.bg_tint_solid },
+            ink1,
+            leaf_stamp_radius(),
+        ))
+        .on_press(Message::SelectDock(ActiveDock::Hub));
     top_group = top_group.push(paper_tooltip(hub, if unread { "Hub · 有未读消息" } else { "Hub · 私聊与会议" }, p));
 
     let dock_update_slot = crate::views::extra_views::view_dock_update_control(app, p);

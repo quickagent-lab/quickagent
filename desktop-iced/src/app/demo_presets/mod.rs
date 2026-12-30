@@ -23,6 +23,7 @@ impl QuickAgentApp {
         match shot_state {
             Some("hub_login") => {
                 self.hub.open = true;
+                self.state.active_dock = ActiveDock::Hub;
                 self.hub.device = None;
                 self.hub.server = "https://hub.example.com".into();
                 self.hub.name = "梁辰".into();
@@ -244,9 +245,199 @@ impl QuickAgentApp {
                     },
                 ];
             }
+            Some("hub_rich_media") => {
+                use crate::state::{HubLiveTransfer, HubLiveTransferStatus, HubMail, HubPickerTab};
+                self.apply_bootstrap_shot_preset(Some("hub_logged_in"), tasks_out);
+                let now_ms = 1_760_000_000_000i64;
+                self.hub.mails.push(HubMail {
+                    seq: 10,
+                    from: "dev_li".into(),
+                    room_id: "room_proj".into(),
+                    sender: "李明".into(),
+                    created_at: now_ms - 90_000,
+                    kind: "file".into(),
+                    text: serde_json::json!({
+                        "id": "att_demo_pdf_001",
+                        "name": "QuickAgent-v0.2.6-发版清单.pdf",
+                        "mime": "application/pdf",
+                        "size": 1_482_910,
+                        "is_image": false
+                    })
+                    .to_string(),
+                    agent_id: None,
+                    agent_owner: None,
+                    agent_name: None,
+                });
+                self.hub.mails.push(HubMail {
+                    seq: 11,
+                    from: "dev_li".into(),
+                    room_id: "room_proj".into(),
+                    sender: "李明".into(),
+                    created_at: now_ms - 60_000,
+                    kind: "file_live".into(),
+                    text: serde_json::json!({
+                        "offer_id": "fr_demo_live_001",
+                        "name": "Qwen3-32B-Q4_K_M.gguf",
+                        "size": 2_630_000_000u64
+                    })
+                    .to_string(),
+                    agent_id: None,
+                    agent_owner: None,
+                    agent_name: None,
+                });
+                self.hub.live_transfers.insert(
+                    "fr_demo_live_001".into(),
+                    HubLiveTransfer {
+                        offer_id: "fr_demo_live_001".into(),
+                        name: "Qwen3-32B-Q4_K_M.gguf".into(),
+                        size: 2_630_000_000,
+                        is_sender: false,
+                        transferred: 1_270_000_000,
+                        bytes_per_sec: 9_650_000,
+                        status: HubLiveTransferStatus::Transferring,
+                        saved_path: None,
+                        peer_name: Some("李明".into()),
+                    },
+                );
+                self.hub.mails.push(HubMail {
+                    seq: 12,
+                    from: "dev_me".into(),
+                    room_id: "room_proj".into(),
+                    sender: "梁辰".into(),
+                    created_at: now_ms - 40_000,
+                    kind: "sticker".into(),
+                    text: serde_json::json!({"id": "ok", "label": "收到 OK"}).to_string(),
+                    agent_id: None,
+                    agent_owner: None,
+                    agent_name: None,
+                });
+                self.hub.mails.push(HubMail {
+                    seq: 13,
+                    from: "dev_li".into(),
+                    room_id: "room_proj".into(),
+                    sender: "李明".into(),
+                    created_at: now_ms - 15_000,
+                    kind: "sticker".into(),
+                    text: serde_json::json!({"id": "celebrate", "label": "撒花发版"}).to_string(),
+                    agent_id: None,
+                    agent_owner: None,
+                    agent_name: None,
+                });
+                self.hub.picker_open = false;
+                self.hub.picker_tab = HubPickerTab::Stickers;
+                self.hub.draft = "太棒了，大文件在线闪传速度很稳 🚀🎉".into();
+                self.hub.editor = iced::widget::text_editor::Content::with_text(&self.hub.draft);
+            }
+            Some("hub_contacts") => {
+                self.apply_bootstrap_shot_preset(Some("hub_logged_in"), tasks_out);
+                use crate::state::{HubDirectoryPage, HubDirectoryUser, HubFriendRequest, HubPanelTab};
+                self.hub.panel_open = true;
+                self.hub.panel_tab = HubPanelTab::Contacts;
+                self.hub.online_users = vec![
+                    HubDirectoryUser {
+                        id: "dev_zhou".into(),
+                        name: "周航".into(),
+                        online: true,
+                        last_seen: 0,
+                        relation: "none".into(),
+                        room_id: None,
+                        request_id: None,
+                    },
+                    HubDirectoryUser {
+                        id: "dev_li".into(),
+                        name: "李明".into(),
+                        online: true,
+                        last_seen: 0,
+                        relation: "friend".into(),
+                        room_id: Some("room_dm_online".into()),
+                        request_id: None,
+                    },
+                    HubDirectoryUser {
+                        id: "dev_chen".into(),
+                        name: "陈思".into(),
+                        online: true,
+                        last_seen: 0,
+                        relation: "outgoing".into(),
+                        room_id: None,
+                        request_id: Some("req_out_1".into()),
+                    },
+                ];
+                self.hub.friend_requests = vec![HubFriendRequest {
+                    id: "req_in_1".into(),
+                    peer_id: "dev_zhao".into(),
+                    peer_name: "赵敏".into(),
+                    note: "我是刚接入 10.254 节点的测试同事，拉一下联调".into(),
+                    created_at: 0,
+                    online: true,
+                }];
+                self.hub.outgoing_requests = vec![HubFriendRequest {
+                    id: "req_out_1".into(),
+                    peer_id: "dev_chen".into(),
+                    peer_name: "陈思".into(),
+                    note: "你好".into(),
+                    created_at: 0,
+                    online: true,
+                }];
+                self.hub.directory_results = Some(HubDirectoryPage {
+                    users: vec![
+                        self.hub.online_users[0].clone(),
+                        self.hub.online_users[1].clone(),
+                        self.hub.online_users[2].clone(),
+                        HubDirectoryUser {
+                            id: "dev_sun".into(),
+                            name: "孙磊".into(),
+                            online: false,
+                            last_seen: 0,
+                            relation: "none".into(),
+                            room_id: None,
+                            request_id: None,
+                        },
+                    ],
+                    online_count: 3,
+                    query: String::new(),
+                });
+            }
+            Some("hub_avatar_picker") => {
+                self.apply_bootstrap_shot_preset(Some("hub_contacts"), tasks_out);
+                self.hub.avatar_picker_open = true;
+            }
+            Some("hub_stickers_24") => {
+                self.apply_bootstrap_shot_preset(Some("hub_rich_media"), tasks_out);
+                self.hub.picker_open = true;
+                self.hub.picker_tab = HubPickerTab::Stickers;
+            }
+            Some("hub_stickers_hc") => {
+                use crate::state::HubMail;
+                self.apply_bootstrap_shot_preset(Some("hub_rich_media"), tasks_out);
+                self.hub.me_avatar = "preset:av_hermitcrab".into();
+                self.hub
+                    .user_avatars
+                    .insert("dev_me".into(), "preset:av_hermitcrab".into());
+                self.hub.mails.push(HubMail {
+                    seq: 14,
+                    from: "dev_me".into(),
+                    room_id: "room_proj".into(),
+                    sender: "梁辰".into(),
+                    created_at: 1_760_000_000_000i64,
+                    kind: "sticker".into(),
+                    text: serde_json::json!({"id": "hc_celebrate", "label": "撒花发版"}).to_string(),
+                    agent_id: None,
+                    agent_owner: None,
+                    agent_name: None,
+                });
+                self.hub.picker_open = true;
+                self.hub.picker_tab = HubPickerTab::HermitCrab;
+            }
+            Some("hub_emoji_all") => {
+                self.apply_bootstrap_shot_preset(Some("hub_rich_media"), tasks_out);
+                self.hub.picker_open = true;
+                self.hub.picker_tab = HubPickerTab::Emoji;
+                self.hub.emoji_cat = 0;
+            }
             Some("hub_logged_in") => {
                 use crate::state::{HubAgent, HubDevice, HubMail, HubMeeting, HubPanelTab, HubRoom};
                 self.hub.open = true;
+                self.state.active_dock = ActiveDock::Hub;
                 self.hub.host_share = None;
                 self.hub.guest_share = None;
                 self.hub.msg_menu = None;
@@ -260,6 +451,19 @@ impl QuickAgentApp {
                     id: "dev_me".into(),
                     token: "demo".into(),
                 });
+                self.hub.me_avatar = "preset:av_sprout".into();
+                self.hub.user_avatars = [
+                    ("dev_me", "preset:av_sprout"),
+                    ("dev_li", "preset:av_cat"),
+                    ("dev_wang", "preset:av_bunny"),
+                    ("dev_zhao", "preset:av_shiba"),
+                    ("dev_zhou", "preset:av_bot"),
+                    ("dev_chen", "preset:av_fox"),
+                    ("dev_sun", "preset:av_capy"),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
                 self.hub.rooms = vec![
                     HubRoom {
                         id: "room_proj".into(),
@@ -283,6 +487,7 @@ impl QuickAgentApp {
                                 name: "测试助手".into(),
                             },
                         ],
+                        peer_id: None,
                         voice: vec!["李明".into(), "王芳".into()],
                         shares: vec![HubShareSummary {
                             share_id: "sh_li_01".into(),
@@ -305,6 +510,7 @@ impl QuickAgentApp {
                         host: false,
                         project: None,
                         agents: vec![],
+                        peer_id: Some("dev_li".into()),
                         voice: vec![],
                         shares: vec![],
                     },
@@ -317,6 +523,7 @@ impl QuickAgentApp {
                         host: false,
                         project: None,
                         agents: vec![],
+                        peer_id: Some("dev_wang".into()),
                         voice: vec![],
                         shares: vec![],
                     },

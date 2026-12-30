@@ -936,6 +936,7 @@ pub(super) fn derive_active_studio_context(app: &AppRuntime) -> Option<StudioCon
         ActiveDock::Nes => nes_context(&app.nes_studio),
         ActiveDock::Studio3D => studio3d_context(&app.studio3d),
         ActiveDock::SoulsMod => soulsmod_context(&app.soulsmod_studio),
+        ActiveDock::EmbeddedPlugin => embedded_plugin_context(&app.embedded_plugin),
         _ => return None,
     };
 
@@ -943,6 +944,47 @@ pub(super) fn derive_active_studio_context(app: &AppRuntime) -> Option<StudioCon
         None
     } else {
         Some(ctx)
+    }
+}
+
+fn embedded_plugin_context(st: &crate::state::EmbeddedPluginState) -> StudioContextTag {
+    let badge = st
+        .context_badge
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if st.title.is_empty() {
+                st.owner.clone()
+            } else {
+                st.title.clone()
+            }
+        });
+    let detail = st
+        .context_title
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if st.running {
+                "运行中".into()
+            } else {
+                "未启动".into()
+            }
+        });
+    let summary = st
+        .context_summary
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "当前正在 QuickAgent 内置工作台查看外部插件「{}」（owner=`{}`，page=`{}`）。你可以直接调用该插件暴露的工具协助诊断与操作。",
+                badge, st.owner, st.page
+            )
+        });
+    StudioContextTag {
+        id: format!("embedded:{}:{}:{}", st.owner, st.page, detail),
+        badge,
+        detail,
+        prompt_text: summary,
     }
 }
 

@@ -3,7 +3,7 @@
 mod chrome;
 mod code_menu;
 pub mod command_palette;
-mod explorer;
+pub(crate) mod explorer;
 mod explorer_menu;
 mod lsp_panels;
 mod scm_panel;

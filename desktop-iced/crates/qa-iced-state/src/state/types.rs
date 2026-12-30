@@ -31,6 +31,8 @@ pub enum ActiveDock {
     Nes,
     Studio3D,
     SoulsMod,
+    EmbeddedPlugin,
+    Hub,
 }
 
 impl ActiveDock {

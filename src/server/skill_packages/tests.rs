@@ -575,5 +575,131 @@ fn iced_native_ui_page_validates_resolves_and_soft_degrades() {
     let catalog2 = registry.catalog();
     assert_eq!(catalog2[0]["pages"][1]["available"], true);
 
+    // 5. `embed: "iced-embed-v1"` is accepted and exposed in catalog; unknown protocols fail.
+    let bad_embed_manifest = json!({
+        "version": 1,
+        "id": "md-native",
+        "library": "md_native",
+        "title": "Markdown",
+        "skill": "SKILL.md",
+        "pages": [
+            { "id": "studio-iced", "title": "Native", "entry": "bin/markdown-iced", "renderer": "iced", "embed": "unknown-v9" }
+        ]
+    });
+    std::fs::write(root.join("plugin.json"), bad_embed_manifest.to_string()).unwrap();
+    assert!(load(&root).is_err(), "unknown embed protocol must be rejected");
+
+    let good_embed_manifest = json!({
+        "version": 1,
+        "id": "md-native",
+        "library": "md_native",
+        "title": "Markdown",
+        "skill": "SKILL.md",
+        "pages": [
+            { "id": "studio-iced", "title": "Native", "entry": "bin/markdown-iced", "renderer": "iced", "embed": "iced-embed-v1" }
+        ]
+    });
+    std::fs::write(root.join("plugin.json"), good_embed_manifest.to_string()).unwrap();
+    let mut embedded_pkg = load(&root).unwrap();
+    embedded_pkg.scope = Some(7);
+    let registry3 = Registry::default();
+    registry3
+        .entries
+        .write()
+        .unwrap()
+        .insert("md-native".into(), embedded_pkg);
+    assert_eq!(registry3.catalog()[0]["pages"][0]["embed"], "iced-embed-v1");
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn user_installed_package_overrides_bundled_plugin_with_same_id() {
+    let root = std::env::temp_dir().join(format!(
+        "skill-pkg-override-{}",
+        crate::server::agent_service::uuid_like()
+    ));
+    let user_dir = root.join("user").join("demo-override");
+    let bundled_dup = root.join("bundled").join("demo-override");
+    let bundled_only = root.join("bundled").join("demo-bundled-only");
+    let missing_user = root.join("user").join("deleted-pkg");
+    std::fs::create_dir_all(&user_dir).unwrap();
+    std::fs::create_dir_all(&bundled_dup).unwrap();
+    std::fs::create_dir_all(&bundled_only).unwrap();
+
+    for (dir, id, title) in [
+        (&user_dir, "demo-override", "User Copy"),
+        (&bundled_dup, "demo-override", "Bundled Copy"),
+        (&bundled_only, "demo-bundled-only", "Bundled Only"),
+    ] {
+        std::fs::write(
+            dir.join("plugin.json"),
+            json!({
+                "version": 1,
+                "id": id,
+                "title": title,
+                "library": id.replace('-', "_")
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    struct Loader {
+        tools: Arc<crate::server::builtin_plugins::ToolCatalog>,
+        config: Settings,
+        bundled_root: PathBuf,
+    }
+    impl crate::server::plugin_runtime::Plugin for Loader {
+        fn id(&self) -> &str {
+            "skill-packages"
+        }
+        fn start(&self, ctx: &crate::server::plugin_runtime::PluginContext<'_>) -> Result<()> {
+            ctx.provide("tools", self.tools.clone())?;
+            ctx.provide("skill-packages", self.tools.packages.clone())?;
+            super::lifecycle::mount_external_and_bundled(
+                ctx,
+                &self.tools,
+                &self.config,
+                &[],
+                Some(&self.bundled_root),
+            )
+        }
+    }
+
+    let runtime = Arc::new(crate::server::plugin_runtime::PluginRuntime::new());
+    let tools = Arc::new(crate::server::builtin_plugins::ToolCatalog::default());
+    let config = Settings {
+        packages: vec![user_dir.clone(), missing_user],
+        ..Settings::default()
+    };
+    runtime
+        .mount(
+            crate::server::plugin_runtime::ROOT,
+            Loader {
+                tools: tools.clone(),
+                config,
+                bundled_root: root.join("bundled"),
+            },
+        )
+        .expect("same-ID bundled plugin must not abort startup when user copy is installed");
+
+    let catalog = tools.packages.catalog();
+    let arr = catalog.as_array().unwrap();
+    let overridden = arr
+        .iter()
+        .find(|p| p["id"] == "demo-override")
+        .expect("demo-override mounted");
+    assert_eq!(overridden["title"], "User Copy");
+    assert_eq!(overridden["enabled"], true);
+
+    let bundled = arr
+        .iter()
+        .find(|p| p["id"] == "demo-bundled-only")
+        .expect("non-colliding bundled plugin still mounted");
+    assert_eq!(bundled["title"], "Bundled Only");
+    assert_eq!(bundled["enabled"], true);
+
+    runtime.shutdown().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -65,7 +65,8 @@ impl QuickAgentApp {
                 let t1 = self.ensure_editor_tree_loaded();
                 let t2 = self.ensure_preview_catalog();
                 let t3 = self.lsp_sync_active_tab();
-                Ok(Task::batch([t1, t2, t3]))
+                let t4 = self.auto_reveal_active_tab_in_explorer();
+                Ok(Task::batch([t1, t2, t3, t4]))
             }
             ToggleSplitView => {
                 self.state.editor.split_open = !self.state.editor.split_open;

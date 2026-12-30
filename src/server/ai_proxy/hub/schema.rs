@@ -5,11 +5,29 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version == 6 {
+        return tx.commit();
+    }
+    if version == 5 {
+        avatars(&tx)?;
+        return tx.commit();
+    }
+    if version == 4 {
+        contacts(&tx)?;
+        avatars(&tx)?;
+        return tx.commit();
+    }
     if version == 3 {
+        attachments(&tx)?;
+        contacts(&tx)?;
+        avatars(&tx)?;
         return tx.commit();
     }
     if version == 2 {
         collaboration(&tx)?;
+        attachments(&tx)?;
+        contacts(&tx)?;
+        avatars(&tx)?;
         return tx.commit();
     }
     if version != 0 {
@@ -50,6 +68,9 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
           DROP TABLE mail; DROP TABLE contacts; DROP TABLE devices;")?;
     }
     collaboration(&tx)?;
+    attachments(&tx)?;
+    contacts(&tx)?;
+    avatars(&tx)?;
     tx.commit()
 }
 
@@ -62,5 +83,45 @@ fn collaboration(tx: &Connection) -> rusqlite::Result<()> {
       CREATE UNIQUE INDEX one_agent_per_member ON agents(room,owner) WHERE enabled=1;
       ALTER TABLE posts ADD COLUMN agent TEXT REFERENCES agents;
       PRAGMA user_version=3;",
+    )
+}
+
+fn attachments(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS attachments(
+        id TEXT PRIMARY KEY,
+        room TEXT NOT NULL REFERENCES rooms,
+        uploader TEXT NOT NULL REFERENCES accounts,
+        name TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        is_image INTEGER NOT NULL DEFAULT 0,
+        sha256 BLOB NOT NULL,
+        created INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS attachment_room ON attachments(room, created);
+      PRAGMA user_version=4;",
+    )
+}
+
+fn contacts(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS friend_requests(
+        id TEXT PRIMARY KEY,
+        requester TEXT NOT NULL REFERENCES accounts,
+        recipient TEXT NOT NULL REFERENCES accounts,
+        note TEXT NOT NULL DEFAULT '',
+        created INTEGER NOT NULL,
+        UNIQUE(requester, recipient),
+        CHECK(requester <> recipient));
+      CREATE INDEX IF NOT EXISTS friend_req_recipient ON friend_requests(recipient, created);
+      CREATE INDEX IF NOT EXISTS friend_req_requester ON friend_requests(requester, created);
+      PRAGMA user_version=5;",
+    )
+}
+
+fn avatars(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE accounts ADD COLUMN avatar TEXT NOT NULL DEFAULT '';
+      PRAGMA user_version=6;",
     )
 }

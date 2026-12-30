@@ -194,104 +194,135 @@ impl Plugin for PackagesPlugin {
         ctx.provide("skill-packages", tools.packages.clone())?;
         let registry = tools.packages.clone();
         ctx.effect(move || registry.entries.write().unwrap().clear());
-        let config = settings()?;
+        let config = settings_at(&tools.packages.settings_path())?;
         // Required built-ins stay mounted; opt-in built-ins remain visible in settings.
         for package in crate::server::builtin_plugins::packages()? {
             let enabled = config.enabled.get(&package.manifest.id).copied();
             register_builtin(ctx, &tools, package, enabled)?;
         }
-        let mut seen = std::collections::BTreeSet::new();
-        // Auto-discover modular bundled plugins shipped alongside the app resources;
-        // once bundled, they activate automatically unless explicitly disabled/removed.
-        if let Some(bundled_root) = bundled_plugins_dir() {
-            for path in discover_bundled_dirs(&bundled_root) {
-                let Ok(canonical) = path.canonicalize() else {
-                    continue;
-                };
-                if !seen.insert(canonical.clone()) {
-                    continue;
-                }
-                match load(&path) {
-                    Ok(package) => {
-                        let id = package.manifest.id.clone();
-                        if config.removed.contains(&id)
-                            || tools.packages.entries.read().unwrap().contains_key(&id)
-                        {
-                            continue;
-                        }
-                        let should_enable = config
-                            .enabled
-                            .get(&id)
-                            .copied()
-                            .unwrap_or(package.manifest.enabled_by_default);
-                        tools
-                            .packages
-                            .entries
-                            .write()
-                            .unwrap()
-                            .insert(id.clone(), package.clone());
-                        if should_enable {
-                            if let Err(error) = ctx.mount(PackagePlugin(package)) {
-                                tracing::warn!(plugin = %id, %error, "failed to mount bundled plugin");
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(path = %path.display(), %error, "ignoring invalid bundled plugin");
-                    }
-                }
-            }
-        }
-        let mut paths = config.packages;
+        let mut extra_paths = Vec::new();
         if let Some(path) = std::env::var_os("DSH_SKILL_PACKAGES_DIR") {
             for entry in std::fs::read_dir(path)? {
                 let path = entry?.path();
                 if path.join("plugin.json").is_file() {
-                    paths.push(path);
+                    extra_paths.push(path);
                 }
             }
         }
-        for path in paths {
-            let canonical = path.canonicalize()?;
+        mount_external_and_bundled(
+            ctx,
+            &tools,
+            &config,
+            &extra_paths,
+            bundled_plugins_dir().as_deref(),
+        )
+    }
+}
+
+pub(super) fn mount_external_and_bundled(
+    ctx: &PluginContext<'_>,
+    tools: &ToolCatalog,
+    config: &super::Settings,
+    extra_paths: &[PathBuf],
+    bundled_root: Option<&Path>,
+) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    // Load user-registered and env-discovered external packages first so a
+    // user-installed plugin cleanly overrides a same-ID bundled default instead
+    // of aborting kernel startup with `duplicate package ID`.
+    let mut paths = config.packages.clone();
+    paths.extend(extra_paths.iter().cloned());
+    for path in paths {
+        let Ok(canonical) = path.canonicalize() else {
+            tracing::warn!(path = %path.display(), "ignoring missing registered skill package path");
+            continue;
+        };
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
+        if tools
+            .packages
+            .entries
+            .read()
+            .unwrap()
+            .values()
+            .any(|package| package.origin == Origin::Builtin && package.root == canonical)
+        {
+            continue;
+        }
+        let package = load(&path)?;
+        let id = package.manifest.id.clone();
+        if config.removed.contains(&id) {
+            continue;
+        }
+        ensure!(
+            !tools.packages.entries.read().unwrap().contains_key(&id),
+            "duplicate package ID: {id}"
+        );
+        let should_enable = config
+            .enabled
+            .get(&id)
+            .copied()
+            .unwrap_or(package.manifest.enabled_by_default);
+        tools
+            .packages
+            .entries
+            .write()
+            .unwrap()
+            .insert(id.clone(), package.clone());
+        if should_enable {
+            ctx.mount(PackagePlugin(package))?;
+        }
+    }
+    // Auto-discover modular bundled plugins shipped alongside the app resources;
+    // once bundled, they activate automatically unless explicitly disabled/removed
+    // or overridden by a user-installed package with the same ID.
+    if let Some(bundled_root) = bundled_root {
+        for path in discover_bundled_dirs(bundled_root) {
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
             if !seen.insert(canonical.clone()) {
                 continue;
             }
-            if tools
-                .packages
-                .entries
-                .read()
-                .unwrap()
-                .values()
-                .any(|package| package.origin == Origin::Builtin && package.root == canonical)
-            {
-                continue;
-            }
-            let package = load(&path)?;
-            let id = package.manifest.id.clone();
-            if config.removed.contains(&id) {
-                continue;
-            }
-            ensure!(
-                !tools.packages.entries.read().unwrap().contains_key(&id),
-                "duplicate package ID: {id}"
-            );
-            let should_enable = config
-                .enabled
-                .get(&id)
-                .copied()
-                .unwrap_or(package.manifest.enabled_by_default);
-            tools
-                .packages
-                .entries
-                .write()
-                .unwrap()
-                .insert(id.clone(), package.clone());
-            if should_enable {
-                ctx.mount(PackagePlugin(package))?;
+            match load(&path) {
+                Ok(package) => {
+                    let id = package.manifest.id.clone();
+                    if config.removed.contains(&id) {
+                        continue;
+                    }
+                    if tools.packages.entries.read().unwrap().contains_key(&id) {
+                        tracing::info!(
+                            plugin = %id,
+                            bundled_path = %path.display(),
+                            "skipping bundled plugin overridden by existing package"
+                        );
+                        continue;
+                    }
+                    let should_enable = config
+                        .enabled
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(package.manifest.enabled_by_default);
+                    tools
+                        .packages
+                        .entries
+                        .write()
+                        .unwrap()
+                        .insert(id.clone(), package.clone());
+                    if should_enable {
+                        if let Err(error) = ctx.mount(PackagePlugin(package)) {
+                            tracing::warn!(plugin = %id, %error, "failed to mount bundled plugin");
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error, "ignoring invalid bundled plugin");
+                }
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 tokio::task_local! { static NATIVE_MOUNT: ScopeId; }
 pub(crate) fn current_native_mount() -> Option<ScopeId> {

@@ -10,6 +10,7 @@ mod nes_studio;
 mod soulsmod_studio;
 mod studio3d;
 mod editor;
+mod embedded_plugin;
 mod event_index;
 mod excel_studio;
 mod markdown_studio;
@@ -37,6 +38,7 @@ pub use nes_studio::*;
 pub use soulsmod_studio::*;
 pub use studio3d::*;
 pub use editor::*;
+pub use embedded_plugin::*;
 pub use event_index::EventIndex;
 pub use excel_studio::*;
 pub use markdown_studio::*;
@@ -258,6 +260,7 @@ pub struct AppRuntime {
     pub nes_studio: NesStudioState,
     pub soulsmod_studio: SoulsModStudioState,
     pub studio3d: Studio3DState,
+    pub embedded_plugin: EmbeddedPluginState,
     /// Most recently active concrete Office Studio app (Word/Excel/Design/NES/etc.) so switching
     /// back from Home/Code/Git resumes where the user left off instead of dropping them at the hub.
     pub last_office_dock: Option<ActiveDock>,
@@ -572,6 +575,7 @@ impl AppRuntime {
                 | ActiveDock::Nes
                 | ActiveDock::Studio3D
                 | ActiveDock::SoulsMod
+                | ActiveDock::EmbeddedPlugin
         ) || (self.active_dock == ActiveDock::Workbench
             && self.workbench_mode == WorkbenchMode::Flows)
     }
@@ -1181,6 +1185,7 @@ impl AppRuntime {
                 | ActiveDock::Nes
                 | ActiveDock::Studio3D
                 | ActiveDock::SoulsMod
+                | ActiveDock::EmbeddedPlugin
                 | ActiveDock::Word
                 | ActiveDock::Excel
                 | ActiveDock::Pdf

@@ -11,9 +11,9 @@ use crate::{
     widgets::leaf_dot,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector, mouse,
+    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector,
     widget::{
-        button, column, container, mouse_area, opaque, row, scrollable, space, text, text_editor,
+        button, column, container, mouse_area, row, scrollable, space, stack, text, text_editor,
         text_input,
     },
 };
@@ -278,19 +278,6 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
                 .color(ink3),
         ]
         .spacing(2),
-        space::horizontal(),
-        button(
-            container(ui_icon(UiIcon::Close, 14.5, ink3))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
-        )
-        .width(Length::Fixed(28.0))
-        .height(Length::Fixed(28.0))
-        .padding(0)
-        .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink1, 8.0.into()))
-        .on_press(Message::Hub(A::Close)),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -530,6 +517,20 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
         left: 8.0,
     });
 
+    let filter_q = h.room_filter.trim().to_lowercase();
+    let visible_rooms: Vec<&HubRoom> = h
+        .rooms
+        .iter()
+        .filter(|room| {
+            filter_q.is_empty()
+                || room.name.to_lowercase().contains(&filter_q)
+                || room
+                    .project
+                    .as_deref()
+                    .is_some_and(|proj| proj.to_lowercase().contains(&filter_q))
+        })
+        .collect();
+
     if h.rooms.is_empty() {
         rows = rows.push(
             container(
@@ -539,20 +540,51 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(rgba(p.ink_2)),
-                    text("点击右上角「+ 发起会议」邀请同事，或在右侧输入会议号加入。")
+                    text("可从右侧「发现」自动查找同服在线同事并加好友，或点击上方「+ 发起会议」开始协作。")
                         .size(11.5)
                         .line_height(1.45)
                         .shaping(text::Shaping::Advanced)
                         .color(ink3),
+                    row![btn(
+                        "发现同服好友",
+                        Some(UiIcon::Search),
+                        A::OpenContactsTab,
+                        ready,
+                        BtnKind::Soft,
+                        p,
+                    )],
                 ]
-                .spacing(6),
+                .spacing(8),
             )
             .padding(14)
             .width(Length::Fill),
         );
+    } else if visible_rooms.is_empty() {
+        rows = rows.push(
+            container(
+                column![
+                    text("本地会话无匹配")
+                        .size(12.4)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(rgba(p.ink_2)),
+                    btn(
+                        format!("搜全服「{}」加好友", h.room_filter.trim()),
+                        Some(UiIcon::Search),
+                        A::OpenContactsTab,
+                        ready,
+                        BtnKind::Soft,
+                        p,
+                    ),
+                ]
+                .spacing(8),
+            )
+            .padding(12)
+            .width(Length::Fill),
+        );
     }
 
-    for room in &h.rooms {
+    for room in visible_rooms {
         let selected = h.selected == room.id;
         let unread = h.unread(&room.id);
         let last_mail = h.mails.iter().rev().find(|m| m.room_id == room.id);
@@ -563,12 +595,26 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
         } else if !room.voice.is_empty() {
             format!("● 语音中 · {} 人", room.voice.len())
         } else if let Some(m) = last_mail {
-            let preview: String = m.text.chars().take(20).collect();
-            if m.text.chars().count() > 20 {
-                format!("{preview}…")
+            let summary = if let Some((_, lbl)) = crate::views::hub_media::parse_sticker_payload(m)
+            {
+                format!("[表情] {lbl}")
+            } else if let Some(live) = crate::views::hub_media::parse_live_file_meta(m) {
+                format!("[闪传] {}", live.name)
+            } else if let Some(meta) = crate::views::hub_media::parse_attachment_meta(m) {
+                if m.kind == "image" {
+                    format!("[图片] {}", meta.name)
+                } else {
+                    format!("[文件] {}", meta.name)
+                }
             } else {
-                preview
-            }
+                let preview: String = m.text.chars().take(20).collect();
+                if m.text.chars().count() > 20 {
+                    format!("{preview}…")
+                } else {
+                    preview
+                }
+            };
+            summary
         } else if room.kind == "meeting" {
             format!(
                 "{} · {} 人",
@@ -639,7 +685,14 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
         }
 
         let item_row = row![
-            avatar(&room.name, 34.0, selected, p),
+            crate::views::hub_avatars::user_avatar(
+                h,
+                room.peer_id.as_deref(),
+                &room.name,
+                34.0,
+                selected,
+                p,
+            ),
             column![top_line, sub_line]
                 .spacing(3)
                 .width(Length::Fill),
@@ -673,6 +726,8 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
     container(
         column![
             list_header,
+            crate::views::hub_contacts::view_left_search_and_discovery(h, p),
+            hairline_h(p),
             scrollable(rows.width(Length::Fill)).height(Length::Fill),
         ]
         .height(Length::Fill),
@@ -925,80 +980,93 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             }
         }
 
-        let mut bubble_col = column![
-            text(&mail.text)
-                .size(13.5)
-                .line_height(1.56)
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-        ]
-        .spacing(8);
+        let bubble: Element<'_, Message> =
+            if let Some(media_el) = crate::views::hub_media::view_media_message(h, mail, own, p) {
+                media_el
+            } else {
+                let mut bubble_col = column![
+                    crate::views::hub_emoji::render_emoji_aware_text(&mail.text, 13.5, 1.56, ink1),
+                ]
+                .spacing(8);
 
-        if device.is_some_and(|d| mail.may_stage(&d.id, room)) {
-            bubble_col = bubble_col.push(
-                row![btn(
-                    "放入 Agent 新会话草稿",
-                    Some(UiIcon::ArrowRight),
-                    A::Stage(mail.seq),
-                    ready,
-                    BtnKind::Soft,
-                    p,
-                )]
-                .align_y(Alignment::Center),
-            );
-        }
+                if device.is_some_and(|d| mail.may_stage(&d.id, room)) {
+                    bubble_col = bubble_col.push(
+                        row![btn(
+                            "放入 Agent 新会话草稿",
+                            Some(UiIcon::ArrowRight),
+                            A::Stage(mail.seq),
+                            ready,
+                            BtnKind::Soft,
+                            p,
+                        )]
+                        .align_y(Alignment::Center),
+                    );
+                }
 
-        // Borderless pure-paper bubble with whisper shadow (outgoing matches QuickAgent's p.bg_user).
-        let bubble_bg = if own {
-            p.bg_user
-        } else if dark {
-            p.bg_tint_solid
-        } else {
-            p.bg_paper
-        };
-        let shadow_alpha = if own {
-            if dark { 0.22 } else { 0.04 }
-        } else if dark {
-            0.30
-        } else {
-            0.075
-        };
-        let bubble = mouse_area(
-            container(bubble_col)
-                .padding([10, 14])
-                .max_width(520.0)
-                .style(move |_| container::Style {
-                    background: Some(bubble_bg.into()),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 12.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: Color::from_rgba(0.05, 0.09, 0.14, shadow_alpha),
-                        offset: Vector::new(0.0, 2.0),
-                        blur_radius: if own { 8.0 } else { 11.0 },
-                    },
-                    ..Default::default()
-                }),
-        )
-        .on_right_press(Message::Hub(A::OpenMsgMenu(mail.seq)));
+                // Borderless pure-paper bubble with whisper shadow (outgoing matches QuickAgent's p.bg_user).
+                let bubble_bg = if own {
+                    p.bg_user
+                } else if dark {
+                    p.bg_tint_solid
+                } else {
+                    p.bg_paper
+                };
+                let shadow_alpha = if own {
+                    if dark { 0.22 } else { 0.04 }
+                } else if dark {
+                    0.30
+                } else {
+                    0.075
+                };
+                mouse_area(
+                    container(bubble_col)
+                        .padding([10, 14])
+                        .max_width(520.0)
+                        .style(move |_| container::Style {
+                            background: Some(bubble_bg.into()),
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 12.0.into(),
+                            },
+                            shadow: Shadow {
+                                color: Color::from_rgba(0.05, 0.09, 0.14, shadow_alpha),
+                                offset: Vector::new(0.0, 2.0),
+                                blur_radius: if own { 8.0 } else { 11.0 },
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .on_right_press(Message::Hub(A::OpenMsgMenu(mail.seq)))
+                .into()
+            };
 
         if own {
+            let own_id = device.map(|d| d.id.as_str());
+            let own_name = device.map(|d| d.name.as_str()).unwrap_or(&mail.sender);
             history = history.push(
                 row![
                     space::horizontal(),
                     column![meta, bubble]
                         .spacing(4)
                         .align_x(Alignment::End),
+                    crate::views::hub_avatars::user_avatar(h, own_id, own_name, 30.0, false, p),
                 ]
+                .spacing(10)
                 .width(Length::Fill)
                 .align_y(Alignment::Start),
             );
         } else {
             history = history.push(
                 row![
-                    avatar(&mail.sender, 30.0, false, p),
+                    crate::views::hub_avatars::user_avatar(
+                        h,
+                        Some(&mail.from),
+                        &mail.sender,
+                        30.0,
+                        false,
+                        p,
+                    ),
                     column![meta, bubble]
                         .spacing(4)
                         .align_x(Alignment::Start),
@@ -1078,8 +1146,12 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         );
     }
 
+    if h.picker_open {
+        stage = stage.push(crate::views::hub_media::view_picker_popover(h, p));
+    }
+
     // Classic TIM integrated bottom composer directly on pure paper, separated by a single hairline.
-    let can_send = ready && !h.draft.trim().is_empty();
+    let can_send = ready && !h.uploading && !h.draft.trim().is_empty();
     let mode_label = if h.targets.contains_key(&room.id) {
         "取消 @"
     } else if h.task {
@@ -1089,6 +1161,34 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
     };
 
     let composer_toolbar = row![
+        btn(
+            "表情",
+            None,
+            A::TogglePicker,
+            ready,
+            if h.picker_open {
+                BtnKind::Soft
+            } else {
+                BtnKind::Ghost
+            },
+            p,
+        ),
+        btn(
+            "图片",
+            Some(UiIcon::Paperclip),
+            A::PickImage,
+            ready && !h.uploading,
+            BtnKind::Ghost,
+            p,
+        ),
+        btn(
+            "文件",
+            Some(UiIcon::Folder),
+            A::PickFile,
+            ready && !h.uploading,
+            BtnKind::Ghost,
+            p,
+        ),
         btn(
             mode_label,
             None,
@@ -1102,7 +1202,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             p,
         ),
         btn(
-            "引用主会话回复",
+            "引用主会话",
             Some(UiIcon::Copy),
             A::Quote,
             ready && h.draft.is_empty(),
@@ -1110,16 +1210,18 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             p,
         ),
         space::horizontal(),
-        text(if h.voice.is_some() {
+        text(if h.uploading {
+            "正在上传附件…"
+        } else if h.voice.is_some() {
             "切会话或关窗将挂断语音"
         } else {
-            "右键任意消息可交给 AI 或收入收件箱"
+            "支持发图片、文件、Emoji 与小绿团表情包"
         })
         .size(11.0)
         .shaping(text::Shaping::Advanced)
-        .color(rgba(p.ink_4)),
+        .color(if h.uploading { brand_deep } else { rgba(p.ink_4) }),
     ]
-    .spacing(6)
+    .spacing(5)
     .align_y(Alignment::Center);
 
     let editor_widget = text_editor(&h.editor)
@@ -1178,7 +1280,7 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
 
     let is_meeting_room = room.is_some_and(|r| r.kind == "meeting");
     let active_tab = if !is_meeting_room && h.panel_tab == HubPanelTab::Room {
-        HubPanelTab::Meetings
+        HubPanelTab::Contacts
     } else {
         h.panel_tab
     };
@@ -1225,6 +1327,11 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
         .into()
     };
 
+    let contacts_label = if h.friend_requests.is_empty() {
+        "发现".to_owned()
+    } else {
+        format!("发现 {}", h.friend_requests.len())
+    };
     let invite_label = if h.invitations.is_empty() {
         "会议".to_owned()
     } else {
@@ -1237,12 +1344,13 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
         format!("收件箱 {inbox_count}")
     };
     let mut tab_row = row![
+        tab_btn(contacts_label, HubPanelTab::Contacts),
         tab_btn(invite_label, HubPanelTab::Meetings),
         tab_btn(inbox_label, HubPanelTab::Inbox),
     ]
-    .spacing(4);
+    .spacing(2);
     if is_meeting_room {
-        tab_row = tab_row.push(tab_btn("群与 Agent".to_owned(), HubPanelTab::Room));
+        tab_row = tab_row.push(tab_btn("群聊".to_owned(), HubPanelTab::Room));
     }
 
     let mut content = column![].spacing(16).padding(Padding {
@@ -1253,6 +1361,9 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
     });
 
     match active_tab {
+        HubPanelTab::Contacts => {
+            content = content.push(crate::views::hub_contacts::view_contacts_panel(h, p));
+        }
         HubPanelTab::Inbox => {
             content = content.push(crate::views::hub_inbox::view_inbox_panel(h, p));
         }
@@ -1590,25 +1701,58 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
     .into()
 }
 
-pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
+pub(crate) fn page(h: &Hub, p: Palette) -> Element<'_, Message> {
     let ready = !h.busy;
-    let dark = is_dark_palette(p);
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
 
-    let card_inner: Element<'_, Message> = if let Some(device) = &h.device {
+    if let Some(device) = &h.device {
         let selected_room = h.rooms.iter().find(|r| r.id == h.selected);
         let online_ok = h.status == "已连接";
-        let badge_total = h.invitations.len() + h.pending_inbox_count();
+        let badge_total =
+            h.invitations.len() + h.friend_requests.len() + h.pending_inbox_count();
         let panel_label = if badge_total > 0 {
             format!("侧栏 ({badge_total})")
         } else {
             "侧栏".into()
         };
 
-        // Clean TIM top title bar on pure paper (zero status pill boxes).
+        // Clean full-canvas Pure-Paper × TIM header bar (embedded native page, zero modal chrome).
+        let my_profile_btn = button(
+            row![
+                crate::views::hub_avatars::user_avatar(
+                    h,
+                    Some(&device.id),
+                    &device.name,
+                    26.0,
+                    false,
+                    p,
+                ),
+                leaf_dot(6.0, if online_ok { brand } else { rgba(p.ink_4) }),
+                text(format!("{} · {}", device.name, h.status))
+                    .size(11.8)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+                text("换头像")
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.brand_deep)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 9])
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.brand_mist,
+            ink2,
+            999.0.into(),
+        ))
+        .on_press_maybe((!h.confirming).then_some(Message::Hub(A::ToggleAvatarPicker)));
+
         let header = row![
             dock_icon(DockIcon::Hub, 22.0, brand),
             text("Hub")
@@ -1616,15 +1760,7 @@ pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
                 .font(bold_font())
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
-            row![
-                leaf_dot(6.0, if online_ok { brand } else { rgba(p.ink_4) }),
-                text(format!("{} · {}", device.name, h.status))
-                    .size(11.8)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink2),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+            my_profile_btn,
             text(&device.server)
                 .size(11.0)
                 .font(mono_font())
@@ -1643,28 +1779,16 @@ pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
                 p,
             ),
             btn(
-                "退出",
+                "退出登录",
                 None,
                 A::ConfirmLogout,
                 ready && !h.confirming,
                 BtnKind::Ghost,
                 p,
             ),
-            button(
-                container(ui_icon(UiIcon::Close, 14.5, ink3))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
-            )
-            .width(Length::Fixed(28.0))
-            .height(Length::Fixed(28.0))
-            .padding(0)
-            .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink1, 8.0.into()))
-            .on_press(Message::Hub(A::Close)),
         ]
         .spacing(10)
-        .padding(Padding::from([10, 16]))
+        .padding(Padding::from([10, 18]))
         .align_y(Alignment::Center);
 
         let mut root_col = column![header, hairline_h(p)]
@@ -1733,49 +1857,34 @@ pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
             );
         }
 
-        root_col.into()
-    } else {
-        container(view_login(h, p)).padding(26).into()
-    };
-
-    let logged_in = h.device.is_some();
-    let window_shadow_alpha = if dark { 0.48 } else { 0.16 };
-    let card = opaque(
-        container(card_inner)
-            .max_width(if logged_in { 1140.0 } else { 440.0 })
-            .max_height(if logged_in { 736.0 } else { 610.0 })
+        let base = container(root_col)
             .width(Length::Fill)
-            .height(if logged_in { Length::Fill } else { Length::Shrink })
-            .clip(true)
-            .style(move |_| container::Style {
-                background: Some(p.bg_paper.into()),
-                text_color: Some(ink1),
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 16.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(0.04, 0.08, 0.12, window_shadow_alpha),
-                    offset: Vector::new(0.0, 12.0),
-                    blur_radius: 36.0,
-                },
-                ..Default::default()
-            }),
-    );
-
-    let scrim_alpha = if dark { 0.42 } else { 0.18 };
-    let backdrop = container(card)
-        .padding(24)
-        .center(Length::Fill)
-        .style(move |_| flat_surface(Color::from_rgba(0.05, 0.08, 0.10, scrim_alpha), 0.0.into()));
-
-    if h.confirming || h.voice.is_some() {
-        opaque(backdrop)
+            .height(Length::Fill)
+            .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
+        if h.avatar_picker_open {
+            stack![
+                base,
+                crate::views::hub_avatars::view_avatar_picker_overlay(h, p),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            base.into()
+        }
     } else {
-        mouse_area(backdrop)
-            .on_press(Message::Hub(A::Close))
-            .interaction(mouse::Interaction::Idle)
+        let login_card = container(view_login(h, p))
+            .padding(28)
+            .max_width(440.0)
+            .width(Length::Fill)
+            .style(move |_| paper_shadow_style(p, 16.0, 8.0, 28.0));
+
+        container(login_card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center(Length::Fill)
+            .padding(24)
+            .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
             .into()
     }
 }

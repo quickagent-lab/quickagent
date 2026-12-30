@@ -1,6 +1,6 @@
 [package]
 name = "quickagent-iced"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2024"
 authors = ["hahaliangchen"]
 license = "AGPL-3.0-only"
@@ -21,6 +21,7 @@ members = [
     "crates/qa-iced-state",
     "crates/qa-iced-ui",
     "crates/qa-iced-office",
+    "crates/qa-iced-embed",
     "crates/qa-lsp",
     "crates/qa-editor-core",
     "crates/qa-terminal",
@@ -35,6 +36,7 @@ qa-iced-kernel = { path = "crates/qa-iced-kernel" }
 qa-iced-state = { path = "crates/qa-iced-state" }
 qa-iced-ui = { path = "crates/qa-iced-ui" }
 qa-iced-office = { path = "crates/qa-iced-office" }
+qa-iced-embed = { path = "crates/qa-iced-embed" }
 qa-lsp = { path = "crates/qa-lsp" }
 qa-editor-core = { path = "crates/qa-editor-core" }
 qa-terminal = { path = "crates/qa-terminal" }
@@ -70,6 +72,7 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 futures = "0.3"
 urlencoding = "2"
+sha2 = "0.10"
 unicode-segmentation = "1"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

@@ -1425,6 +1425,11 @@ impl KernelClient {
                                                 .as_str()
                                                 .unwrap_or("html")
                                                 .to_owned(),
+                                            embed: pg["embed"]
+                                                .as_str()
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .map(str::to_owned),
                                             available: pg["available"].as_bool().unwrap_or(true),
                                         })
                                     })
@@ -1722,6 +1727,40 @@ impl KernelClient {
             false,
         )?;
         Ok(())
+    }
+
+    pub fn resolve_plugin_native_ui(
+        &self,
+        owner: &str,
+        page: Option<&str>,
+    ) -> Result<ResolvedNativeUi> {
+        let endpoint = format!(
+            "/agent/skill-packages/{}/resolve-native-ui",
+            urlencoding::encode(owner)
+        );
+        let raw: Value = self.send_json(
+            reqwest::Method::POST,
+            &endpoint,
+            &json!({ "page": page }),
+            false,
+        )?;
+        let program = raw["program"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("plugin native UI binary path missing")?
+            .to_owned();
+        let package_root = raw["package_root"].as_str().unwrap_or("").to_owned();
+        let kernel_url = raw["kernel_url"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.base_url)
+            .to_owned();
+        Ok(ResolvedNativeUi {
+            plugin_id: owner.to_owned(),
+            package_root,
+            program,
+            kernel_url,
+        })
     }
 
     pub fn open_plugin_native_ui(

@@ -3,7 +3,9 @@
 use crate::QuickAgentApp;
 use crate::kernel::*;
 use crate::state::*;
+use crate::views::editor::explorer::{EXPLORER_TREE_ROW_HEIGHT, explorer_tree_scroll_id};
 use iced::Task;
+use iced::widget::{operation, scrollable};
 
 impl QuickAgentApp {
     pub(super) fn load_workspace_dir_task(&mut self, workspace: String, rel_dir: String) -> Task<Message> {
@@ -55,6 +57,80 @@ impl QuickAgentApp {
             return Task::batch([t_root, t_git]);
         }
         Task::none()
+    }
+
+    pub(super) fn scroll_explorer_tree_to_rel(&self, rel_path: &str) -> Task<Message> {
+        let Some(row_idx) = self.state.editor.visible_tree_row_index(rel_path) else {
+            return Task::none();
+        };
+        let y = ((row_idx as f32) - 4.0).max(0.0) * EXPLORER_TREE_ROW_HEIGHT;
+        operation::scroll_to(
+            explorer_tree_scroll_id(),
+            scrollable::AbsoluteOffset { x: 0.0, y },
+        )
+    }
+
+    /// IntelliJ IDEA-style "Select Opened File": expand all ancestor folders for `raw_path`,
+    /// load any uncached folders, select the file row, and smoothly scroll the file tree to it.
+    pub(super) fn reveal_file_in_explorer(
+        &mut self,
+        raw_path: &str,
+        force_show_explorer: bool,
+    ) -> Task<Message> {
+        let ws = self.state.active_session_workspace();
+        if ws.trim().is_empty() {
+            return Task::none();
+        }
+        let Some(rel) = EditorUiState::normalize_rel_path(&ws, raw_path) else {
+            return Task::none();
+        };
+
+        let mut tasks = vec![self.ensure_editor_tree_loaded()];
+
+        if force_show_explorer {
+            self.state.editor.sidebar_tab = EditorSidebarTab::Explorer;
+            self.state.editor.tree_filter.clear();
+            self.state.editor.tree_filter_hits.clear();
+            self.state.editor.left_sidebar_hidden = false;
+            if !self.state.editor_overview {
+                self.state.editor.right_show_explorer = true;
+            }
+        }
+
+        // Expand every ancestor directory along the path (never inserting the filename itself)
+        let ancestors = EditorUiState::ancestor_dirs_for_file(&rel);
+        for dir in &ancestors {
+            self.state.editor.expanded_dirs.insert(dir.clone());
+            if !self.state.editor.dir_children.contains_key(dir)
+                && !self.state.editor.loading_dirs.contains(dir)
+            {
+                tasks.push(self.load_workspace_dir_task(ws.clone(), dir.clone()));
+            }
+        }
+
+        self.state.editor.selected_tree_path = Some(rel.clone());
+        self.state.editor.selected_tree_is_dir = false;
+
+        if self.state.editor.has_loaded_ancestors(&rel) {
+            self.state.editor.pending_reveal_path = None;
+            tasks.push(self.scroll_explorer_tree_to_rel(&rel));
+        } else {
+            self.state.editor.pending_reveal_path = Some(rel);
+        }
+
+        Task::batch(tasks)
+    }
+
+    /// Automatically reveal the currently active editor tab in the file tree when
+    /// `auto_reveal_active_file` is enabled (IDEA "Always Select Opened File").
+    pub(super) fn auto_reveal_active_tab_in_explorer(&mut self) -> Task<Message> {
+        if !self.state.editor.auto_reveal_active_file {
+            return Task::none();
+        }
+        let Some(path) = self.state.active_preview_tab().map(|t| t.path.clone()) else {
+            return Task::none();
+        };
+        self.reveal_file_in_explorer(&path, false)
     }
 
     pub(super) fn scroll_preview_to_line(&mut self, line_1based: usize) -> Task<Message> {
@@ -137,6 +213,12 @@ impl QuickAgentApp {
                 if self.state.active_session_workspace() == workspace {
                     self.state.editor.tree_root = Some(workspace);
                     self.state.editor.dir_children.insert(rel_dir, entries);
+                    if let Some(pending) = self.state.editor.pending_reveal_path.clone()
+                        && self.state.editor.has_loaded_ancestors(&pending)
+                    {
+                        self.state.editor.pending_reveal_path = None;
+                        return self.scroll_explorer_tree_to_rel(&pending);
+                    }
                 }
                 Task::none()
             }
@@ -158,9 +240,13 @@ impl QuickAgentApp {
             }
             RevealPathInTree(rel_path) => {
                 let ws = self.state.active_session_workspace();
-                let norm = rel_path.trim_matches('/').replace('\\', "/");
-                if norm.is_empty() {
+                let Some(norm) = EditorUiState::normalize_rel_path(&ws, &rel_path) else {
                     return Task::none();
+                };
+                let is_dir = resolve_workspace_file_within_root(&ws, &norm)
+                    .is_ok_and(|p| p.is_dir());
+                if !is_dir {
+                    return self.reveal_file_in_explorer(&norm, true);
                 }
                 self.state.editor.sidebar_tab = EditorSidebarTab::Explorer;
                 self.state.editor.tree_filter.clear();
@@ -174,13 +260,36 @@ impl QuickAgentApp {
                     }
                     accum.push_str(seg);
                     self.state.editor.expanded_dirs.insert(accum.clone());
-                    if !self.state.editor.dir_children.contains_key(&accum) {
+                    if !self.state.editor.dir_children.contains_key(&accum)
+                        && !self.state.editor.loading_dirs.contains(&accum)
+                    {
                         tasks.push(self.load_workspace_dir_task(ws.clone(), accum.clone()));
                     }
                 }
-                self.state.editor.selected_tree_path = Some(norm);
+                self.state.editor.selected_tree_path = Some(norm.clone());
                 self.state.editor.selected_tree_is_dir = true;
+                if self.state.editor.has_loaded_ancestors(&norm) {
+                    self.state.editor.pending_reveal_path = None;
+                    tasks.push(self.scroll_explorer_tree_to_rel(&norm));
+                } else {
+                    self.state.editor.pending_reveal_path = Some(norm);
+                }
                 Task::batch(tasks)
+            }
+            RevealActiveFile => {
+                let Some(path) = self.state.active_preview_tab().map(|t| t.path.clone()) else {
+                    return Task::none();
+                };
+                self.reveal_file_in_explorer(&path, true)
+            }
+            ToggleAutoRevealActiveFile => {
+                self.state.editor.auto_reveal_active_file =
+                    !self.state.editor.auto_reveal_active_file;
+                if self.state.editor.auto_reveal_active_file {
+                    self.auto_reveal_active_tab_in_explorer()
+                } else {
+                    Task::none()
+                }
             }
             ToggleRightExplorer => {
                 self.state.editor.right_show_explorer = !self.state.editor.right_show_explorer;

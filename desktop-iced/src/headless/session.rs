@@ -287,7 +287,20 @@ impl HeadlessSession {
                 Ok(json!({ "op": "key", "key": key }))
             }
             HeadlessAction::Wait { ms } => {
-                tokio::time::sleep(Duration::from_millis(ms.min(10_000))).await;
+                let total = ms.min(10_000);
+                let mut elapsed = 0u64;
+                while elapsed < total {
+                    let step = (total - elapsed).min(50);
+                    tokio::time::sleep(Duration::from_millis(step)).await;
+                    elapsed += step;
+                    if self.app.state.embedded_plugin.running {
+                        let task = self.app.update(Message::EmbeddedPlugin(
+                            crate::state::EmbeddedPluginMessage::Poll,
+                        ));
+                        self.pump_task(task, Duration::from_millis(20)).await;
+                        self.sync_ui_events(&[], Duration::from_millis(20)).await;
+                    }
+                }
                 self.sync_ui_events(&[], Duration::from_millis(40)).await;
                 Ok(json!({ "op": "wait", "ms": ms }))
             }

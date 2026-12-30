@@ -18,7 +18,7 @@ pub mod widgets;
 
 pub mod views {
     pub use crate::{leaf_primary_btn, panel_resizer, split_portions, status_color, typography, ui};
-    pub use qa_iced_core::{bold_font, mono_font, semibold_font, ui_font};
+    pub use qa_iced_core::{bold_font, emoji_font, mono_font, semibold_font, ui_font};
 }
 
 use crate::state::{AppRuntime, Message, ResizeSide};
@@ -26,7 +26,7 @@ use crate::theme::{Palette, flat_button, flat_surface, leaf_dual_radius, rgba};
 use iced::mouse;
 use iced::widget::{button, container, mouse_area, space, text};
 use iced::{Alignment, Color, Element, Length};
-pub use qa_iced_core::{bold_font, mono_font, semibold_font, ui_font};
+pub use qa_iced_core::{bold_font, emoji_font, mono_font, semibold_font, ui_font};
 
 /// Primary symmetric rounded CTA button (0px border, flat fill).
 pub fn leaf_primary_btn<'a, M: Clone + 'a>(

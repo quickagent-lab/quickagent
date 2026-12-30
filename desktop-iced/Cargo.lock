@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "codex-workspace-mcp"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "aes 0.9.4",
  "anyhow",
@@ -6264,8 +6264,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "qa-iced-embed"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "iced",
+ "iced_runtime",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "qa-iced-kernel"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6575,7 +6588,7 @@ dependencies = [
 
 [[package]]
 name = "quickagent-iced"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6598,6 +6611,7 @@ dependencies = [
  "qa-3d-renderer",
  "qa-editor-core",
  "qa-iced-core",
+ "qa-iced-embed",
  "qa-iced-kernel",
  "qa-iced-office",
  "qa-iced-state",
@@ -6615,6 +6629,7 @@ dependencies = [
  "rust-pptx",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tiny-skia",
  "tokio",

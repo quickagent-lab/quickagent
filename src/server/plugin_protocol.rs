@@ -93,6 +93,9 @@ pub struct Page {
     /// Registered frontend module key, or installed module/resource path.
     pub entry: String,
     pub renderer: String,
+    /// Optional in-process/offscreen embedding protocol (e.g. `"iced-embed-v1"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed: Option<String>,
 }
 
 #[derive(Clone, Copy)]

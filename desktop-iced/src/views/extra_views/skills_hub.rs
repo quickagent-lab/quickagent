@@ -960,8 +960,22 @@ pub(super) fn view_plugins_and_mcp_tab<'a>(
                 {
                     continue;
                 }
-                let open_label = if is_native_iced { "原生窗口 ↗" } else { "打开 ↗" };
-                let on_press_msg = if is_native_iced {
+                let is_embedded_iced =
+                    is_native_iced && pg.embed.as_deref() == Some("iced-embed-v1");
+                let open_label = if is_embedded_iced {
+                    "打开工作台 →"
+                } else if is_native_iced {
+                    "原生窗口 ↗"
+                } else {
+                    "打开 ↗"
+                };
+                let on_press_msg = if is_embedded_iced {
+                    Message::EmbeddedPlugin(crate::state::EmbeddedPluginMessage::Open {
+                        owner: pkg.id.clone(),
+                        page: pg.id.clone(),
+                        title: title.clone(),
+                    })
+                } else if is_native_iced {
                     Message::OpenPluginNativeUi {
                         owner: pkg.id.clone(),
                         page: pg.id.clone(),

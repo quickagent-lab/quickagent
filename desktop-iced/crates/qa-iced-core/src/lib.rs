@@ -38,3 +38,20 @@ pub fn semibold_font() -> Font {
 pub fn mono_font() -> Font {
     Font::with_name(resolved_ui_families().1)
 }
+
+/// Platform color emoji font so Unicode 6.0 emojis (😀👍💻☕) never fall back
+/// to monochrome outline glyphs in DejaVu Sans / Noto Sans Symbols.
+pub fn emoji_font() -> Font {
+    #[cfg(target_os = "macos")]
+    {
+        Font::with_name("Apple Color Emoji")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Font::with_name("Segoe UI Emoji")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Font::with_name("Noto Color Emoji")
+    }
+}

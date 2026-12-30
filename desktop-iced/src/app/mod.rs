@@ -22,6 +22,7 @@ mod update_design_transform;
 mod update_code_editor;
 mod update_editor;
 mod update_editor_tabs;
+mod update_embedded_plugin;
 mod update_lsp;
 mod update_terminal;
 mod update_excel;
@@ -29,7 +30,9 @@ mod update_excel_ext;
 mod update_git_daily;
 mod update_import;
 mod update_hub;
+mod update_hub_contacts;
 mod update_hub_inbox;
+mod update_hub_media;
 mod update_hub_share;
 pub(crate) use update_hub::Hub;
 pub(crate) use update_hub_share::{GuestShareSession, HostShareSession};
@@ -235,6 +238,7 @@ impl QuickAgentApp {
         let prev_dock = self.state.active_dock;
         let task = match msg {
             Message::Hub(action) => self.update_hub(action),
+            Message::EmbeddedPlugin(em) => self.update_embedded_plugin(em),
             Message::KeyShortcut(ShortcutKey::Escape) if self.hub.open => self.update_hub(HubAction::Close),
             Message::KeyShortcut(_) if self.hub.open => Task::none(),
             Message::EventTree(action) => self.update_event_tree(action),

@@ -36,7 +36,11 @@ fn hash(value: &str) -> Vec<u8> {
 }
 
 mod auth;
+mod avatars;
+mod contacts;
+mod file_relay;
 mod groups;
+mod media;
 mod meetings;
 mod schema;
 pub(crate) mod security;
@@ -54,6 +58,17 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
     schema::init(&mut conn)?;
     let security = security::HubSecurity::new(config.clone());
     let invite_required = security.invite_required();
+    let blobs = media::BlobStore::beside_db(path);
+    let file_relays = file_relay::FileRelayHub::default();
+    let upload_route = Router::new()
+        .route("/attachments/upload", post(media::upload))
+        .layer(DefaultBodyLimit::max(media::MAX_ATTACHMENT_BYTES + 4096));
+    let avatar_upload_route = Router::new()
+        .route("/profile/avatar/upload", post(avatars::upload_custom))
+        .layer(DefaultBodyLimit::max(avatars::MAX_AVATAR_BYTES + 4096));
+    let stream_upload_route = Router::new()
+        .route("/file-relay/{offer_id}/upload", post(file_relay::upload))
+        .layer(DefaultBodyLimit::disable());
     let api = Router::new()
         .route(
             "/info",
@@ -61,7 +76,7 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
                 Json(json!({
                     "version": 2,
                     "invite_required": invite_required,
-                    "features": ["relay-session-v1"],
+                    "features": ["relay-session-v1", "media-v1", "stickers-v1", "file-relay-v1", "contacts-v1", "avatars-v1"],
                 }))
             }),
         )
@@ -77,19 +92,37 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/meetings/close", post(meetings::close))
         .route("/groups/project", post(groups::project))
         .route("/groups/agent", post(groups::agent))
+        .route("/contacts/directory", post(contacts::directory))
+        .route("/friends/request", post(contacts::send_request))
+        .route("/friends/accept", post(contacts::accept_request))
+        .route("/friends/decline", post(contacts::decline_request))
+        .route("/profile/avatar", post(avatars::set_preset))
+        .route("/avatars/{account_id}", get(avatars::download_custom))
         .route("/voice/{room}", get(voice::connect))
         .route("/shares/{room}/host", get(session_relay::host_connect))
         .route(
             "/shares/{room}/join/{share_id}",
             get(session_relay::guest_connect),
         )
+        .route("/attachments/{id}", get(media::download))
+        .route("/file-relay/offer", post(file_relay::offer))
+        .route("/file-relay/{offer_id}/wait", get(file_relay::wait_accept))
+        .route("/file-relay/{offer_id}/download", get(file_relay::download))
+        .route("/file-relay/{offer_id}/seal", post(file_relay::seal))
+        .route("/file-relay/{offer_id}/cancel", post(file_relay::cancel))
+        .route("/file-relay/{offer_id}/status", get(file_relay::status))
         .route("/messages", post(send))
         .route("/sync", post(sync))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(upload_route)
+        .merge(avatar_upload_route)
+        .merge(stream_upload_route)
+        .layer(axum::Extension(blobs))
+        .layer(axum::Extension(file_relays))
         .layer(axum::Extension(voice::Calls::default()))
         .layer(axum::Extension(session_relay::ShareHub::default()))
         .layer(axum::Extension(security))
         .layer(axum::middleware::from_fn(security::security_headers))
-        .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(Arc::new(Mutex::new(conn)));
     let mut app = Router::new().nest("/agent/hub/v2", api);
     if let Some(cors) = security::build_cors_layer(&config.allowed_origins) {
@@ -187,20 +220,66 @@ struct Outgoing {
 async fn send(
     State(db): State<Store>,
     axum::Extension(security): axum::Extension<security::HubSecurity>,
+    axum::Extension(file_relays): axum::Extension<file_relay::FileRelayHub>,
     headers: HeaderMap,
     Json(input): Json<Outgoing>,
 ) -> Result<Json<Value>> {
     run(db, Some(headers), move |db, me, now| {
         security.check_rate("messages", me, 90, 60)?;
         let Outgoing { room_id, client_id, kind, text, agent_id } = input;
-        if !matches!(kind.as_str(), "text" | "task" | "mention" | "agent")
-            || matches!(kind.as_str(), "mention" | "agent") != agent_id.is_some()
-            || client_id.trim().is_empty() || client_id.len() > 100
-            || text.trim().is_empty() || text.len() > 16_384 {
-            return Err(error(StatusCode::BAD_REQUEST, "消息为空、超过 16 KiB 或格式无效"));
+        if !matches!(
+            kind.as_str(),
+            "text" | "task" | "mention" | "agent" | "image" | "file" | "file_live" | "sticker"
+        ) || matches!(kind.as_str(), "mention" | "agent") != agent_id.is_some()
+            || client_id.trim().is_empty()
+            || client_id.len() > 100
+            || text.trim().is_empty()
+            || text.len() > 16_384
+        {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "消息为空、超过 16 KiB 或格式无效",
+            ));
         }
         if !member(db, &room_id, me)? {
             return Err(error(StatusCode::FORBIDDEN, "你不是本会话成员"));
+        }
+        if matches!(kind.as_str(), "image" | "file") {
+            let parsed: Value = serde_json::from_str(&text)
+                .map_err(|_| error(StatusCode::BAD_REQUEST, "附件消息格式无效"))?;
+            let att_id = parsed["id"]
+                .as_str()
+                .filter(|s| media::valid_attachment_id(s))
+                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "附件编号无效"))?;
+            let belongs: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM attachments WHERE id=?1 AND room=?2)",
+                    params![att_id, room_id],
+                    |r| r.get(0),
+                )
+                .map_err(internal)?;
+            if !belongs {
+                return Err(error(StatusCode::FORBIDDEN, "附件不属于当前会话或不存在"));
+            }
+        } else if kind == "file_live" {
+            let parsed: Value = serde_json::from_str(&text)
+                .map_err(|_| error(StatusCode::BAD_REQUEST, "在线闪传消息格式无效"))?;
+            let offer_id = parsed["offer_id"].as_str().unwrap_or("");
+            if !file_relays.offer_belongs_to_room(offer_id, &room_id) {
+                return Err(error(StatusCode::FORBIDDEN, "在线闪传任务不属于当前会话"));
+            }
+        } else if kind == "sticker" {
+            let parsed: Value = serde_json::from_str(&text)
+                .map_err(|_| error(StatusCode::BAD_REQUEST, "表情包消息格式无效"))?;
+            let sid = parsed["id"].as_str().unwrap_or("");
+            if sid.is_empty()
+                || sid.len() > 32
+                || !sid
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err(error(StatusCode::BAD_REQUEST, "表情包标识无效"));
+            }
         }
         // A retry still acknowledges the original post after an Agent is withdrawn.
         if let Some((seq, same)) = db.query_row(
@@ -235,7 +314,8 @@ fn rooms(
         EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.seen>?2-30000 AND s.expires>?2),
         (SELECT COUNT(*) FROM members m WHERE m.room=r.id),r.owner=?1,r.project,
         (SELECT json_group_array(json_object('id',g.id,'name',g.name,'owner',g.owner,'account',a2.name))
-         FROM agents g JOIN accounts a2 ON a2.id=g.owner WHERE g.room=r.id AND g.enabled=1)
+         FROM agents g JOIN accounts a2 ON a2.id=g.owner WHERE g.room=r.id AND g.enabled=1),
+        CASE WHEN r.kind='direct' THEN a.id ELSE NULL END
         FROM members m JOIN rooms r ON r.id=m.room
         JOIN accounts a ON a.id=CASE WHEN r.kind='direct' AND r.owner=?1 THEN r.other ELSE r.owner END
         WHERE m.account=?1 ORDER BY r.rowid DESC").map_err(internal)?;
@@ -245,6 +325,7 @@ fn rooms(
             "name":r.get::<_,String>(2)?,"online":r.get::<_,bool>(3)?,"members":r.get::<_,i64>(4)?,"host":r.get::<_,bool>(5)?,
             "project":r.get::<_,Option<String>>(6)?,
             "agents":serde_json::from_str::<Value>(&r.get::<_,String>(7)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            "peer_id":r.get::<_,Option<String>>(8)?,
             "voice":calls.names(&room_id),
             "shares":shares.summaries_for_room(&room_id)}))
     }).map_err(internal)?.collect::<rusqlite::Result<_>>().map_err(internal)
@@ -274,8 +355,19 @@ async fn sync(
         let more=messages.len()>100;
         messages.truncate(100);
         let cursor=messages.last().and_then(|m|m["seq"].as_i64()).unwrap_or(input.after);
-        Ok(json!({"rooms":rooms(db,me,now,&calls,&shares)?,"invitations":meetings::pending(db,me,now)?,"active":meetings::active(db,me,now)?,
-                  "messages":messages,"cursor":cursor,"more":more}))
+        Ok(json!({
+            "rooms": rooms(db, me, now, &calls, &shares)?,
+            "invitations": meetings::pending(db, me, now)?,
+            "active": meetings::active(db, me, now)?,
+            "online_users": contacts::online_users(db, me, now)?,
+            "friend_requests": contacts::incoming_requests(db, me, now)?,
+            "outgoing_requests": contacts::outgoing_requests(db, me, now)?,
+            "me_avatar": avatars::me_avatar(db, me)?,
+            "avatars": avatars::avatar_map(db)?,
+            "messages": messages,
+            "cursor": cursor,
+            "more": more,
+        }))
     }).await
 }
 

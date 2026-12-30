@@ -522,6 +522,7 @@ pub enum Message {
         page: String,
         file: Option<String>,
     },
+    EmbeddedPlugin(EmbeddedPluginMessage),
     NativeUiOpened(Result<String, String>),
     StudioContextsLoaded(Vec<ExternalStudioContext>),
     RefreshStudioContexts,

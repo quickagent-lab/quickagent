@@ -1109,7 +1109,16 @@ pub struct SkillPageInfo {
     pub id: String,
     pub title: String,
     pub renderer: String,
+    pub embed: Option<String>,
     pub available: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ResolvedNativeUi {
+    pub plugin_id: String,
+    pub package_root: String,
+    pub program: String,
+    pub kernel_url: String,
 }
 
 #[allow(dead_code)]
@@ -1322,12 +1331,14 @@ pub fn demo_office_studio_packages() -> Vec<SkillPackageSummary> {
                     id: "studio".into(),
                     title: title.into(),
                     renderer: "html".into(),
+                    embed: None,
                     available: true,
                 },
                 SkillPageInfo {
                     id: "studio-iced".into(),
                     title: format!("{title}（原生）"),
                     renderer: "iced".into(),
+                    embed: None,
                     available: true,
                 },
             ]
@@ -1336,6 +1347,7 @@ pub fn demo_office_studio_packages() -> Vec<SkillPackageSummary> {
                 id: "studio".into(),
                 title: title.into(),
                 renderer: "html".into(),
+                embed: None,
                 available: true,
             }]
         },

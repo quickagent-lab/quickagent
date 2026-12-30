@@ -55,7 +55,7 @@ impl QuickAgentApp {
                         .position(|t| t.id == kept_id)
                         .unwrap_or(0);
                 }
-                Ok(Task::none())
+                Ok(self.auto_reveal_active_tab_in_explorer())
             }
             CloseTabsToRight(anchor) => {
                 if anchor + 1 < self.state.open_preview_tabs.len() {
@@ -72,7 +72,7 @@ impl QuickAgentApp {
                             self.state.open_preview_tabs.len().saturating_sub(1);
                     }
                 }
-                Ok(Task::none())
+                Ok(self.auto_reveal_active_tab_in_explorer())
             }
             CloseSavedTabs => {
                 let active_id = self.state.active_preview_tab().map(|t| t.id.clone());
@@ -89,7 +89,10 @@ impl QuickAgentApp {
                 self.state.active_preview_idx = active_id
                     .and_then(|id| self.state.open_preview_tabs.iter().position(|t| t.id == id))
                     .unwrap_or(0);
-                Ok(self.ensure_editor_tree_loaded())
+                Ok(Task::batch([
+                    self.ensure_editor_tree_loaded(),
+                    self.auto_reveal_active_tab_in_explorer(),
+                ]))
             }
             CloseAllTabs => {
                 let mut closed = Vec::new();

@@ -198,6 +198,7 @@ impl Registry {
                     "title": page.title,
                     "entry": page.entry,
                     "renderer": page.renderer,
+                    "embed": page.embed,
                     "available": available,
                 })
             }).collect();

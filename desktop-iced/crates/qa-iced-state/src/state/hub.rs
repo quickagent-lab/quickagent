@@ -98,6 +98,8 @@ pub struct HubRoom {
     #[serde(default)]
     pub agents: Vec<HubAgent>,
     #[serde(default)]
+    pub peer_id: Option<String>,
+    #[serde(default)]
     pub voice: Vec<String>,
     #[serde(default)]
     pub shares: Vec<HubShareSummary>,
@@ -148,11 +150,61 @@ impl HubMail {
             }
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubDirectoryUser {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub last_seen: i64,
+    /// "none" | "friend" | "outgoing" | "incoming"
+    #[serde(default)]
+    pub relation: String,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubFriendRequest {
+    pub id: String,
+    pub peer_id: String,
+    pub peer_name: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct HubDirectoryPage {
+    #[serde(default)]
+    pub users: Vec<HubDirectoryUser>,
+    #[serde(default)]
+    pub online_count: usize,
+    #[serde(default)]
+    pub query: String,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct HubPage {
     pub rooms: Vec<HubRoom>,
     pub invitations: Vec<HubMeeting>,
     pub active: Option<HubMeeting>,
+    #[serde(default)]
+    pub online_users: Vec<HubDirectoryUser>,
+    #[serde(default)]
+    pub friend_requests: Vec<HubFriendRequest>,
+    #[serde(default)]
+    pub outgoing_requests: Vec<HubFriendRequest>,
+    #[serde(default)]
+    pub me_avatar: String,
+    #[serde(default)]
+    pub avatars: std::collections::HashMap<String, String>,
     pub messages: Vec<HubMail>,
     pub cursor: i64,
     pub more: bool,
@@ -166,13 +218,69 @@ pub enum HubReply {
     Created(HubMeeting),
     Preview(HubMeeting),
     Joined(String),
+    Directory(HubDirectoryPage),
+    FriendRequested {
+        status: String,
+        room_id: Option<String>,
+    },
+    FriendAccepted(String),
+    AvatarUpdated(String),
     Done,
     Sent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubAttachmentMeta {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    #[serde(default)]
+    pub is_image: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubLiveFileMeta {
+    pub offer_id: String,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubLiveTransferStatus {
+    Waiting,
+    Transferring,
+    Verifying,
+    Done,
+    Cancelled,
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct HubLiveTransfer {
+    pub offer_id: String,
+    pub name: String,
+    pub size: u64,
+    pub is_sender: bool,
+    pub transferred: u64,
+    pub bytes_per_sec: u64,
+    pub status: HubLiveTransferStatus,
+    pub saved_path: Option<std::path::PathBuf>,
+    pub peer_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HubPickerTab {
+    #[default]
+    Stickers,
+    HermitCrab,
+    Emoji,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HubPanelTab {
     #[default]
+    Contacts,
     Meetings,
     Inbox,
     Room,
@@ -273,6 +381,84 @@ pub enum HubAction {
     },
     PolicyRemove(String),
     Quote,
+    TogglePicker,
+    SetPickerTab(HubPickerTab),
+    SetEmojiCategory(usize),
+    ClosePicker,
+    ToggleAvatarPicker,
+    CloseAvatarPicker,
+    SelectPresetAvatar(String),
+    PickCustomAvatar,
+    UploadCustomAvatar(std::path::PathBuf),
+    AvatarUploaded(Result<String, String>),
+    AvatarFetched {
+        account_id: String,
+        version: String,
+        result: Result<std::path::PathBuf, String>,
+    },
+    InsertEmoji(String),
+    SendSticker {
+        id: String,
+        label: String,
+    },
+    PickImage,
+    PickFile,
+    SendLocalPath {
+        room_id: String,
+        path: std::path::PathBuf,
+        force_image: bool,
+    },
+    AttachmentUploaded {
+        room_id: String,
+        result: Result<HubAttachmentMeta, String>,
+    },
+    FetchAttachment {
+        id: String,
+        name: String,
+        open_after: bool,
+    },
+    AttachmentFetched {
+        id: String,
+        name: String,
+        result: Result<std::path::PathBuf, String>,
+        open_after: bool,
+    },
+    PreviewImage {
+        title: String,
+        path: std::path::PathBuf,
+    },
+    LiveFileOfferCreated {
+        room_id: String,
+        local_path: std::path::PathBuf,
+        result: Result<HubLiveFileMeta, String>,
+    },
+    LiveFileAccept {
+        offer_id: String,
+        name: String,
+        size: u64,
+    },
+    LiveFileStartReceive {
+        offer_id: String,
+        name: String,
+        size: u64,
+        dest_path: std::path::PathBuf,
+    },
+    LiveFileCancel(String),
+    LiveFileOpenDir(std::path::PathBuf),
+    LiveFilePoll,
+    RoomFilter(String),
+    OpenContactsTab,
+    ContactSearchInput(String),
+    ContactNoteInput(String),
+    ContactSearch,
+    ContactClearSearch,
+    FriendRequestSend {
+        target_id: String,
+        name: String,
+    },
+    FriendRequestAccept(String),
+    FriendRequestDecline(String),
+    OpenDirectRoom(String),
     Draft(String, iced::widget::text_editor::Action),
     ToggleKind,
     Send(String),

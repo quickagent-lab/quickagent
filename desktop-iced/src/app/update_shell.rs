@@ -887,6 +887,14 @@ impl QuickAgentApp {
                 self.update(Message::SelectDock(ActiveDock::Office))
             }
             Message::SelectDock(dock) => {
+                if dock == ActiveDock::Hub {
+                    return self.update_hub(HubAction::Open);
+                }
+                if self.hub.open {
+                    self.hub.open = false;
+                    self.hub.msg_menu = None;
+                    self.hub.confirming = false;
+                }
                 self.state.active_dock = dock;
                 if dock == ActiveDock::Home {
                     self.state.editor_overview = false;

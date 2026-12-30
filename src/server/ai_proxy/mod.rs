@@ -540,6 +540,10 @@ impl AgentServices {
                 post(open_skill_native_ui),
             )
             .route(
+                "/agent/skill-packages/{id}/resolve-native-ui",
+                post(resolve_skill_native_ui),
+            )
+            .route(
                 "/agent/skill-packages/{id}/studio-context",
                 post(post_studio_context).delete(delete_studio_context),
             )

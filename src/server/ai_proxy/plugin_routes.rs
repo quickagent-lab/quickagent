@@ -488,6 +488,49 @@ pub(super) fn kernel_base_url_for_native_ui(
         .map(|h| format!("http://{h}"))
 }
 
+pub(super) async fn resolve_skill_native_ui(
+    State(state): State<AiProxyState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    payload: Option<Json<OpenNativeUiRequest>>,
+) -> Response {
+    let input = payload.map(|Json(v)| v).unwrap_or_default();
+    let registry = state
+        .runtime
+        .service::<builtin_plugins::ToolCatalog>(plugin_runtime::ROOT, "tools")
+        .unwrap();
+    let (package_root, program) = match registry
+        .packages
+        .native_ui_program(&id, input.page.as_deref().filter(|s| !s.trim().is_empty()))
+    {
+        Ok(found) => found,
+        Err(error) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": format!("{error:#}")})),
+            )
+                .into_response();
+        }
+    };
+    let Some(kernel_url) = kernel_base_url_for_native_ui(state.listen_addr, &headers) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "kernel listen address unavailable"})),
+        )
+            .into_response();
+    };
+    let clean_root = crate::tools::file_edit::strip_verbatim_prefix(&package_root);
+    let clean_prog = crate::tools::file_edit::strip_verbatim_prefix(&program);
+    Json(json!({
+        "ok": true,
+        "plugin_id": id,
+        "package_root": clean_root.to_string_lossy(),
+        "program": clean_prog.to_string_lossy(),
+        "kernel_url": kernel_url,
+    }))
+    .into_response()
+}
+
 pub(super) async fn open_skill_native_ui(
     State(state): State<AiProxyState>,
     axum::extract::Path(id): axum::extract::Path<String>,

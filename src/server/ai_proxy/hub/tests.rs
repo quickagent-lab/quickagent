@@ -614,7 +614,7 @@ async fn hub_live_session_relay_enforces_observe_consent_control_and_cleanup() {
     drop(host_ws);
     let ended = next_json(&mut guest_ws).await;
     assert_eq!(ended["type"], "ended");
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     let after_sync = page(&url, b).await;
     let room_after = after_sync["rooms"]
         .as_array()
@@ -623,6 +623,393 @@ async fn hub_live_session_relay_enforces_observe_consent_control_and_cleanup() {
         .find(|r| r["id"] == room)
         .unwrap();
     assert_eq!(room_after["shares"], json!([]));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn attachments_and_stickers_enforce_room_isolation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.sqlite3");
+    let (url, server) = start(&path).await;
+    let a = &account(&url, "alice", "desktop").await;
+    let b = &account(&url, "bob", "desktop").await;
+    let c = &account(&url, "carol", "desktop").await;
+
+    // Alice invites Bob into a meeting room; Carol is NOT a member.
+    let meeting = post(&url, "meetings", a, json!({}), 200).await;
+    let room = meeting["room_id"].as_str().unwrap().to_owned();
+    post(&url, "meetings/invite", a, json!({"room_id": room, "name": "bob"}), 200).await;
+    post(&url, "meetings/accept", b, meeting.clone(), 200).await;
+
+    // 1. Alice uploads a PNG image (magic bytes verified -> is_image=true).
+    let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+    let client = Client::new();
+    let up_resp = client
+        .post(format!("{url}/attachments/upload"))
+        .bearer_auth(a)
+        .header("X-Hub-Room", &room)
+        .header("X-Hub-Filename", media::percent_encode_utf8("截图.png"))
+        .header("Content-Type", "application/octet-stream")
+        .body(png_bytes.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_resp.status(), StatusCode::OK);
+    let up_json: Value = up_resp.json().await.unwrap();
+    let att_id = up_json["id"].as_str().unwrap().to_owned();
+    assert_eq!(up_json["name"], "截图.png");
+    assert_eq!(up_json["mime"], "image/png");
+    assert_eq!(up_json["is_image"], true);
+
+    // 2. Bob (member) downloads the image cleanly; Carol (non-member) gets 403!
+    let dl_bob = client
+        .get(format!("{url}/attachments/{att_id}"))
+        .bearer_auth(b)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_bob.status(), StatusCode::OK);
+    assert_eq!(dl_bob.bytes().await.unwrap().as_ref(), png_bytes);
+
+    let dl_carol = client
+        .get(format!("{url}/attachments/{att_id}"))
+        .bearer_auth(c)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_carol.status(), StatusCode::FORBIDDEN);
+
+    // 3. Alice sends image message + cute sticker message; Bob sees both in sync!
+    let img_body = json!({"id": att_id, "name": "截图.png", "mime": "image/png", "size": png_bytes.len()}).to_string();
+    post(
+        &url,
+        "messages",
+        a,
+        json!({"room_id": room, "client_id": "img-1", "kind": "image", "text": img_body, "agent_id": null}),
+        200,
+    )
+    .await;
+    let stk_body = json!({"id": "coffee", "label": "喝咖啡"}).to_string();
+    post(
+        &url,
+        "messages",
+        a,
+        json!({"room_id": room, "client_id": "stk-1", "kind": "sticker", "text": stk_body, "agent_id": null}),
+        200,
+    )
+    .await;
+
+    // Forged/missing attachment ID must be rejected!
+    let bad_body = json!({"id": "att_nonexistent1234", "name": "x.bin", "mime": "application/octet-stream", "size": 1}).to_string();
+    post(
+        &url,
+        "messages",
+        a,
+        json!({"room_id": room, "client_id": "bad-1", "kind": "file", "text": bad_body, "agent_id": null}),
+        403,
+    )
+    .await;
+
+    let synced = page(&url, b).await;
+    let msgs = synced["messages"].as_array().unwrap();
+    assert!(msgs.iter().any(|m| m["kind"] == "image"));
+    assert!(msgs.iter().any(|m| m["kind"] == "sticker"));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn live_file_relay_streams_zero_disk_with_sha256_and_room_isolation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.sqlite3");
+    let (url, server) = start(&path).await;
+    let a = account(&url, "alice", "desktop").await;
+    let b = account(&url, "bob", "desktop").await;
+    let c = account(&url, "carol", "desktop").await;
+
+    let meeting = post(&url, "meetings", &a, json!({}), 200).await;
+    let room = meeting["room_id"].as_str().unwrap().to_owned();
+    post(&url, "meetings/invite", &a, json!({"room_id": room, "name": "bob"}), 200).await;
+    post(&url, "meetings/accept", &b, meeting.clone(), 200).await;
+
+    // 2 MiB synthetic payload (exercises 32 backpressured chunks through the 4-slot pipe).
+    let payload: Vec<u8> = (0..(2 * 1024 * 1024)).map(|i| ((i * 31) & 0xFF) as u8).collect();
+    let expected_sha = format!("{:x}", Sha256::digest(&payload));
+
+    let offer = post(
+        &url,
+        "file-relay/offer",
+        &a,
+        json!({"room_id": room, "name": "weights-demo.bin", "size": payload.len()}),
+        200,
+    )
+    .await;
+    let offer_id = offer["offer_id"].as_str().unwrap().to_owned();
+
+    // Non-member Carol is forbidden from downloading!
+    let client = Client::new();
+    let bad_dl = client
+        .get(format!("{url}/file-relay/{offer_id}/download"))
+        .bearer_auth(&c)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_dl.status(), StatusCode::FORBIDDEN);
+
+    // Post `file_live` room message card.
+    post(
+        &url,
+        "messages",
+        &a,
+        json!({
+            "room_id": room,
+            "client_id": "live-1",
+            "kind": "file_live",
+            "text": json!({"offer_id": offer_id, "name": "weights-demo.bin", "size": payload.len()}).to_string(),
+            "agent_id": null
+        }),
+        200,
+    )
+    .await;
+
+    // Spawn Sender: waits for Bob to accept, then streams payload & seals SHA-256.
+    let url_s = url.clone();
+    let a_s = a.clone();
+    let oid_s = offer_id.clone();
+    let data_s = payload.clone();
+    let sha_s = expected_sha.clone();
+    let sender_task = tokio::spawn(async move {
+        let cli = Client::new();
+        let wait: Value = cli
+            .get(format!("{url_s}/file-relay/{oid_s}/wait"))
+            .bearer_auth(&a_s)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(wait["accepted"], true);
+        let up = cli
+            .post(format!("{url_s}/file-relay/{oid_s}/upload"))
+            .bearer_auth(&a_s)
+            .body(data_s)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up.status(), StatusCode::OK);
+        post(&url_s, &format!("file-relay/{oid_s}/seal"), &a_s, json!({"sha256": sha_s}), 200).await;
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    // Receiver Bob streams full 2 MiB directly from pipe!
+    let dl = client
+        .get(format!("{url}/file-relay/{offer_id}/download"))
+        .bearer_auth(&b)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status(), StatusCode::OK);
+    let received = dl.bytes().await.unwrap();
+    assert_eq!(received.len(), payload.len());
+    assert_eq!(format!("{:x}", Sha256::digest(&received)), expected_sha);
+
+    sender_task.await.unwrap();
+    let st: Value = client
+        .get(format!("{url}/file-relay/{offer_id}/status"))
+        .bearer_auth(&b)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st["state"], "done");
+    assert_eq!(st["sha256"], expected_sha);
+    // Confirm ZERO bytes written to hub-blobs/!
+    assert!(!dir.path().join("hub-blobs").exists());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn contacts_discovery_search_friend_request_accept_and_mutual_auto_accept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, server) = start(&dir.path().join("hub.db")).await;
+
+    let alice = account(&url, "Alice_Dev", "desktop").await;
+    let bob = account(&url, "Bob_QA", "desktop").await;
+    let carol = account(&url, "Carol_Ops", "desktop").await;
+
+    // 1. Auto-discovery via /sync immediately lists Bob & Carol as online_users for Alice.
+    let synced = post(&url, "sync", &alice, json!({ "after": 0 }), 200).await;
+    let online = synced["online_users"].as_array().unwrap();
+    assert_eq!(online.len(), 2);
+    assert!(online.iter().any(|u| u["name"] == "Bob_QA" && u["online"] == true && u["relation"] == "none"));
+    assert!(online.iter().any(|u| u["name"] == "Carol_Ops" && u["online"] == true));
+
+    // 2. Search directory by substring (case-insensitive)
+    let search = post(&url, "contacts/directory", &alice, json!({ "query": "bob" }), 200).await;
+    let users = search["users"].as_array().unwrap();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0]["name"], "Bob_QA");
+    let bob_id = users[0]["id"].as_str().unwrap().to_owned();
+
+    // 3. Alice sends friend request to Bob with a greeting note
+    let req = post(
+        &url,
+        "friends/request",
+        &alice,
+        json!({ "target_id": bob_id, "note": "我是联调群的 Alice" }),
+        200,
+    )
+    .await;
+    assert_eq!(req["status"], "pending");
+    let req_id = req["request_id"].as_str().unwrap().to_owned();
+
+    // Cannot add self
+    post(&url, "friends/request", &alice, json!({ "name": "Alice_Dev" }), 400).await;
+
+    // 4. Bob sees incoming friend request in /sync; Alice sees outgoing request
+    let bob_sync = post(&url, "sync", &bob, json!({ "after": 0 }), 200).await;
+    let incoming = bob_sync["friend_requests"].as_array().unwrap();
+    assert_eq!(incoming.len(), 1);
+    assert_eq!(incoming[0]["id"], req_id);
+    assert_eq!(incoming[0]["peer_name"], "Alice_Dev");
+    assert_eq!(incoming[0]["note"], "我是联调群的 Alice");
+
+    let alice_sync = post(&url, "sync", &alice, json!({ "after": 0 }), 200).await;
+    assert_eq!(alice_sync["outgoing_requests"].as_array().unwrap().len(), 1);
+
+    // 5. Bob accepts -> direct room is created atomically & both become "friend"
+    let accepted = post(&url, "friends/accept", &bob, json!({ "request_id": req_id }), 200).await;
+    assert_eq!(accepted["ok"], true);
+    let dm_room = accepted["room_id"].as_str().unwrap().to_owned();
+    assert!(dm_room.starts_with("dm:"));
+
+    let alice_after = post(&url, "sync", &alice, json!({ "after": 0 }), 200).await;
+    assert!(alice_after["rooms"].as_array().unwrap().iter().any(|r| r["id"] == dm_room && r["name"] == "Bob_QA"));
+    assert!(alice_after["online_users"].as_array().unwrap().iter().any(|u| u["name"] == "Bob_QA" && u["relation"] == "friend" && u["room_id"] == dm_room));
+
+    // Re-requesting an existing friend returns already_friend idempotently
+    let again = post(&url, "friends/request", &alice, json!({ "name": "Bob_QA" }), 200).await;
+    assert_eq!(again["status"], "already_friend");
+    assert_eq!(again["room_id"], dm_room);
+
+    // 6. Mutual request auto-accept: Carol requests Alice, then Alice requests Carol -> instant friend!
+    let c_req = post(&url, "friends/request", &carol, json!({ "name": "Alice_Dev" }), 200).await;
+    assert_eq!(c_req["status"], "pending");
+    let mutual = post(&url, "friends/request", &alice, json!({ "name": "Carol_Ops" }), 200).await;
+    assert_eq!(mutual["status"], "accepted");
+    assert!(mutual["room_id"].as_str().unwrap().starts_with("dm:"));
+
+    // 7. Decline / cancel flow: Bob requests Carol, then Bob withdraws it
+    let b_req = post(&url, "friends/request", &bob, json!({ "name": "Carol_Ops" }), 200).await;
+    let b_req_id = b_req["request_id"].as_str().unwrap().to_owned();
+    let declined = post(&url, "friends/decline", &bob, json!({ "request_id": b_req_id }), 200).await;
+    assert_eq!(declined["ok"], true);
+    let carol_sync = post(&url, "sync", &carol, json!({ "after": 0 }), 200).await;
+    assert!(carol_sync["friend_requests"].as_array().unwrap().is_empty());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn avatars_preset_custom_upload_and_sync_propagation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, server) = start(&dir.path().join("hub.db")).await;
+
+    let alice = account(&url, "AliceAv", "desktop").await;
+    let bob = account(&url, "BobAv", "desktop").await;
+
+    // 1. Alice chooses built-in cartoon avatar preset
+    let res = post(
+        &url,
+        "profile/avatar",
+        &alice,
+        json!({ "avatar": "preset:av_cat" }),
+        200,
+    )
+    .await;
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["avatar"], "preset:av_cat");
+
+    // Reject unknown preset
+    post(
+        &url,
+        "profile/avatar",
+        &alice,
+        json!({ "avatar": "preset:not_real" }),
+        400,
+    )
+    .await;
+
+    // 2. Sync reflects Alice's preset avatar for both Alice (`me_avatar`) and Bob (`avatars`)
+    let alice_sync = post(&url, "sync", &alice, json!({ "after": 0 }), 200).await;
+    assert_eq!(alice_sync["me_avatar"], "preset:av_cat");
+    let bob_sync = post(&url, "sync", &bob, json!({ "after": 0 }), 200).await;
+    let alice_id = bob_sync["online_users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["name"] == "AliceAv")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(bob_sync["avatars"][&alice_id], "preset:av_cat");
+
+    // 3. Bob uploads a custom PNG avatar
+    let png_bytes: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+    ];
+    let client = Client::new();
+    let up = client
+        .post(format!("{url}/profile/avatar/upload"))
+        .bearer_auth(&bob)
+        .body(png_bytes.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up.status(), StatusCode::OK);
+    let up_json: Value = up.json().await.unwrap();
+    let bob_av = up_json["avatar"].as_str().unwrap().to_owned();
+    assert!(bob_av.starts_with("custom:"));
+
+    // Reject non-image upload
+    let bad = client
+        .post(format!("{url}/profile/avatar/upload"))
+        .bearer_auth(&bob)
+        .body(b"not an image".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Alice sees Bob's custom avatar version in sync and downloads exact bytes
+    let alice_sync2 = post(&url, "sync", &alice, json!({ "after": 0 }), 200).await;
+    let bob_id = alice_sync2["online_users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["name"] == "BobAv")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(alice_sync2["avatars"][&bob_id], bob_av);
+
+    let dl = client
+        .get(format!("{url}/avatars/{bob_id}"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status(), StatusCode::OK);
+    assert_eq!(dl.headers()["content-type"], "image/png");
+    assert_eq!(dl.bytes().await.unwrap().as_ref(), png_bytes.as_slice());
 
     server.abort();
 }

@@ -89,6 +89,11 @@ pub struct EditorUiState {
     pub git_line_marks: HashMap<String, Vec<(usize, u8)>>,
     pub selected_tree_path: Option<String>,
     pub selected_tree_is_dir: bool,
+    /// IntelliJ IDEA-style "Always Select Opened File": auto-expand, highlight, and scroll
+    /// the workspace file tree whenever an editor tab is opened or switched.
+    pub auto_reveal_active_file: bool,
+    /// Normalized workspace-relative path waiting for async `DirLoaded` before scrolling the tree.
+    pub pending_reveal_path: Option<String>,
     pub tree_filter: String,
     pub tree_filter_hits: Vec<String>,
     pub inline_fs_op: Option<InlineFsOp>,
@@ -193,6 +198,8 @@ impl Default for EditorUiState {
             git_line_marks: HashMap::new(),
             selected_tree_path: None,
             selected_tree_is_dir: false,
+            auto_reveal_active_file: true,
+            pending_reveal_path: None,
             tree_filter: String::new(),
             tree_filter_hits: Vec::new(),
             inline_fs_op: None,
@@ -273,6 +280,7 @@ impl EditorUiState {
         self.git_line_marks.clear();
         self.selected_tree_path = None;
         self.selected_tree_is_dir = false;
+        self.pending_reveal_path = None;
         self.tree_filter.clear();
         self.tree_filter_hits.clear();
         self.inline_fs_op = None;
@@ -307,6 +315,136 @@ impl EditorUiState {
         } else {
             PaletteMode::Files
         }
+    }
+
+    /// Normalize a file/folder path into a workspace-relative POSIX path matching
+    /// `WorkspaceDirEntry::rel_path` (compatible with Linux, macOS, and Windows `\` / `\\?\` / drive case).
+    pub fn normalize_rel_path(workspace: &str, raw_path: &str) -> Option<String> {
+        fn clean(p: &str) -> String {
+            let trimmed = p.trim();
+            let stripped = trimmed
+                .strip_prefix(r"\\?\UNC\")
+                .map(|rest| format!("//{rest}"))
+                .or_else(|| trimmed.strip_prefix(r"\\?\").map(str::to_owned))
+                .or_else(|| trimmed.strip_prefix("//?/UNC/").map(|rest| format!("//{rest}")))
+                .or_else(|| trimmed.strip_prefix("//?/").map(str::to_owned))
+                .unwrap_or_else(|| trimmed.to_owned());
+            stripped.replace('\\', "/")
+        }
+
+        let norm = clean(raw_path);
+        let norm_trimmed = norm.trim_end_matches('/');
+        if norm_trimmed.is_empty() {
+            return None;
+        }
+
+        let ws_clean = clean(workspace);
+        let ws_root = ws_clean.trim_end_matches('/');
+
+        let is_windows_abs = |s: &str| {
+            let b = s.as_bytes();
+            b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+        };
+        let is_abs = norm_trimmed.starts_with('/') || is_windows_abs(norm_trimmed);
+
+        if is_abs {
+            if ws_root.is_empty() {
+                return None;
+            }
+            let ws_cmp = if is_windows_abs(ws_root) {
+                ws_root.to_ascii_lowercase()
+            } else {
+                ws_root.to_owned()
+            };
+            let path_cmp = if is_windows_abs(norm_trimmed) {
+                norm_trimmed.to_ascii_lowercase()
+            } else {
+                norm_trimmed.to_owned()
+            };
+            if path_cmp == ws_cmp {
+                return None;
+            }
+            let prefix = format!("{ws_cmp}/");
+            if path_cmp.starts_with(&prefix) {
+                let rel = norm_trimmed[ws_root.len() + 1..].trim_matches('/');
+                if rel.is_empty() {
+                    return None;
+                }
+                return Some(rel.to_owned());
+            }
+            return None;
+        }
+
+        let rel = norm_trimmed
+            .trim_start_matches("./")
+            .trim_matches('/');
+        if rel.is_empty() || rel == "." || rel.starts_with("..") {
+            None
+        } else {
+            Some(rel.to_owned())
+        }
+    }
+
+    /// Return all ancestor directory keys (from root `""` down to immediate parent) for a relative file path.
+    pub fn ancestor_dirs_for_file(rel_path: &str) -> Vec<String> {
+        let mut dirs = vec![String::new()];
+        let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() <= 1 {
+            return dirs;
+        }
+        let mut accum = String::new();
+        for seg in &parts[..parts.len() - 1] {
+            if !accum.is_empty() {
+                accum.push('/');
+            }
+            accum.push_str(seg);
+            dirs.push(accum.clone());
+        }
+        dirs
+    }
+
+    /// Whether every ancestor directory of `rel_path` has already been loaded into `dir_children`.
+    pub fn has_loaded_ancestors(&self, rel_path: &str) -> bool {
+        Self::ancestor_dirs_for_file(rel_path)
+            .iter()
+            .all(|d| self.dir_children.contains_key(d))
+    }
+
+    /// Compute the exact 0-based visible row index of `target_rel` in the rendered explorer tree,
+    /// mirroring `render_dir_rows` traversal order (depth-first, counting placeholder rows).
+    pub fn visible_tree_row_index(&self, target_rel: &str) -> Option<usize> {
+        fn walk(
+            ed: &EditorUiState,
+            rel_dir: &str,
+            depth: usize,
+            target: &str,
+            row_idx: &mut usize,
+        ) -> Option<usize> {
+            if ed.loading_dirs.contains(rel_dir) && !ed.dir_children.contains_key(rel_dir) {
+                *row_idx += 1;
+                return None;
+            }
+            let entries = ed.dir_children.get(rel_dir)?;
+            if entries.is_empty() && depth > 0 {
+                *row_idx += 1;
+                return None;
+            }
+            for entry in entries {
+                if entry.rel_path == target {
+                    return Some(*row_idx);
+                }
+                *row_idx += 1;
+                if entry.is_dir && ed.expanded_dirs.contains(&entry.rel_path) {
+                    if let Some(found) = walk(ed, &entry.rel_path, depth + 1, target, row_idx) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+
+        let mut idx = 0usize;
+        walk(self, "", 0, target_rel, &mut idx)
     }
 
     pub fn palette_stripped_query(&self) -> &str {
@@ -402,6 +540,8 @@ pub enum EditorMessage {
         is_dir: bool,
     },
     RevealPathInTree(String),
+    RevealActiveFile,
+    ToggleAutoRevealActiveFile,
     ToggleRightExplorer,
     SetSidebarTab(EditorSidebarTab),
     TreeFilterChanged(String),
@@ -594,4 +734,83 @@ pub enum EditorMessage {
         result: Result<Vec<qa_lsp::LspTextEdit>, String>,
     },
     AskAiFixDiagnostic(qa_lsp::LspDiagnostic),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir_entry(rel: &str, is_dir: bool) -> WorkspaceDirEntry {
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_owned();
+        WorkspaceDirEntry {
+            name,
+            rel_path: rel.to_owned(),
+            is_dir,
+            size: 0,
+            git_ignored: false,
+        }
+    }
+
+    #[test]
+    fn normalize_rel_path_handles_posix_windows_verbatim_and_outside_workspace() {
+        assert_eq!(
+            EditorUiState::normalize_rel_path("/repo/app", "/repo/app/src/jrw/ftp/Alarm.java").as_deref(),
+            Some("src/jrw/ftp/Alarm.java")
+        );
+        assert_eq!(
+            EditorUiState::normalize_rel_path(r"\\?\C:\Work\Demo", r"c:\work\demo\src\Main.java").as_deref(),
+            Some("src/Main.java")
+        );
+        assert_eq!(
+            EditorUiState::normalize_rel_path(r"C:\Work\Demo", r".\screen\jrw\ftp\Alarm.java").as_deref(),
+            Some("screen/jrw/ftp/Alarm.java")
+        );
+        assert_eq!(
+            EditorUiState::normalize_rel_path("/repo/app", "/other/place/foo.rs"),
+            None
+        );
+    }
+
+    #[test]
+    fn ancestor_dirs_and_visible_row_index_locate_nested_files() {
+        assert_eq!(
+            EditorUiState::ancestor_dirs_for_file("screen/jrw/ftp/AlarmFtpTestController.java"),
+            vec!["", "screen", "screen/jrw", "screen/jrw/ftp"]
+        );
+        assert_eq!(EditorUiState::ancestor_dirs_for_file("Cargo.toml"), vec![""]);
+
+        let mut ed = EditorUiState::default();
+        ed.dir_children.insert(
+            "".into(),
+            vec![dir_entry("job", true), dir_entry("screen", true), dir_entry("README.md", false)],
+        );
+        ed.dir_children.insert(
+            "screen".into(),
+            vec![dir_entry("screen/aq", true), dir_entry("screen/jrw", true)],
+        );
+        ed.dir_children.insert(
+            "screen/jrw".into(),
+            vec![dir_entry("screen/jrw/ftp", true)],
+        );
+        ed.dir_children.insert(
+            "screen/jrw/ftp".into(),
+            vec![
+                dir_entry("screen/jrw/ftp/AlarmFtpJob.java", false),
+                dir_entry("screen/jrw/ftp/AlarmFtpTestController.java", false),
+            ],
+        );
+
+        // Collapsed -> not visible yet
+        assert_eq!(ed.visible_tree_row_index("screen/jrw/ftp/AlarmFtpTestController.java"), None);
+
+        // Expand ancestors -> row 0=job, 1=screen, 2=aq, 3=jrw, 4=ftp, 5=AlarmFtpJob, 6=AlarmFtpTestController
+        for d in EditorUiState::ancestor_dirs_for_file("screen/jrw/ftp/AlarmFtpTestController.java") {
+            ed.expanded_dirs.insert(d);
+        }
+        assert_eq!(
+            ed.visible_tree_row_index("screen/jrw/ftp/AlarmFtpTestController.java"),
+            Some(6)
+        );
+        assert!(ed.has_loaded_ancestors("screen/jrw/ftp/AlarmFtpTestController.java"));
+    }
 }

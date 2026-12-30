@@ -298,7 +298,11 @@ impl QuickAgentApp {
                 if let Some(pos) = self.hub.notifications.iter().position(|n| n.id == id) {
                     let notif = self.hub.notifications.remove(pos);
                     self.hub.open = true;
-                    if !notif.room_id.is_empty()
+                    self.state.active_dock = ActiveDock::Hub;
+                    if notif.room_id == "__contacts__" {
+                        self.hub.panel_open = true;
+                        self.hub.panel_tab = HubPanelTab::Contacts;
+                    } else if !notif.room_id.is_empty()
                         && self.hub.rooms.iter().any(|r| r.id == notif.room_id)
                     {
                         self.hub.select_room_by_id(notif.room_id);

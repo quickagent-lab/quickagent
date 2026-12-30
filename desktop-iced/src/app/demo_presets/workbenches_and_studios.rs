@@ -951,6 +951,7 @@ impl QuickAgentApp {
                                         id: "studio".into(),
                                         title: "制图台".into(),
                                         renderer: "html".into(),
+                                        embed: None,
                                         available: true,
                                     }],
                                     ..Default::default()
@@ -964,8 +965,8 @@ impl QuickAgentApp {
                                     origin: "builtin".into(),
                                     tools: vec!["excel_read".into(), "excel_edit".into()],
                                     pages: vec![
-                                        SkillPageInfo { id: "studio".into(), title: "Excel 表格".into(), renderer: "html".into(), available: true },
-                                        SkillPageInfo { id: "studio-iced".into(), title: "Excel 表格 (原生)".into(), renderer: "iced".into(), available: true },
+                                        SkillPageInfo { id: "studio".into(), title: "Excel 表格".into(), renderer: "html".into(), embed: None, available: true },
+                                        SkillPageInfo { id: "studio-iced".into(), title: "Excel 表格 (原生)".into(), renderer: "iced".into(), embed: None, available: true },
                                     ],
                                     ..Default::default()
                                 },
