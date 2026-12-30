@@ -5,22 +5,29 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version == 9 {
+        return tx.commit();
+    }
     if version == 8 {
+        v9_room_drive(&tx)?;
         return tx.commit();
     }
     if version == 7 {
         v8_phase2_tables(&tx)?;
+        v9_room_drive(&tx)?;
         return tx.commit();
     }
     if version == 6 {
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
+        v9_room_drive(&tx)?;
         return tx.commit();
     }
     if version == 5 {
         avatars(&tx)?;
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
+        v9_room_drive(&tx)?;
         return tx.commit();
     }
     if version == 4 {
@@ -28,6 +35,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
         avatars(&tx)?;
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
+        v9_room_drive(&tx)?;
         return tx.commit();
     }
     if version == 3 {
@@ -36,6 +44,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
         avatars(&tx)?;
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
+        v9_room_drive(&tx)?;
         return tx.commit();
     }
     if version == 2 {
@@ -45,6 +54,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
         avatars(&tx)?;
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
+        v9_room_drive(&tx)?;
         return tx.commit();
     }
     if version != 0 {
@@ -90,6 +100,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
     avatars(&tx)?;
     v7_events_and_media(&tx)?;
     v8_phase2_tables(&tx)?;
+    v9_room_drive(&tx)?;
     tx.commit()
 }
 
@@ -211,5 +222,43 @@ fn v8_phase2_tables(tx: &Connection) -> rusqlite::Result<()> {
         updated INTEGER NOT NULL,
         PRIMARY KEY(account, room));
       PRAGMA user_version=8;",
+    )
+}
+
+fn v9_room_drive(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS room_drive_nodes(
+        id TEXT PRIMARY KEY,
+        room TEXT NOT NULL REFERENCES rooms,
+        parent_id TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        is_dir INTEGER NOT NULL DEFAULT 0,
+        size INTEGER NOT NULL DEFAULT 0,
+        mime TEXT NOT NULL DEFAULT '',
+        sha256 BLOB NOT NULL DEFAULT X'',
+        remote_ref TEXT NOT NULL DEFAULT '',
+        uploader TEXT NOT NULL REFERENCES accounts,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        deleted_at INTEGER);
+      CREATE INDEX IF NOT EXISTS drive_nodes_room_parent ON room_drive_nodes(room, parent_id, deleted_at);
+      CREATE INDEX IF NOT EXISTS drive_nodes_sha256 ON room_drive_nodes(sha256);
+      CREATE TABLE IF NOT EXISTS room_drive_uploads(
+        id TEXT PRIMARY KEY,
+        room TEXT NOT NULL REFERENCES rooms,
+        parent_id TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        mime TEXT NOT NULL DEFAULT 'application/octet-stream',
+        total_size INTEGER NOT NULL,
+        uploaded_bytes INTEGER NOT NULL DEFAULT 0,
+        chunk_size INTEGER NOT NULL,
+        uploader TEXT NOT NULL REFERENCES accounts,
+        gdrive_session_uri TEXT NOT NULL DEFAULT '',
+        temp_path TEXT NOT NULL DEFAULT '',
+        sha256_hint TEXT NOT NULL DEFAULT '',
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS drive_uploads_room ON room_drive_uploads(room, uploader);
+      PRAGMA user_version=9;",
     )
 }

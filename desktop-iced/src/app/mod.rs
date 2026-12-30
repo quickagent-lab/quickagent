@@ -32,6 +32,7 @@ mod update_import;
 mod update_hub;
 mod update_hub_actions;
 mod update_hub_contacts;
+mod update_hub_drive;
 mod update_hub_inbox;
 mod update_hub_media;
 mod update_hub_phase2;

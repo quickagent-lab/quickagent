@@ -484,6 +484,7 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
             .shaping(text::Shaping::Advanced)
             .color(ink3),
         space::horizontal(),
+        btn("私密盘", Some(UiIcon::CloudCheck), A::CreatePrivateDrive, ready, BtnKind::Ghost, p),
         button(
             row![
                 ui_icon(UiIcon::Plus, 11.5, brand_deep),
@@ -896,6 +897,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
     }
 
     top_bar = top_bar
+        .push(btn("云盘", Some(UiIcon::CloudCheck), A::OpenRoomDrive, ready, BtnKind::Soft, p))
         .push(btn("记录", Some(UiIcon::Search), A::OpenSearch, ready, BtnKind::Ghost, p))
         .push(btn("收藏", None, A::OpenFavorites, ready, BtnKind::Ghost, p));
     if room.kind != "meeting"
@@ -1949,6 +1951,9 @@ pub(crate) fn page(h: &Hub, p: Palette) -> Element<'_, Message> {
         }
         if let Some(mp) = crate::views::hub_av::view_media_player_overlay(h, p) {
             layers = layers.push(mp);
+        }
+        if let Some(drv) = crate::views::hub_drive::view_room_drive_overlay(h, p) {
+            layers = layers.push(drv);
         }
         layers.into()
     } else {

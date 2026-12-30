@@ -3,7 +3,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -39,6 +39,7 @@ mod actions;
 mod auth;
 mod avatars;
 mod contacts;
+mod drive;
 mod file_relay;
 mod gdrive;
 mod groups;
@@ -73,6 +74,11 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
     let stream_upload_route = Router::new()
         .route("/file-relay/{offer_id}/upload", post(file_relay::upload))
         .layer(DefaultBodyLimit::disable());
+    let drive_chunk_route = Router::new()
+        .route("/drive/uploads/{upload_id}/chunk", put(drive::upload_chunk))
+        .layer(DefaultBodyLimit::max(
+            (drive::DRIVE_CHUNK_SIZE as usize) + 64 * 1024,
+        ));
     let api = Router::new()
         .route(
             "/info",
@@ -99,7 +105,9 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
                         "blocks-v1",
                         "room-prefs-v1",
                         "media-av-v1",
-                        "voice-msg-v1"
+                        "voice-msg-v1",
+                        "room-drive-v1",
+                        "drive-chunked-v1"
                     ],
                 }))
             }),
@@ -149,11 +157,24 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/favorites/add", post(actions::favorite_add))
         .route("/favorites/remove", post(actions::favorite_remove))
         .route("/rooms/prefs", post(actions::set_room_prefs))
+        .route("/drive/private-room", post(drive::create_private_room))
+        .route("/drive/{room_id}/nodes", get(drive::list_nodes))
+        .route("/drive/mkdir", post(drive::mkdir))
+        .route("/drive/rename", post(drive::rename))
+        .route("/drive/move", post(drive::move_node))
+        .route("/drive/delete", post(drive::delete_node))
+        .route("/drive/restore", post(drive::restore_node))
+        .route("/drive/save-attachment", post(drive::save_attachment))
+        .route("/drive/share-to-chat", post(drive::share_to_chat))
+        .route("/drive/uploads/init", post(drive::init_upload))
+        .route("/drive/uploads/{upload_id}", get(drive::upload_status))
+        .route("/drive/files/{node_id}", get(drive::download_file))
         .route("/sync", post(sync))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .merge(upload_route)
         .merge(avatar_upload_route)
         .merge(stream_upload_route)
+        .merge(drive_chunk_route)
         .layer(axum::Extension(blobs))
         .layer(axum::Extension(file_relays))
         .layer(axum::Extension(voice::Calls::default()))

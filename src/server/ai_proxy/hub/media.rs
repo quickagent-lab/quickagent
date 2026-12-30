@@ -92,6 +92,18 @@ impl BlobStore {
         self.max_attachment_bytes
     }
 
+    pub(super) fn gdrive(&self) -> Option<&GoogleDriveBackend> {
+        self.gdrive.as_ref()
+    }
+
+    pub(super) fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    pub(super) fn local_quota_bytes(&self) -> u64 {
+        self.local_quota_bytes
+    }
+
     fn legacy_blob_path(&self, id: &str) -> Result<PathBuf> {
         if !valid_attachment_id(id) {
             return Err(error(StatusCode::BAD_REQUEST, "附件编号无效"));
@@ -99,11 +111,11 @@ impl BlobStore {
         Ok(self.root.join(id))
     }
 
-    fn sha256_dir(&self) -> PathBuf {
+    pub(super) fn sha256_dir(&self) -> PathBuf {
         self.root.join("sha256")
     }
 
-    fn sha256_path(&self, sha256_hex: &str) -> PathBuf {
+    pub(super) fn sha256_path(&self, sha256_hex: &str) -> PathBuf {
         self.sha256_dir().join(sha256_hex)
     }
 
@@ -127,7 +139,7 @@ pub(super) fn valid_attachment_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(super) fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
         use std::fmt::Write;
@@ -176,7 +188,7 @@ pub(super) fn percent_encode_utf8(raw: &str) -> String {
     out
 }
 
-fn sanitize_filename(raw: &str) -> String {
+pub(super) fn sanitize_filename(raw: &str) -> String {
     let decoded = percent_decode_utf8(raw.trim());
     let base = decoded
         .rsplit(['/', '\\'])
@@ -622,10 +634,34 @@ pub(super) async fn download(
     .await
     .map_err(internal)??;
 
-    let encoded_name = percent_encode_utf8(&name);
+    serve_blob(
+        &blobs,
+        &name,
+        &mime,
+        size,
+        &sha_hex,
+        &remote_ref,
+        Some(&legacy_path),
+        range_hdr.as_deref(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn serve_blob(
+    blobs: &BlobStore,
+    name: &str,
+    mime: &str,
+    size: u64,
+    sha_hex: &str,
+    remote_ref: &str,
+    legacy_path: Option<&std::path::Path>,
+    range_hdr: Option<&str>,
+) -> std::result::Result<axum::response::Response, Error> {
+    let encoded_name = percent_encode_utf8(name);
     let content_disposition = format!("attachment; filename*=UTF-8''{encoded_name}");
 
-    // 1. Google Drive backed attachment (with local hot-cache check first for instant small files).
+    // 1. Google Drive backed blob (with local hot-cache check first for instant small files).
     if let Some(file_id) = remote_ref.strip_prefix(GDRIVE_REF_PREFIX) {
         let gdrive = blobs.gdrive.as_ref().ok_or_else(|| {
             error(
@@ -633,30 +669,35 @@ pub(super) async fn download(
                 "云端附件后端未启用，无法读取该文件",
             )
         })?;
-        let cached = gdrive.cache_path(&sha_hex);
-        if tokio::fs::metadata(&cached).await.is_ok() {
-            return stream_local_file(&cached, range_hdr.as_deref(), &mime, &content_disposition)
-                .await;
+        if !sha_hex.is_empty() {
+            let cached = gdrive.cache_path(sha_hex);
+            if tokio::fs::metadata(&cached).await.is_ok() {
+                return stream_local_file(&cached, range_hdr, mime, &content_disposition).await;
+            }
         }
         return gdrive
             .stream_download(
                 file_id,
-                &sha_hex,
+                sha_hex,
                 size,
-                range_hdr.as_deref(),
-                &mime,
+                range_hdr,
+                mime,
                 &content_disposition,
             )
             .await;
     }
 
-    // 2. New content-addressed local blob (`hub-blobs/sha256/<hex>`).
-    let sha_path = blobs.sha256_path(&sha_hex);
-    if tokio::fs::metadata(&sha_path).await.is_ok() {
-        return stream_local_file(&sha_path, range_hdr.as_deref(), &mime, &content_disposition)
-            .await;
+    // 2. Content-addressed local blob (`hub-blobs/sha256/<hex>`).
+    if !sha_hex.is_empty() {
+        let sha_path = blobs.sha256_path(sha_hex);
+        if tokio::fs::metadata(&sha_path).await.is_ok() {
+            return stream_local_file(&sha_path, range_hdr, mime, &content_disposition).await;
+        }
     }
 
     // 3. Backward-compatible legacy pre-v7 blob (`hub-blobs/<att_id>`).
-    stream_local_file(&legacy_path, range_hdr.as_deref(), &mime, &content_disposition).await
+    if let Some(legacy) = legacy_path {
+        return stream_local_file(legacy, range_hdr, mime, &content_disposition).await;
+    }
+    Err(error(StatusCode::NOT_FOUND, "云盘文件数据不存在或已清理"))
 }

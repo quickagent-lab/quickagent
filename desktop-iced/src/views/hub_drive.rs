@@ -1,0 +1,705 @@
+//! Phase 5 Hub Room Drive UI (reusing `material_folder_icon` & `material_file_icon` SVGs):
+//! - Per-room virtual directory browser (1-person group = private drive; multi-member group = shared drive)
+//! - Breadcrumb trail, search, category filters (All / Folders / Docs / Images / Media / Trash)
+//! - 8 MiB chunked upload trigger, inline folder creation & rename, zero-copy Share-to-Chat & Download
+//! - Per-room Sync Policy panel (auto-archive chat media types + bind local directories & filter rules)
+
+use crate::{
+    app::Hub,
+    icons::{UiIcon, material_file_icon, material_folder_icon, ui_icon},
+    state::{HubAction as A, HubDriveFilter, HubDriveNode, Message},
+    theme::*,
+    views::{
+        bold_font,
+        hub::{hairline_h, paper_shadow_style},
+        hub_media::format_bytes,
+        semibold_font, ui_font,
+    },
+};
+use iced::{
+    Alignment, Color, Element, Length,
+    widget::{button, column, container, opaque, row, scrollable, space, text, text_input},
+};
+use quickagent_bridge::hub_local_db::DriveSyncRule;
+
+fn matches_filter(node: &HubDriveNode, filter: HubDriveFilter) -> bool {
+    match filter {
+        HubDriveFilter::All | HubDriveFilter::Trash => true,
+        HubDriveFilter::Folders => node.is_dir,
+        HubDriveFilter::Docs => {
+            !node.is_dir && {
+                let ext = node
+                    .name
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                matches!(
+                    ext.as_str(),
+                    "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "md" | "txt"
+                        | "csv" | "json" | "yaml" | "yml" | "toml" | "rs" | "ts" | "tsx" | "js"
+                        | "py" | "sql" | "qdesign"
+                )
+            }
+        }
+        HubDriveFilter::Images => !node.is_dir && node.mime.starts_with("image/"),
+        HubDriveFilter::Media => {
+            !node.is_dir
+                && (node.mime.starts_with("video/") || node.mime.starts_with("audio/"))
+        }
+    }
+}
+
+fn filter_pill<'a>(
+    label: &'static str,
+    target: HubDriveFilter,
+    active: HubDriveFilter,
+    p: Palette,
+) -> Element<'a, Message> {
+    let on = target == active;
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let ink2 = rgba(p.ink_2);
+    button(
+        text(label)
+            .size(11.4)
+            .font(if on { semibold_font() } else { ui_font() })
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(if on { brand_deep } else { ink2 }),
+    )
+    .padding([4, 10])
+    .style(flat_button(
+        if on { p.brand_mist } else { Color::TRANSPARENT },
+        p.bg_tint_solid,
+        if on { brand } else { ink2 },
+        7.0.into(),
+    ))
+    .on_press(Message::Hub(A::DriveSetFilter(target)))
+    .into()
+}
+
+fn toggle_chip<'a>(
+    label: &'static str,
+    on: bool,
+    idx: u8,
+    p: Palette,
+) -> Element<'a, Message> {
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let ink2 = rgba(p.ink_2);
+    button(
+        row![
+            ui_icon(if on { UiIcon::Check } else { UiIcon::Plus }, 11.0, if on { p.brand_ink } else { ink2 }),
+            text(label)
+                .size(11.4)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if on { p.brand_ink } else { ink2 }),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 10])
+    .style(flat_button(
+        if on { brand } else { p.bg_tint_solid },
+        brand_deep,
+        if on { p.brand_ink } else { ink2 },
+        999.0.into(),
+    ))
+    .on_press(Message::Hub(A::DriveSyncToggleKind(idx)))
+    .into()
+}
+
+pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Element<'a, Message>> {
+    if !h.drive.open {
+        return None;
+    }
+    let room_id = h.selected.as_str();
+    let room = h.rooms.iter().find(|r| r.id == room_id);
+    let room_name = room.map(|r| r.name.as_str()).unwrap_or("当前群云盘");
+    let is_private_drive = room.is_some_and(|r| r.kind == "meeting" && r.members <= 1);
+    let dark = p.bg_paper.r < 0.25;
+    let scrim = Color::from_rgba(0.0, 0.0, 0.0, if dark { 0.68 } else { 0.44 });
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+
+    let d = &h.drive;
+    let summary = format!(
+        "{} 个文件夹 · {} 个文件 · 已用 {}",
+        d.listing.folder_count,
+        d.listing.file_count,
+        format_bytes(d.listing.total_bytes),
+    );
+
+    let header = row![
+        ui_icon(UiIcon::CloudCheck, 18.0, brand),
+        column![
+            row![
+                text(format!("{room_name} · 云盘"))
+                    .size(14.5)
+                    .font(bold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                container(
+                    text(if is_private_drive { "私密云盘" } else { "群共享盘" })
+                        .size(10.2)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                )
+                .padding([2, 8])
+                .style(move |_| flat_surface(p.brand_mist, 999.0.into())),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(summary)
+                .size(11.0)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        ]
+        .spacing(2),
+        space::horizontal(),
+        button(
+            row![
+                ui_icon(UiIcon::ArrowUp, 12.0, p.brand_ink),
+                text("上传文件")
+                    .size(11.8)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(p.brand_ink),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 12])
+        .style(flat_button(brand, brand_deep, p.brand_ink, 8.0.into()))
+        .on_press_maybe((!d.busy).then_some(Message::Hub(A::DrivePickUpload))),
+        button(
+            text(if d.sync_panel_open { "收起同步设置" } else { "同步策略" })
+                .size(11.6)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if d.sync_panel_open { brand_deep } else { ink2 }),
+        )
+        .padding([6, 11])
+        .style(flat_button(
+            if d.sync_panel_open { p.brand_mist } else { p.bg_tint_solid },
+            p.brand_mist,
+            ink2,
+            8.0.into(),
+        ))
+        .on_press(Message::Hub(A::DriveToggleSyncSettings)),
+        button(ui_icon(UiIcon::Close, 14.0, ink2))
+            .padding([6, 8])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink2, 8.0.into()))
+            .on_press(Message::Hub(A::CloseRoomDrive)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    // Breadcrumb + New Folder + Search bar
+    let mut crumbs = row![
+        button(
+            text("根目录")
+                .size(11.8)
+                .font(if d.current_parent.is_empty() { semibold_font() } else { ui_font() })
+                .shaping(text::Shaping::Advanced)
+                .color(if d.current_parent.is_empty() { brand_deep } else { ink2 }),
+        )
+        .padding([3, 7])
+        .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink2, 6.0.into()))
+        .on_press(Message::Hub(A::DriveNavigate(String::new()))),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center);
+
+    for b in &d.listing.breadcrumbs {
+        crumbs = crumbs.push(text("/").size(11.2).color(ink3)).push(
+            button(
+                text(&b.name)
+                    .size(11.8)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+            )
+            .padding([3, 7])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink2, 6.0.into()))
+            .on_press(Message::Hub(A::DriveNavigate(b.id.clone()))),
+        );
+    }
+
+    let search_box = container(
+        text_input("搜索本群云盘文件…", &d.search)
+            .size(12.0)
+            .padding([5, 9])
+            .style(borderless_input(p))
+            .on_input(|v| Message::Hub(A::DriveSearch(v))),
+    )
+    .width(Length::Fixed(180.0))
+    .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into()));
+
+    let mkdir_box = row![
+        container(
+            text_input("新建文件夹名称…", &d.new_folder_name)
+                .size(12.0)
+                .padding([5, 9])
+                .style(borderless_input(p))
+                .on_input(|v| Message::Hub(A::DriveNewFolderInput(v)))
+                .on_submit(Message::Hub(A::DriveCreateFolder)),
+        )
+        .width(Length::Fixed(146.0))
+        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+        button(
+            row![
+                ui_icon(UiIcon::Plus, 11.5, brand_deep),
+                text("新建")
+                    .size(11.4)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 9])
+        .style(flat_button(p.brand_mist, p.bg_tint_solid, brand_deep, 8.0.into()))
+        .on_press_maybe(
+            (!d.busy && !d.new_folder_name.trim().is_empty())
+                .then_some(Message::Hub(A::DriveCreateFolder)),
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let filter_bar = row![
+        filter_pill("全部", HubDriveFilter::All, d.filter, p),
+        filter_pill("文件夹", HubDriveFilter::Folders, d.filter, p),
+        filter_pill("文档代码", HubDriveFilter::Docs, d.filter, p),
+        filter_pill("图片", HubDriveFilter::Images, d.filter, p),
+        filter_pill("音视频", HubDriveFilter::Media, d.filter, p),
+        filter_pill("回收站", HubDriveFilter::Trash, d.filter, p),
+        space::horizontal(),
+        mkdir_box,
+        search_box,
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    let mut body_col = column![
+        row![
+            crumbs,
+            space::horizontal(),
+            button(
+                text(if d.loading { "刷新中…" } else { "刷新" })
+                    .size(11.2)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            )
+            .padding([3, 8])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink3, 6.0.into()))
+            .on_press(Message::Hub(A::DriveRefresh)),
+        ]
+        .align_y(Alignment::Center),
+        filter_bar,
+    ]
+    .spacing(8);
+
+    // Optional per-room Sync Policy panel
+    if d.sync_panel_open {
+        let default_rule = DriveSyncRule::default();
+        let rule = h.drive_sync_rules.get(room_id).unwrap_or(&default_rule);
+        let mut dir_list = column![].spacing(4);
+        if rule.local_dirs.is_empty() {
+            dir_list = dir_list.push(
+                text("尚未绑定本机文件夹。添加后可一键增量同步到本群云盘「/本地同步/」，支持 8 MiB 分片断点续传。")
+                    .size(11.2)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            );
+        } else {
+            for (idx, dir_path) in rule.local_dirs.iter().enumerate() {
+                dir_list = dir_list.push(
+                    row![
+                        material_folder_icon(false, 16.0),
+                        container(
+                            text(dir_path.clone())
+                                .size(11.5)
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                        )
+                        .width(Length::Fill)
+                        .clip(true),
+                        button(
+                            text("移除")
+                                .size(10.8)
+                                .shaping(text::Shaping::Advanced)
+                                .color(coral),
+                        )
+                        .padding([2, 7])
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, coral, 6.0.into()))
+                        .on_press(Message::Hub(A::DriveSyncRemoveFolder(idx))),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+
+        let sync_box = container(
+            column![
+                row![
+                    text("自动归档本群聊天附件（零拷贝秒存）：")
+                        .size(11.8)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    toggle_chip("图片", rule.auto_images, 0, p),
+                    toggle_chip("视频", rule.auto_videos, 1, p),
+                    toggle_chip("音频", rule.auto_audios, 2, p),
+                    toggle_chip("文档", rule.auto_files, 3, p),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                hairline_h(p),
+                row![
+                    text("绑定本机同步目录")
+                        .size(11.8)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    space::horizontal(),
+                    button(
+                        row![
+                            ui_icon(UiIcon::Plus, 11.0, brand_deep),
+                            text("添加本机目录")
+                                .size(11.2)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 9])
+                    .style(flat_button(p.brand_mist, p.bg_paper, brand_deep, 7.0.into()))
+                    .on_press(Message::Hub(A::DriveSyncPickFolder)),
+                    button(
+                        text(if d.syncing { "同步中…" } else { "立即增量同步" })
+                            .size(11.2)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(p.brand_ink),
+                    )
+                    .padding([4, 11])
+                    .style(flat_button(brand, brand_deep, p.brand_ink, 7.0.into()))
+                    .on_press_maybe(
+                        (!d.syncing && !rule.local_dirs.is_empty())
+                            .then_some(Message::Hub(A::DriveSyncRunNow)),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                dir_list,
+                row![
+                    text("仅同步后缀:")
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                    container(
+                        text_input("留空=全部，如 pdf,docx,mp4,qdesign", &rule.include_exts)
+                            .size(11.2)
+                            .padding([4, 8])
+                            .style(borderless_input(p))
+                            .on_input(|v| Message::Hub(A::DriveSyncExtsInput(v))),
+                    )
+                    .width(Length::FillPortion(1))
+                    .style(move |_| flat_surface(p.bg_paper, 7.0.into())),
+                    text("排除目录:")
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                    container(
+                        text_input(".git,target,node_modules,dist", &rule.exclude_patterns)
+                            .size(11.2)
+                            .padding([4, 8])
+                            .style(borderless_input(p))
+                            .on_input(|v| Message::Hub(A::DriveSyncExcludesInput(v))),
+                    )
+                    .width(Length::FillPortion(1))
+                    .style(move |_| flat_surface(p.bg_paper, 7.0.into())),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(8),
+        )
+        .padding([10, 14])
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()));
+        body_col = body_col.push(sync_box);
+    }
+
+    if let Some(status) = &d.status_note {
+        body_col = body_col.push(
+            container(
+                text(status)
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([6, 12])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.brand_mist, 8.0.into())),
+        );
+    }
+
+    // File & Folder table rows using crisp Material icons
+    let visible: Vec<&HubDriveNode> = d
+        .listing
+        .nodes
+        .iter()
+        .filter(|n| matches_filter(n, d.filter))
+        .collect();
+
+    let mut list_col = column![].spacing(4);
+    if visible.is_empty() {
+        let empty_msg = if d.filter == HubDriveFilter::Trash {
+            "回收站为空"
+        } else if !d.search.trim().is_empty() {
+            "未找到匹配的云盘文件"
+        } else {
+            "当前目录暂无文件，点击右上角「上传文件」或在聊天右键「转存到云盘」即可秒存。"
+        };
+        list_col = list_col.push(
+            container(
+                column![
+                    material_folder_icon(true, 40.0),
+                    text(empty_msg)
+                        .size(12.2)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([42, 20])
+            .align_x(Alignment::Center),
+        );
+    } else {
+        for node in visible {
+            let icon_el: Element<'a, Message> = if node.is_dir {
+                material_folder_icon(false, 22.0)
+            } else {
+                material_file_icon(&node.name, 22.0)
+            };
+            let renaming_this = d.renaming_id.as_deref() == Some(node.id.as_str());
+            let name_el: Element<'a, Message> = if renaming_this {
+                row![
+                    container(
+                        text_input("输入新名称", &d.rename_input)
+                            .size(12.2)
+                            .padding([4, 8])
+                            .style(borderless_input(p))
+                            .on_input(|v| Message::Hub(A::DriveRenameInput(v)))
+                            .on_submit(Message::Hub(A::DriveSubmitRename)),
+                    )
+                    .width(Length::Fixed(220.0))
+                    .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
+                    button(text("保存").size(11.0).color(p.brand_ink))
+                        .padding([4, 8])
+                        .style(flat_button(brand, brand_deep, p.brand_ink, 6.0.into()))
+                        .on_press(Message::Hub(A::DriveSubmitRename)),
+                    button(text("取消").size(11.0).color(ink3))
+                        .padding([4, 7])
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink3, 6.0.into()))
+                        .on_press(Message::Hub(A::DriveCancelRename)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+            } else {
+                let click_msg = if node.is_dir && d.filter != HubDriveFilter::Trash {
+                    Some(Message::Hub(A::DriveNavigate(node.id.clone())))
+                } else if !node.is_dir && d.filter != HubDriveFilter::Trash {
+                    Some(Message::Hub(A::DriveDownload {
+                        node_id: node.id.clone(),
+                        name: node.name.clone(),
+                        open_after: true,
+                    }))
+                } else {
+                    None
+                };
+                button(
+                    column![
+                        text(&node.name)
+                            .size(12.6)
+                            .font(if node.is_dir { semibold_font() } else { ui_font() })
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink1),
+                        text(if node.is_dir {
+                            format!("文件夹 · {}", node.uploader_name)
+                        } else {
+                            format!("{} · {}", format_bytes(node.size), node.uploader_name)
+                        })
+                        .size(10.6)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                    ]
+                    .spacing(1),
+                )
+                .padding([2, 4])
+                .style(flat_button(Color::TRANSPARENT, Color::TRANSPARENT, ink1, 6.0.into()))
+                .on_press_maybe(click_msg)
+                .into()
+            };
+
+            let mut actions = row![].spacing(4).align_y(Alignment::Center);
+            if d.filter == HubDriveFilter::Trash {
+                if node.can_modify {
+                    actions = actions
+                        .push(
+                            button(
+                                text("还原")
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand_deep),
+                            )
+                            .padding([4, 9])
+                            .style(flat_button(p.brand_mist, p.bg_tint_solid, brand_deep, 6.0.into()))
+                            .on_press(Message::Hub(A::DriveRestore(node.id.clone()))),
+                        )
+                        .push(
+                            button(
+                                text("彻底删除")
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(coral),
+                            )
+                            .padding([4, 9])
+                            .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, coral, 6.0.into()))
+                            .on_press(Message::Hub(A::DriveDelete {
+                                node_id: node.id.clone(),
+                                permanent: true,
+                            })),
+                        );
+                }
+            } else {
+                if !node.is_dir {
+                    actions = actions
+                        .push(
+                            button(
+                                text("发到群聊")
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand_deep),
+                            )
+                            .padding([4, 8])
+                            .style(flat_button(p.brand_mist, p.bg_tint_solid, brand_deep, 6.0.into()))
+                            .on_press(Message::Hub(A::DriveShareToChat(node.id.clone()))),
+                        )
+                        .push(
+                            button(
+                                row![
+                                    ui_icon(UiIcon::Download, 11.5, ink2),
+                                    text("下载")
+                                        .size(11.0)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink2),
+                                ]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([4, 8])
+                            .style(flat_button(p.bg_tint_solid, p.brand_mist, ink2, 6.0.into()))
+                            .on_press(Message::Hub(A::DriveDownload {
+                                node_id: node.id.clone(),
+                                name: node.name.clone(),
+                                open_after: false,
+                            })),
+                        );
+                }
+                if node.can_modify && !renaming_this {
+                    actions = actions
+                        .push(
+                            button(ui_icon(UiIcon::Pencil, 12.0, ink3))
+                                .padding([5, 7])
+                                .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink3, 6.0.into()))
+                                .on_press(Message::Hub(A::DriveStartRename(
+                                    node.id.clone(),
+                                    node.name.clone(),
+                                ))),
+                        )
+                        .push(
+                            button(ui_icon(UiIcon::Trash, 12.0, coral))
+                                .padding([5, 7])
+                                .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, coral, 6.0.into()))
+                                .on_press(Message::Hub(A::DriveDelete {
+                                    node_id: node.id.clone(),
+                                    permanent: false,
+                                })),
+                        );
+                }
+            }
+
+            let row_card = container(
+                row![
+                    icon_el,
+                    container(name_el).width(Length::Fill).clip(true),
+                    actions,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(if dark { p.bg_tint_solid } else { p.bg_paper }, 9.0.into()));
+
+            list_col = list_col.push(row_card);
+        }
+    }
+
+    let list_scroll = scrollable(list_col)
+        .height(Length::Fixed(if d.sync_panel_open { 260.0 } else { 420.0 }))
+        .width(Length::Fill);
+
+    body_col = body_col.push(hairline_h(p)).push(list_scroll);
+
+    let modal_card = opaque(
+        container(
+            column![
+                container(header).padding([14, 18]),
+                hairline_h(p),
+                container(body_col).padding([12, 18]),
+            ],
+        )
+        .max_width(880.0)
+        .width(Length::Fill)
+        .style(move |_| paper_shadow_style(p, 16.0, 10.0, 32.0)),
+    );
+
+    Some(
+        container(modal_card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(24)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| flat_surface(scrim, 0.0.into()))
+            .into(),
+    )
+}

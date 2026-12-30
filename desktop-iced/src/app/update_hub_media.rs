@@ -432,9 +432,18 @@ impl QuickAgentApp {
                     Ok(meta) => {
                         self.hub.notice.clear();
                         let kind = if meta.is_image { "image" } else { "file" };
+                        let archive_task = self.maybe_auto_archive_room_attachment(
+                            &room_id,
+                            kind,
+                            &meta.id,
+                            &meta.name,
+                        );
                         let body = serde_json::to_string(&meta).unwrap_or_default();
                         let cid = format!("att-{}-{}", self.hub.serial_next(), meta.id);
-                        self.hub.send_custom_message(&room_id, &cid, kind, body)
+                        Task::batch([
+                            self.hub.send_custom_message(&room_id, &cid, kind, body),
+                            archive_task,
+                        ])
                     }
                     Err(err) => {
                         self.hub.notice.clear();

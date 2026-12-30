@@ -5,6 +5,7 @@ mod tests;
 
 pub(crate) mod app_update_hooks;
 pub(crate) mod hub;
+pub(crate) mod hub_drive;
 pub(crate) mod hub_file_relay;
 pub(crate) mod hub_longshot;
 pub(crate) mod hub_screenshot;

@@ -512,6 +512,51 @@ pub struct HubMsgContextMenu {
     pub anchor: iced::Point,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubDriveBreadcrumb {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubDriveNode {
+    pub id: String,
+    pub room_id: String,
+    pub parent_id: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mime: String,
+    pub sha256: String,
+    pub uploader_id: String,
+    pub uploader_name: String,
+    pub created: i64,
+    pub updated: i64,
+    pub deleted_at: Option<i64>,
+    pub can_modify: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HubDriveListing {
+    pub room_id: String,
+    pub breadcrumbs: Vec<HubDriveBreadcrumb>,
+    pub nodes: Vec<HubDriveNode>,
+    pub total_bytes: u64,
+    pub file_count: u64,
+    pub folder_count: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HubDriveFilter {
+    #[default]
+    All,
+    Folders,
+    Docs,
+    Images,
+    Media,
+    Trash,
+}
+
 #[derive(Clone)]
 pub enum HubAction {
     Open,
@@ -722,6 +767,55 @@ pub enum HubAction {
     MediaPlayerToggleLoop,
     MediaPlayerOpenExternal,
     MediaPlayerSaveAs,
+    // Phase 5: Room Drive (group shared drive + 1-person private drive + chunked upload + local folder sync)
+    CreatePrivateDrive,
+    OpenRoomDrive,
+    CloseRoomDrive,
+    DriveRefresh,
+    DriveNavigate(String),
+    DriveSearch(String),
+    DriveSetFilter(HubDriveFilter),
+    DriveNewFolderInput(String),
+    DriveCreateFolder,
+    DriveStartRename(String, String),
+    DriveRenameInput(String),
+    DriveSubmitRename,
+    DriveCancelRename,
+    DriveDelete {
+        node_id: String,
+        permanent: bool,
+    },
+    DriveRestore(String),
+    DrivePickUpload,
+    DriveUploadPaths(Vec<std::path::PathBuf>),
+    DriveUploadDone {
+        name: String,
+        result: Result<String, String>,
+    },
+    DriveDownload {
+        node_id: String,
+        name: String,
+        open_after: bool,
+    },
+    DriveDownloadDone {
+        name: String,
+        open_after: bool,
+        result: Result<std::path::PathBuf, String>,
+    },
+    DriveShareToChat(String),
+    DriveSaveAttachment(i64),
+    DriveListingLoaded(Result<HubDriveListing, String>),
+    DriveOpDone(Result<String, String>),
+    DrivePrivateRoomCreated(Result<(String, String), String>),
+    DriveToggleSyncSettings,
+    DriveSyncToggleKind(u8),
+    DriveSyncPickFolder,
+    DriveSyncFolderPicked(std::path::PathBuf),
+    DriveSyncRemoveFolder(usize),
+    DriveSyncExtsInput(String),
+    DriveSyncExcludesInput(String),
+    DriveSyncRunNow,
+    DriveSyncFinished(Result<String, String>),
     InboxExecute {
         id: String,
         auto_send: bool,

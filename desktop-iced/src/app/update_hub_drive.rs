@@ -1,0 +1,692 @@
+//! Phase 5 Hub Room Drive update handlers:
+//! - Create 1-person private drive room (`POST /drive/private-room`)
+//! - Browse/search/filter room virtual directory tree, mkdir, rename, soft-delete/restore
+//! - 8 MiB chunked resumable upload (with SHA-256 instant-upload) & streaming download
+//! - Zero-copy Chat <-> Drive bridge (`save-attachment` & `share-to-chat`)
+//! - Per-room sync policy (auto-archive chat attachment kinds + bound local directory incremental sync)
+
+use super::*;
+use crate::kernel::hub_drive;
+use HubAction as A;
+use quickagent_bridge::hub_local_db::{
+    DriveSyncRule, load_drive_sync_rules, save_drive_sync_rule,
+};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HubDriveState {
+    pub open: bool,
+    pub loading: bool,
+    pub busy: bool,
+    pub syncing: bool,
+    pub sync_panel_open: bool,
+    pub current_parent: String,
+    pub search: String,
+    pub filter: HubDriveFilter,
+    pub new_folder_name: String,
+    pub renaming_id: Option<String>,
+    pub rename_input: String,
+    pub status_note: Option<String>,
+    pub listing: HubDriveListing,
+}
+
+fn hub_drive_db_path() -> PathBuf {
+    desktop_data_dir().join("hub-local.db")
+}
+
+impl QuickAgentApp {
+    pub(super) fn load_hub_drive_sync_rules(&mut self) {
+        let Some(dev) = &self.hub.device else {
+            return;
+        };
+        self.hub.drive_sync_rules =
+            load_drive_sync_rules(&hub_drive_db_path(), &dev.server, &dev.id);
+    }
+
+    fn persist_current_drive_rule(&self, room_id: &str) {
+        if !self.persist_ui_prefs {
+            return;
+        }
+        let Some(dev) = &self.hub.device else {
+            return;
+        };
+        if let Some(rule) = self.hub.drive_sync_rules.get(room_id) {
+            save_drive_sync_rule(&hub_drive_db_path(), &dev.server, &dev.id, rule);
+        }
+    }
+
+    fn spawn_drive_refresh(&mut self) -> Task<Message> {
+        let Some(dev) = self.hub.device.clone() else {
+            return Task::none();
+        };
+        let room_id = self.hub.selected.clone();
+        if room_id.is_empty() {
+            return Task::none();
+        }
+        let parent_id = self.hub.drive.current_parent.clone();
+        let search = self.hub.drive.search.clone();
+        let include_trash = self.hub.drive.filter == HubDriveFilter::Trash;
+        self.hub.drive.loading = true;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    hub_drive::list_nodes(
+                        &dev.server,
+                        &dev.token,
+                        &room_id,
+                        &parent_id,
+                        &search,
+                        include_trash,
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("读取群云盘失败：{e}")))
+            },
+            |res| Message::Hub(A::DriveListingLoaded(res)),
+        )
+    }
+
+    /// Background zero-copy auto-archive when a room's sync policy enables archiving this attachment kind.
+    pub(super) fn maybe_auto_archive_room_attachment(
+        &self,
+        room_id: &str,
+        kind: &str,
+        attachment_id: &str,
+        name: &str,
+    ) -> Task<Message> {
+        let Some(dev) = self.hub.device.clone() else {
+            return Task::none();
+        };
+        let Some(rule) = self.hub.drive_sync_rules.get(room_id) else {
+            return Task::none();
+        };
+        let enabled = match kind {
+            "image" => rule.auto_images,
+            "video" => rule.auto_videos,
+            "audio" | "voice" => rule.auto_audios,
+            "file" => rule.auto_files,
+            _ => false,
+        };
+        if !enabled || attachment_id.is_empty() {
+            return Task::none();
+        }
+        let room = room_id.to_owned();
+        let att_id = attachment_id.to_owned();
+        let fname = name.to_owned();
+        Task::perform(
+            async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = hub_drive::save_attachment(
+                        &dev.server,
+                        &dev.token,
+                        &room,
+                        &att_id,
+                        "",
+                        &fname,
+                    );
+                })
+                .await;
+                Message::Hub(A::CloseMsgMenu)
+            },
+            |m| m,
+        )
+    }
+
+    pub(super) fn update_hub_drive(&mut self, action: A) -> Task<Message> {
+        match action {
+            A::CreatePrivateDrive => {
+                let Some(dev) = self.hub.device.clone() else {
+                    return self.notify_toast("请先登录 Hub 后创建私密云盘", true);
+                };
+                self.hub.notice = "正在创建个人私密云盘…".into();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            hub_drive::create_private_room(&dev.server, &dev.token, "我的私密云盘")
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("创建私密云盘失败：{e}")))
+                    },
+                    |res| Message::Hub(A::DrivePrivateRoomCreated(res)),
+                )
+            }
+            A::DrivePrivateRoomCreated(res) => match res {
+                Ok((room_id, name)) => {
+                    self.hub.selected = room_id.clone();
+                    self.hub.drive.open = true;
+                    self.hub.drive.current_parent.clear();
+                    self.hub.drive.filter = HubDriveFilter::All;
+                    self.hub.drive.search.clear();
+                    self.hub.drive.status_note = Some(format!("已创建「{name}」（仅你自己可访问，拉人进群即可变共享盘）"));
+                    let sync_task = self.hub.sync();
+                    let list_task = self.spawn_drive_refresh();
+                    Task::batch([sync_task, list_task])
+                }
+                Err(e) => self.notify_toast(e, true),
+            },
+            A::OpenRoomDrive => {
+                if self.hub.selected.is_empty() {
+                    return self.notify_toast("请先选择一个群聊或私密盘会话", true);
+                }
+                if self.hub.drive_sync_rules.is_empty() {
+                    self.load_hub_drive_sync_rules();
+                }
+                self.hub.drive.open = true;
+                self.hub.drive.current_parent.clear();
+                self.hub.drive.filter = HubDriveFilter::All;
+                self.hub.drive.search.clear();
+                self.hub.drive.renaming_id = None;
+                self.hub.drive.status_note = None;
+                self.spawn_drive_refresh()
+            }
+            A::CloseRoomDrive => {
+                self.hub.drive.open = false;
+                self.hub.drive.renaming_id = None;
+                Task::none()
+            }
+            A::DriveRefresh => self.spawn_drive_refresh(),
+            A::DriveNavigate(parent_id) => {
+                self.hub.drive.current_parent = parent_id;
+                self.hub.drive.search.clear();
+                if self.hub.drive.filter == HubDriveFilter::Trash {
+                    self.hub.drive.filter = HubDriveFilter::All;
+                }
+                self.hub.drive.renaming_id = None;
+                self.spawn_drive_refresh()
+            }
+            A::DriveSearch(q) => {
+                self.hub.drive.search = q;
+                self.spawn_drive_refresh()
+            }
+            A::DriveSetFilter(f) => {
+                let trash_changed =
+                    (self.hub.drive.filter == HubDriveFilter::Trash) != (f == HubDriveFilter::Trash);
+                self.hub.drive.filter = f;
+                self.hub.drive.renaming_id = None;
+                if trash_changed {
+                    self.spawn_drive_refresh()
+                } else {
+                    Task::none()
+                }
+            }
+            A::DriveNewFolderInput(v) => {
+                self.hub.drive.new_folder_name = v;
+                Task::none()
+            }
+            A::DriveCreateFolder => {
+                let name = self.hub.drive.new_folder_name.trim().to_owned();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let room_id = self.hub.selected.clone();
+                let parent_id = self.hub.drive.current_parent.clone();
+                self.hub.drive.new_folder_name.clear();
+                self.hub.drive.busy = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            hub_drive::mkdir(&dev.server, &dev.token, &room_id, &parent_id, &name)
+                                .map(|_| format!("已创建文件夹「{name}」"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("创建文件夹失败：{e}")))
+                    },
+                    |res| Message::Hub(A::DriveOpDone(res)),
+                )
+            }
+            A::DriveStartRename(node_id, cur_name) => {
+                self.hub.drive.renaming_id = Some(node_id);
+                self.hub.drive.rename_input = cur_name;
+                Task::none()
+            }
+            A::DriveRenameInput(v) => {
+                self.hub.drive.rename_input = v;
+                Task::none()
+            }
+            A::DriveCancelRename => {
+                self.hub.drive.renaming_id = None;
+                self.hub.drive.rename_input.clear();
+                Task::none()
+            }
+            A::DriveSubmitRename => {
+                let Some(node_id) = self.hub.drive.renaming_id.take() else {
+                    return Task::none();
+                };
+                let new_name = self.hub.drive.rename_input.trim().to_owned();
+                if new_name.is_empty() {
+                    return Task::none();
+                }
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let room_id = self.hub.selected.clone();
+                self.hub.drive.busy = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            hub_drive::rename_node(
+                                &dev.server,
+                                &dev.token,
+                                &room_id,
+                                &node_id,
+                                &new_name,
+                            )
+                            .map(|_| format!("已重命名为「{new_name}」"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("重命名失败：{e}")))
+                    },
+                    |res| Message::Hub(A::DriveOpDone(res)),
+                )
+            }
+            A::DriveDelete { node_id, permanent } => {
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let room_id = self.hub.selected.clone();
+                self.hub.drive.busy = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            hub_drive::delete_node(
+                                &dev.server,
+                                &dev.token,
+                                &room_id,
+                                &node_id,
+                                permanent,
+                            )
+                            .map(|_| {
+                                if permanent {
+                                    "已彻底删除".to_owned()
+                                } else {
+                                    "已移入回收站".to_owned()
+                                }
+                            })
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("删除失败：{e}")))
+                    },
+                    |res| Message::Hub(A::DriveOpDone(res)),
+                )
+            }
+            A::DriveRestore(node_id) => {
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let room_id = self.hub.selected.clone();
+                self.hub.drive.busy = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            hub_drive::restore_node(&dev.server, &dev.token, &room_id, &node_id)
+                                .map(|_| "已从回收站还原".to_owned())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("还原失败：{e}")))
+                    },
+                    |res| Message::Hub(A::DriveOpDone(res)),
+                )
+            }
+            A::DrivePickUpload => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("选择要上传到本群云盘的文件（支持大文件 8 MiB 分片断点续传）")
+                        .pick_files()
+                        .await
+                        .map(|list| {
+                            list.into_iter()
+                                .map(|h| PathBuf::from(strip_verbatim_prefix(&h.path().to_string_lossy())))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                },
+                |paths| {
+                    if paths.is_empty() {
+                        Message::Hub(A::CloseMsgMenu)
+                    } else {
+                        Message::Hub(A::DriveUploadPaths(paths))
+                    }
+                },
+            ),
+            A::DriveUploadPaths(paths) => {
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let room_id = self.hub.selected.clone();
+                let parent_id = self.hub.drive.current_parent.clone();
+                self.hub.drive.busy = true;
+                self.hub.drive.status_note = Some(format!(
+                    "正在上传 {} 个文件到群云盘（支持 SHA-256 秒传与 8 MiB 分片续传）…",
+                    paths.len()
+                ));
+                let mut tasks = Vec::new();
+                for path in paths {
+                    let d = dev.clone();
+                    let rid = room_id.clone();
+                    let pid = parent_id.clone();
+                    let fname = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("file.bin")
+                        .to_owned();
+                    tasks.push(Task::perform(
+                        async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                hub_drive::upload_file_chunked(&d.server, &d.token, &rid, &pid, &path)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("上传中断：{e}")));
+                            (fname, res)
+                        },
+                        |(name, result)| Message::Hub(A::DriveUploadDone { name, result }),
+                    ));
+                }
+                Task::batch(tasks)
+            }
+            A::DriveUploadDone { name, result } => {
+                self.hub.drive.busy = false;
+                match result {
+                    Ok(msg) => {
+                        self.hub.drive.status_note = Some(msg);
+                        self.spawn_drive_refresh()
+                    }
+                    Err(e) => {
+                        self.hub.drive.status_note = Some(format!("{name} 上传失败：{e}"));
+                        Task::none()
+                    }
+                }
+            }
+            A::DriveDownload {
+                node_id,
+                name,
+                open_after,
+            } => {
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let base_dir = if !self.state.download_dir.trim().is_empty() {
+                    PathBuf::from(strip_verbatim_prefix(self.state.download_dir.trim()))
+                } else {
+                    desktop_data_dir().join("hub-drive-downloads")
+                };
+                let safe_name = name
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("download.bin")
+                    .to_owned();
+                let dest = base_dir.join(&safe_name);
+                self.hub.drive.status_note = Some(format!("正在下载「{safe_name}」…"));
+                Task::perform(
+                    async move {
+                        let res = tokio::task::spawn_blocking(move || {
+                            hub_drive::download_drive_file(&dev.server, &dev.token, &node_id, &dest)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("下载失败：{e}")));
+                        (safe_name, open_after, res)
+                    },
+                    |(name, open_after, result)| {
+                        Message::Hub(A::DriveDownloadDone {
+                            name,
+                            open_after,
+                            result,
+                        })
+                    },
+                )
+            }
+            A::DriveDownloadDone {
+                name,
+                open_after,
+                result,
+            } => match result {
+                Ok(path) => {
+                    let clean = strip_verbatim_prefix(&path.to_string_lossy());
+                    self.hub.drive.status_note = Some(format!("已下载到：{clean}"));
+                    if open_after {
+                        let _ = open_path_in_os(&path);
+                    }
+                    self.notify_toast(format!("已下载：{name}"), false)
+                }
+                Err(e) => {
+                    self.hub.drive.status_note = Some(format!("下载失败：{e}"));
+                    self.notify_toast(e, true)
+                }
+            },
+            A::DriveShareToChat(node_id) => {
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let room_id = self.hub.selected.clone();
+                self.hub.drive.busy = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            hub_drive::share_to_chat(&dev.server, &dev.token, &room_id, &node_id)
+                                .map(|_| "已零拷贝分享到本群聊天".to_owned())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("分享失败：{e}")))
+                    },
+                    |res| Message::Hub(A::DriveOpDone(res)),
+                )
+            }
+            A::DriveSaveAttachment(seq) => {
+                self.hub.msg_menu = None;
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let Some(mail) = self.hub.mails.iter().find(|m| m.seq == seq).cloned() else {
+                    return Task::none();
+                };
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&mail.text) else {
+                    return self.notify_toast("该消息不含可转存的云端附件", true);
+                };
+                let att_id = v["id"].as_str().unwrap_or("").to_owned();
+                if att_id.is_empty() {
+                    return self.notify_toast("该消息未关联云端附件编号", true);
+                }
+                let name = v["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(if mail.kind == "voice" { "voice.wav" } else { "attachment.bin" })
+                    .to_owned();
+                let room_id = mail.room_id;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            hub_drive::save_attachment(
+                                &dev.server,
+                                &dev.token,
+                                &room_id,
+                                &att_id,
+                                "",
+                                &name,
+                            )
+                            .map(|_| format!("已零拷贝转存「{name}」到本群云盘"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("转存失败：{e}")))
+                    },
+                    |res| Message::Hub(A::DriveOpDone(res)),
+                )
+            }
+            A::DriveListingLoaded(res) => {
+                self.hub.drive.loading = false;
+                match res {
+                    Ok(listing) => {
+                        self.hub.drive.listing = listing;
+                        Task::none()
+                    }
+                    Err(e) => {
+                        self.hub.drive.status_note = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            A::DriveOpDone(res) => {
+                self.hub.drive.busy = false;
+                match res {
+                    Ok(msg) => {
+                        self.hub.drive.status_note = Some(msg.clone());
+                        let mut tasks = vec![self.notify_toast(msg, false)];
+                        if self.hub.drive.open {
+                            tasks.push(self.spawn_drive_refresh());
+                        }
+                        tasks.push(self.hub.sync());
+                        Task::batch(tasks)
+                    }
+                    Err(e) => {
+                        self.hub.drive.status_note = Some(e.clone());
+                        self.notify_toast(e, true)
+                    }
+                }
+            }
+            A::DriveToggleSyncSettings => {
+                self.hub.drive.sync_panel_open = !self.hub.drive.sync_panel_open;
+                Task::none()
+            }
+            A::DriveSyncToggleKind(idx) => {
+                let room_id = self.hub.selected.clone();
+                if room_id.is_empty() {
+                    return Task::none();
+                }
+                let entry = self
+                    .hub
+                    .drive_sync_rules
+                    .entry(room_id.clone())
+                    .or_insert_with(|| DriveSyncRule {
+                        room_id: room_id.clone(),
+                        ..Default::default()
+                    });
+                match idx {
+                    0 => entry.auto_images = !entry.auto_images,
+                    1 => entry.auto_videos = !entry.auto_videos,
+                    2 => entry.auto_audios = !entry.auto_audios,
+                    3 => entry.auto_files = !entry.auto_files,
+                    _ => {}
+                }
+                self.persist_current_drive_rule(&room_id);
+                Task::none()
+            }
+            A::DriveSyncPickFolder => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("选择要同步到本群云盘的本机文件夹")
+                        .pick_folder()
+                        .await
+                        .map(|h| PathBuf::from(strip_verbatim_prefix(&h.path().to_string_lossy())))
+                },
+                |opt| match opt {
+                    Some(p) => Message::Hub(A::DriveSyncFolderPicked(p)),
+                    None => Message::Hub(A::CloseMsgMenu),
+                },
+            ),
+            A::DriveSyncFolderPicked(path) => {
+                let room_id = self.hub.selected.clone();
+                let norm = strip_verbatim_prefix(&path.to_string_lossy()).replace('\\', "/");
+                let entry = self
+                    .hub
+                    .drive_sync_rules
+                    .entry(room_id.clone())
+                    .or_insert_with(|| DriveSyncRule {
+                        room_id: room_id.clone(),
+                        ..Default::default()
+                    });
+                if !entry.local_dirs.iter().any(|d| d.eq_ignore_ascii_case(&norm)) {
+                    entry.local_dirs.push(norm);
+                }
+                self.persist_current_drive_rule(&room_id);
+                Task::none()
+            }
+            A::DriveSyncRemoveFolder(idx) => {
+                let room_id = self.hub.selected.clone();
+                if let Some(rule) = self.hub.drive_sync_rules.get_mut(&room_id)
+                    && idx < rule.local_dirs.len()
+                {
+                    rule.local_dirs.remove(idx);
+                    self.persist_current_drive_rule(&room_id);
+                }
+                Task::none()
+            }
+            A::DriveSyncExtsInput(v) => {
+                let room_id = self.hub.selected.clone();
+                let entry = self
+                    .hub
+                    .drive_sync_rules
+                    .entry(room_id.clone())
+                    .or_insert_with(|| DriveSyncRule {
+                        room_id: room_id.clone(),
+                        ..Default::default()
+                    });
+                entry.include_exts = v;
+                self.persist_current_drive_rule(&room_id);
+                Task::none()
+            }
+            A::DriveSyncExcludesInput(v) => {
+                let room_id = self.hub.selected.clone();
+                let entry = self
+                    .hub
+                    .drive_sync_rules
+                    .entry(room_id.clone())
+                    .or_insert_with(|| DriveSyncRule {
+                        room_id: room_id.clone(),
+                        ..Default::default()
+                    });
+                entry.exclude_patterns = v;
+                self.persist_current_drive_rule(&room_id);
+                Task::none()
+            }
+            A::DriveSyncRunNow => {
+                let Some(dev) = self.hub.device.clone() else {
+                    return Task::none();
+                };
+                let room_id = self.hub.selected.clone();
+                let Some(rule) = self.hub.drive_sync_rules.get(&room_id).cloned() else {
+                    return self.notify_toast("请先绑定至少一个本机目录", true);
+                };
+                self.hub.drive.syncing = true;
+                self.hub.drive.status_note = Some("正在扫描本机目录并执行增量同步…".into());
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            hub_drive::sync_local_folders_to_room(
+                                &dev.server,
+                                &dev.token,
+                                &room_id,
+                                &rule,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("目录同步失败：{e}")))
+                    },
+                    |res| Message::Hub(A::DriveSyncFinished(res)),
+                )
+            }
+            A::DriveSyncFinished(res) => {
+                self.hub.drive.syncing = false;
+                let room_id = self.hub.selected.clone();
+                match res {
+                    Ok(msg) => {
+                        if let Some(rule) = self.hub.drive_sync_rules.get_mut(&room_id) {
+                            rule.last_sync_at = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as i64;
+                        }
+                        self.persist_current_drive_rule(&room_id);
+                        self.hub.drive.status_note = Some(msg.clone());
+                        Task::batch([self.notify_toast(msg, false), self.spawn_drive_refresh()])
+                    }
+                    Err(e) => {
+                        self.hub.drive.status_note = Some(e.clone());
+                        self.notify_toast(e, true)
+                    }
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+}

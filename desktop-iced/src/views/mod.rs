@@ -4,6 +4,7 @@ pub mod hub;
 pub mod hub_av;
 pub mod hub_avatars;
 pub mod hub_contacts;
+pub mod hub_drive;
 pub mod hub_emoji;
 pub mod hub_inbox;
 pub mod hub_media;

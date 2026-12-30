@@ -1601,3 +1601,199 @@ async fn hub_phase4_video_audio_voice_messages_and_cross_room_forwarding() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn hub_phase5_room_drive_chunked_upload_instant_dedup_and_chat_bridge() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (url, server) = start(&dir.path().join("hub.db")).await;
+    let client = Client::new();
+
+    // Verify /info advertises room-drive-v1 and drive-chunked-v1
+    let info = client
+        .get(format!("{url}/info"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let feats: Vec<&str> = info["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(feats.contains(&"room-drive-v1"));
+    assert!(feats.contains(&"drive-chunked-v1"));
+
+    let alice = account(&url, "AliceDrive", "desktop").await;
+    let bob = account(&url, "BobDrive", "desktop").await;
+
+    // 1. Private 1-person drive room: only Alice can access; Bob gets 403
+    let priv_room = post(&url, "drive/private-room", &alice, json!({ "name": "我的研发资料盘" }), 200)
+        .await["room_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        client
+            .get(format!("{url}/drive/{priv_room}/nodes"))
+            .bearer_auth(&bob)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 2. Folder creation, rename, move & cycle prevention
+    let dir_a = post(&url, "drive/mkdir", &alice, json!({ "room_id": priv_room, "name": "项目文档" }), 200)
+        .await["node"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dir_b = post(&url, "drive/mkdir", &alice, json!({ "room_id": priv_room, "parent_id": dir_a, "name": "子目录" }), 200)
+        .await["node"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Moving parent into child must fail with 400
+    post(&url, "drive/move", &alice, json!({ "room_id": priv_room, "node_id": dir_a, "target_parent_id": dir_b }), 400).await;
+    post(&url, "drive/rename", &alice, json!({ "room_id": priv_room, "node_id": dir_b, "name": "归档2026" }), 200).await;
+
+    // 3. Multi-chunk resumable upload (2 chunks) + resume status check + Range 206 download
+    let chunk1 = vec![b'A'; 4096];
+    let chunk2 = vec![b'B'; 2048];
+    let mut full = Vec::new();
+    full.extend_from_slice(&chunk1);
+    full.extend_from_slice(&chunk2);
+    let mut hasher = Sha256::new();
+    hasher.update(&full);
+    let sha_hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+
+    let init = post(
+        &url,
+        "drive/uploads/init",
+        &alice,
+        json!({
+            "room_id": priv_room,
+            "parent_id": dir_b,
+            "name": "architecture.pdf",
+            "mime": "application/pdf",
+            "total_size": full.len(),
+            "sha256": sha_hex
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(init["instant"], json!(false));
+    let upload_id = init["upload_id"].as_str().unwrap().to_owned();
+
+    let r1 = client
+        .put(format!("{url}/drive/uploads/{upload_id}/chunk"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Offset", "0")
+        .body(chunk1)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+    let j1: Value = r1.json().await.unwrap();
+    assert_eq!(j1["completed"], json!(false));
+    assert_eq!(j1["uploaded_bytes"], json!(4096));
+
+    // Resume status query returns exact 4096 offset
+    let st = client
+        .get(format!("{url}/drive/uploads/{upload_id}"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(st["uploaded_bytes"], json!(4096));
+
+    let r2 = client
+        .put(format!("{url}/drive/uploads/{upload_id}/chunk"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Offset", "4096")
+        .body(chunk2)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+    let j2: Value = r2.json().await.unwrap();
+    assert_eq!(j2["completed"], json!(true));
+    let file_id = j2["node"]["id"].as_str().unwrap().to_owned();
+
+    // Full download + Range 206 partial download
+    let dl_full = client
+        .get(format!("{url}/drive/files/{file_id}"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_full.status(), StatusCode::OK);
+    assert_eq!(dl_full.bytes().await.unwrap().as_ref(), full.as_slice());
+
+    let dl_part = client
+        .get(format!("{url}/drive/files/{file_id}"))
+        .bearer_auth(&alice)
+        .header("Range", "bytes=4090-4105")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_part.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(dl_part.bytes().await.unwrap().as_ref(), &full[4090..=4105]);
+
+    // 4. SHA-256 instant-upload (秒传): uploading same sha256 completes in 0 bytes!
+    let inst = post(
+        &url,
+        "drive/uploads/init",
+        &alice,
+        json!({
+            "room_id": priv_room,
+            "parent_id": "",
+            "name": "copy-architecture.pdf",
+            "mime": "application/pdf",
+            "total_size": full.len(),
+            "sha256": sha_hex
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(inst["instant"], json!(true));
+    let inst_id = inst["node"]["id"].as_str().unwrap().to_owned();
+
+    // 5. Soft delete -> Trash -> Restore
+    post(&url, "drive/delete", &alice, json!({ "room_id": priv_room, "node_id": inst_id }), 200).await;
+    let trash = client
+        .get(format!("{url}/drive/{priv_room}/nodes?include_trash=true"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(trash["nodes"].as_array().unwrap().len(), 1);
+    post(&url, "drive/restore", &alice, json!({ "room_id": priv_room, "node_id": inst_id }), 200).await;
+
+    // 6. Zero-copy Drive -> Chat share & Chat -> Drive save-attachment
+    let shared = post(&url, "drive/share-to-chat", &alice, json!({ "room_id": priv_room, "node_id": file_id }), 200).await;
+    let att_id = shared["attachment_id"].as_str().unwrap().to_owned();
+    let saved = post(
+        &url,
+        "drive/save-attachment",
+        &alice,
+        json!({ "room_id": priv_room, "attachment_id": att_id, "parent_id": dir_a }),
+        200,
+    )
+    .await;
+    assert_eq!(saved["node"]["size"], json!(full.len()));
+
+    server.abort();
+}

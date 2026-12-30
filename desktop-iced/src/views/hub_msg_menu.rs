@@ -178,14 +178,27 @@ pub(crate) fn view_msg_context_menu(h: &Hub, p: Palette) -> Option<Element<'_, M
                 UiIcon::Folder,
                 ink1,
                 A::SaveAttachmentAs(seq),
+            ))
+            .push(menu_item(
+                "转存到本群云盘",
+                UiIcon::CloudCheck,
+                brand_deep,
+                A::DriveSaveAttachment(seq),
             ));
     } else if is_file {
-        items = items.push(menu_item(
-            "另存为…",
-            UiIcon::Folder,
-            ink1,
-            A::SaveAttachmentAs(seq),
-        ));
+        items = items
+            .push(menu_item(
+                "另存为…",
+                UiIcon::Folder,
+                ink1,
+                A::SaveAttachmentAs(seq),
+            ))
+            .push(menu_item(
+                "转存到本群云盘",
+                UiIcon::CloudCheck,
+                brand_deep,
+                A::DriveSaveAttachment(seq),
+            ));
     } else if is_voice_or_audio {
         items = items
             .push(menu_item(
@@ -199,6 +212,12 @@ pub(crate) fn view_msg_context_menu(h: &Hub, p: Palette) -> Option<Element<'_, M
                 UiIcon::Search,
                 brand_deep,
                 A::TranscribeVoice(seq),
+            ))
+            .push(menu_item(
+                "转存到本群云盘",
+                UiIcon::CloudCheck,
+                ink1,
+                A::DriveSaveAttachment(seq),
             ));
     } else if is_text_like {
         items = items

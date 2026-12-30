@@ -286,6 +286,88 @@ impl GoogleDriveBackend {
         Ok(format!("{GDRIVE_REF_PREFIX}{}", uploaded.id))
     }
 
+    /// Initiate a zero-disk Google Drive Resumable Upload session for multi-chunk uploads (e.g. 8 MiB chunks).
+    pub(super) async fn initiate_resumable_upload(
+        &self,
+        name: &str,
+        total_len: u64,
+    ) -> Result<String> {
+        let token = self.access_token().await?;
+        let folder_id = self.ensure_folder_id(&token).await?;
+        let init_resp = self
+            .client
+            .post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id")
+            .bearer_auth(&token)
+            .header("X-Upload-Content-Type", "application/octet-stream")
+            .header("X-Upload-Content-Length", total_len.to_string())
+            .json(&json!({
+                "name": name,
+                "parents": [folder_id],
+            }))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::error!("hub gdrive chunked init failed: {e}");
+                error(StatusCode::BAD_GATEWAY, "云盘分片上传初始化失败")
+            })?;
+        if !init_resp.status().is_success() {
+            let status = init_resp.status();
+            let text = init_resp.text().await.unwrap_or_default();
+            tracing::error!("hub gdrive chunked init HTTP {status}: {text}");
+            return Err(error(StatusCode::BAD_GATEWAY, "云盘分片上传初始化被拒绝"));
+        }
+        init_resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .ok_or_else(|| error(StatusCode::BAD_GATEWAY, "云盘上传缺少会话地址"))
+    }
+
+    /// Relay a single sequential chunk directly to Google Drive without touching VPS disk.
+    /// Returns `Ok(None)` when Drive responds `308 Resume Incomplete`, or `Ok(Some("gdrive:<id>"))`
+    /// once the final chunk completes (`200`/`201`).
+    pub(super) async fn upload_resumable_chunk(
+        &self,
+        upload_uri: &str,
+        chunk: Vec<u8>,
+        start: u64,
+        total_len: u64,
+    ) -> Result<Option<String>> {
+        let len = chunk.len() as u64;
+        if len == 0 {
+            return Err(error(StatusCode::BAD_REQUEST, "上传分片为空"));
+        }
+        let end = start.saturating_add(len).saturating_sub(1);
+        let content_range = format!("bytes {start}-{end}/{total_len}");
+        let resp = self
+            .client
+            .put(upload_uri)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_LENGTH, len.to_string())
+            .header(header::CONTENT_RANGE, content_range)
+            .body(chunk)
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::error!("hub gdrive chunk PUT failed: {e}");
+                error(StatusCode::BAD_GATEWAY, "云盘分片转发中断")
+            })?;
+        let status = resp.status();
+        if status.as_u16() == 308 {
+            return Ok(None);
+        }
+        if status.is_success() {
+            let uploaded: DriveFileId = resp.json().await.map_err(internal)?;
+            return Ok(Some(format!("{GDRIVE_REF_PREFIX}{}", uploaded.id)));
+        }
+        let text = resp.text().await.unwrap_or_default();
+        tracing::error!("hub gdrive chunk PUT HTTP {status}: {text}");
+        Err(error(StatusCode::BAD_GATEWAY, "云盘分片写入失败"))
+    }
+
     /// Persist a small file (`<= 2 MiB`) into local LRU hot-cache and trim excess entries asynchronously.
     pub(super) async fn store_hot_cache_from_tmp(&self, tmp: &Path, sha256_hex: &str) {
         let dest = self.cache_path(sha256_hex);

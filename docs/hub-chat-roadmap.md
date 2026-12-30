@@ -255,6 +255,7 @@
 | **Phase 2（微信级右键、多选与转发、好友治理）** | 消息多选 + **逐条转发 / 打包合并转发（`forward_bundles` + 跨房间 `sha256` 附件授权 + 记录详情窗）**；完整文本/图片右键菜单（放大阅读、AI 翻译、搜一搜、收藏、提醒、置顶、表情回应）；**删除好友（软解除）与拉黑/黑名单全路由拦截**；未读角标、多端已读/置顶同步、防抢滚动与全文搜索/媒体墙 | 中大 |
 | **Phase 3（截图 & 长截图）** | 跨平台框选截图 + 轻量标注工具；多选聊天离屏高清长截图合成（支持隐私打码） | 中 |
 | **Phase 4（独立音视频模块 & 语音）** | 新建 `desktop-iced/crates/qa-media-player`（复用 Win/macOS `cpal` + Linux `libpulse-simple` 音频抽象，保 `cargo-xwin` 轻量构建）；服务端附件流式 `Range` 下载与磁盘配额/TTL；接入视频消息（封面+时长+播放）、音频波形条、按住录音发语音 + AI 语音转文字 | 大 |
+| **Phase 5（Hub 群云盘 / Room Drive）** | 按房间 `room_id` 隔离的群共享云盘（1 人群天然即为个人私密云盘，拉人即变群共享盘）；服务端 Schema `v9`（`room_drive_nodes` 虚拟目录树 + 回收站 + `room_drive_uploads` **8 MiB 零落盘分片断点续传直通 Google Drive Resumable Upload** + 聊天附件零拷贝秒转）；客户端复用 `material_folder_icon` / `material_file_icon` 全套彩色图标，支持房间顶栏「云盘」、快捷「新建私密盘」、拖拽大文件断点续传、以及按群配置的「自动归档聊天类型 & 本机目录增量同步」 | 中大 |
 
 ---
 

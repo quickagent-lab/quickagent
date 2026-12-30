@@ -100,6 +100,9 @@ pub(crate) struct Hub {
     pub voice_player: Option<ActiveVoicePlayer>,
     pub voice_recorder: Option<ActiveVoiceRecorder>,
     pub voice_played: std::collections::HashSet<i64>,
+    // Phase 5 state (Room Drive + per-room sync rules)
+    pub drive: super::update_hub_drive::HubDriveState,
+    pub drive_sync_rules: HashMap<String, quickagent_bridge::hub_local_db::DriveSyncRule>,
     polling: bool,
     serial: u64,
     cursor: i64,
@@ -473,7 +476,7 @@ impl Hub {
         })
     }
 
-    fn sync(&mut self) -> Task<Message> {
+    pub(super) fn sync(&mut self) -> Task<Message> {
         if self.device.is_none() || self.busy || self.polling || self.confirming {
             return Task::none();
         }
@@ -561,7 +564,8 @@ impl QuickAgentApp {
                 if persist {
                     h.inbox = super::update_hub_inbox::load_desktop_inbox();
                 }
-                return h.sync();
+                self.load_hub_drive_sync_rules();
+                return self.hub.sync();
             }
             A::Close => {
                 let h = &mut self.hub;
@@ -1052,6 +1056,40 @@ impl QuickAgentApp {
             | A::MediaPlayerToggleLoop
             | A::MediaPlayerOpenExternal
             | A::MediaPlayerSaveAs => return self.update_hub_phase4(action),
+            A::CreatePrivateDrive
+            | A::OpenRoomDrive
+            | A::CloseRoomDrive
+            | A::DriveRefresh
+            | A::DriveNavigate(_)
+            | A::DriveSearch(_)
+            | A::DriveSetFilter(_)
+            | A::DriveNewFolderInput(_)
+            | A::DriveCreateFolder
+            | A::DriveStartRename(_, _)
+            | A::DriveRenameInput(_)
+            | A::DriveSubmitRename
+            | A::DriveCancelRename
+            | A::DriveDelete { .. }
+            | A::DriveRestore(_)
+            | A::DrivePickUpload
+            | A::DriveUploadPaths(_)
+            | A::DriveUploadDone { .. }
+            | A::DriveDownload { .. }
+            | A::DriveDownloadDone { .. }
+            | A::DriveShareToChat(_)
+            | A::DriveSaveAttachment(_)
+            | A::DriveListingLoaded(_)
+            | A::DriveOpDone(_)
+            | A::DrivePrivateRoomCreated(_)
+            | A::DriveToggleSyncSettings
+            | A::DriveSyncToggleKind(_)
+            | A::DriveSyncPickFolder
+            | A::DriveSyncFolderPicked(_)
+            | A::DriveSyncRemoveFolder(_)
+            | A::DriveSyncExtsInput(_)
+            | A::DriveSyncExcludesInput(_)
+            | A::DriveSyncRunNow
+            | A::DriveSyncFinished(_) => return self.update_hub_drive(action),
             _ if !h.rooms.iter().any(|r| r.id == h.selected) => {}
             A::VoiceJoin => {
                 if h.voice.is_none() {

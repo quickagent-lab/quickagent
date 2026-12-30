@@ -32,6 +32,35 @@ pub struct HubReminder {
     pub fired: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveSyncRule {
+    pub room_id: String,
+    pub auto_images: bool,
+    pub auto_videos: bool,
+    pub auto_audios: bool,
+    pub auto_files: bool,
+    pub local_dirs: Vec<String>,
+    pub include_exts: String,
+    pub exclude_patterns: String,
+    pub last_sync_at: i64,
+}
+
+impl Default for DriveSyncRule {
+    fn default() -> Self {
+        Self {
+            room_id: String::new(),
+            auto_images: false,
+            auto_videos: false,
+            auto_audios: false,
+            auto_files: false,
+            local_dirs: Vec::new(),
+            include_exts: String::new(),
+            exclude_patterns: ".git,target,node_modules,.codex-workspace-mcp,dist".into(),
+            last_sync_at: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HubLocalSnapshot {
     pub cursor: i64,
@@ -103,6 +132,13 @@ fn open_db(path: &Path) -> rusqlite::Result<Connection> {
            scope TEXT NOT NULL,
            seq INTEGER NOT NULL,
            PRIMARY KEY(scope, seq)
+         );
+         CREATE TABLE IF NOT EXISTS hub_drive_sync_rules(
+           scope TEXT NOT NULL,
+           room_id TEXT NOT NULL,
+           rule_json TEXT NOT NULL,
+           updated_at INTEGER NOT NULL,
+           PRIMARY KEY(scope, room_id)
          );",
     )?;
     Ok(conn)
@@ -332,6 +368,60 @@ pub fn save_snapshot(
     let _ = tx.commit();
 }
 
+pub fn load_drive_sync_rules(
+    db_path: &Path,
+    server: &str,
+    account_id: &str,
+) -> std::collections::HashMap<String, DriveSyncRule> {
+    let mut out = std::collections::HashMap::new();
+    if server.trim().is_empty() || account_id.trim().is_empty() {
+        return out;
+    }
+    let Ok(conn) = open_db(db_path) else {
+        return out;
+    };
+    let scope = scope_key(server, account_id);
+    if let Ok(mut stmt) = conn
+        .prepare("SELECT room_id, rule_json FROM hub_drive_sync_rules WHERE scope=?1")
+        && let Ok(rows) = stmt.query_map(params![scope], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+    {
+        for (room_id, raw) in rows.flatten() {
+            if let Ok(mut rule) = serde_json::from_str::<DriveSyncRule>(&raw) {
+                rule.room_id = room_id.clone();
+                out.insert(room_id, rule);
+            }
+        }
+    }
+    out
+}
+
+pub fn save_drive_sync_rule(
+    db_path: &Path,
+    server: &str,
+    account_id: &str,
+    rule: &DriveSyncRule,
+) {
+    if server.trim().is_empty() || account_id.trim().is_empty() || rule.room_id.trim().is_empty() {
+        return;
+    }
+    let Ok(conn) = open_db(db_path) else {
+        return;
+    };
+    let Ok(raw) = serde_json::to_string(rule) else {
+        return;
+    };
+    let scope = scope_key(server, account_id);
+    let now = chrono::Utc::now().timestamp_millis();
+    let _ = conn.execute(
+        "INSERT INTO hub_drive_sync_rules(scope, room_id, rule_json, updated_at)
+         VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(scope, room_id) DO UPDATE SET rule_json=excluded.rule_json, updated_at=excluded.updated_at",
+        params![scope, rule.room_id, raw, now],
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +473,18 @@ mod tests {
         assert_eq!(after.event_cursor, 6);
         assert_eq!(after.mails[1].recalled_at, Some(2000));
         assert_eq!(after.mails[1].text, "");
+
+        let rule = DriveSyncRule {
+            room_id: "drv_private_1".into(),
+            auto_images: true,
+            auto_files: true,
+            local_dirs: vec!["D:/WorkDocs".into()],
+            include_exts: "pdf,docx,png".into(),
+            ..Default::default()
+        };
+        save_drive_sync_rule(&db, "https://hub.a", "u1", &rule);
+        let rules = load_drive_sync_rules(&db, "https://hub.a/", "u1");
+        assert_eq!(rules.get("drv_private_1"), Some(&rule));
+        assert!(load_drive_sync_rules(&db, "https://hub.b", "u9").is_empty());
     }
 }
