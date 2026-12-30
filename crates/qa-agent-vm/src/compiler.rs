@@ -1,6 +1,8 @@
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Mutex, OnceLock, atomic::{AtomicU64, Ordering}};
 use swc_common::{FileName, SourceMap, Span, Spanned, sync::Lrc};
 use swc_ecma_ast as ast;
 use swc_ecma_parser::{EsSyntax, Parser, StringInput, Syntax, lexer::Lexer};
@@ -410,11 +412,154 @@ pub(super) fn script_parse_error(source: &str) -> bool {
 pub fn compile_body(source: &str, entry: &str) -> Result<Program> {
     compile_body_with_libraries(source, entry, super::libraries::builtin())
 }
+const COMPILE_CACHE_CAPACITY: usize = 64;
+const COMPILE_CACHE_MAX_SOURCE_BYTES: usize = 256 * 1024;
+
+static COMPILE_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static COMPILE_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+
+struct CompileCache {
+    order: VecDeque<[u8; 32]>,
+    entries: std::collections::HashMap<[u8; 32], Program>,
+}
+
+impl CompileCache {
+    fn new() -> Self {
+        Self {
+            order: VecDeque::with_capacity(COMPILE_CACHE_CAPACITY),
+            entries: std::collections::HashMap::with_capacity(COMPILE_CACHE_CAPACITY),
+        }
+    }
+
+    fn get(&mut self, key: &[u8; 32]) -> Option<Program> {
+        let program = self.entries.get(key)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(*key);
+        }
+        Some(program)
+    }
+
+    fn insert(&mut self, key: [u8; 32], program: Program) {
+        if self.entries.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+        } else if self.order.len() >= COMPILE_CACHE_CAPACITY
+            && let Some(evicted) = self.order.pop_front()
+        {
+            self.entries.remove(&evicted);
+        }
+        self.order.push_back(key);
+        self.entries.insert(key, program);
+    }
+}
+
+fn compile_cache() -> &'static Mutex<CompileCache> {
+    static CACHE: OnceLock<Mutex<CompileCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(CompileCache::new()))
+}
+
+fn compile_cache_key(
+    source: &str,
+    entry: &str,
+    body_only: bool,
+    libraries: &super::libraries::Libraries,
+    external_names: &BTreeSet<String>,
+    allow_eval: bool,
+    is_segment: bool,
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update([body_only as u8, allow_eval as u8, is_segment as u8]);
+    h.update((entry.len() as u64).to_le_bytes());
+    h.update(entry.as_bytes());
+    h.update((source.len() as u64).to_le_bytes());
+    h.update(source.as_bytes());
+    h.update((libraries.len() as u64).to_le_bytes());
+    for (lib, methods) in libraries {
+        h.update((lib.len() as u64).to_le_bytes());
+        h.update(lib.as_bytes());
+        h.update((methods.len() as u64).to_le_bytes());
+        for (method, tool) in methods {
+            h.update((method.len() as u64).to_le_bytes());
+            h.update(method.as_bytes());
+            h.update((tool.len() as u64).to_le_bytes());
+            h.update(tool.as_bytes());
+        }
+    }
+    h.update((external_names.len() as u64).to_le_bytes());
+    for name in external_names {
+        h.update((name.len() as u64).to_le_bytes());
+        h.update(name.as_bytes());
+    }
+    h.finalize().into()
+}
+
+fn compile_cached(
+    source: &str,
+    entry: &str,
+    body_only: bool,
+    libraries: super::libraries::Libraries,
+    external_names: BTreeSet<String>,
+    allow_eval: bool,
+    is_segment: bool,
+) -> Result<Program> {
+    if source.len() > COMPILE_CACHE_MAX_SOURCE_BYTES {
+        COMPILE_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+        return link_prelude(compile_inner(
+            source,
+            entry,
+            body_only,
+            libraries,
+            external_names,
+            allow_eval,
+            is_segment,
+        )?);
+    }
+    let key = compile_cache_key(
+        source,
+        entry,
+        body_only,
+        &libraries,
+        &external_names,
+        allow_eval,
+        is_segment,
+    );
+    if let Ok(mut guard) = compile_cache().lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        COMPILE_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+        return Ok(hit);
+    }
+    COMPILE_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+    let program = link_prelude(compile_inner(
+        source,
+        entry,
+        body_only,
+        libraries,
+        external_names,
+        allow_eval,
+        is_segment,
+    )?)?;
+    if let Ok(mut guard) = compile_cache().lock() {
+        guard.insert(key, program.clone());
+    }
+    Ok(program)
+}
+
+/// Returns `(hits, misses)` for the process-wide compiled `Program` LRU cache.
+pub fn compile_cache_stats() -> (u64, u64) {
+    (
+        COMPILE_CACHE_HITS.load(Ordering::Relaxed),
+        COMPILE_CACHE_MISSES.load(Ordering::Relaxed),
+    )
+}
+
 pub fn compile_with_libraries(
     source: &str,
     libraries: super::libraries::Libraries,
 ) -> Result<Program> {
-    link_prelude(compile_inner(source, super::ENTRY, false, libraries, BTreeSet::new(), false, false)?)
+    compile_cached(source, super::ENTRY, false, libraries, BTreeSet::new(), false, false)
 }
 
 /// Compile one top-level REPL segment.  A segment is a module entry whose
@@ -429,7 +574,7 @@ pub fn compile_segment(
     external_names: BTreeSet<String>,
 ) -> Result<Program> {
     ensure!(!entry.is_empty(), "segment entry must not be empty");
-    link_prelude(compile_inner(source, entry, false, libraries, external_names, false, true)?)
+    compile_cached(source, entry, false, libraries, external_names, false, true)
 }
 
 /// A declared function nothing calls or passes on is work the author meant to
@@ -546,7 +691,7 @@ pub fn compile_body_with_scope(
     libraries: super::libraries::Libraries,
     external_names: BTreeSet<String>,
 ) -> Result<Program> {
-    let program = link_prelude(compile_inner(source, entry, true, libraries, external_names, false, false)?)?;
+    let program = compile_cached(source, entry, true, libraries, external_names, false, false)?;
     ensure!(
         !program.functions[entry].virtual_task,
         "the implementation of {entry} needs a real body; its original contract annotation is optional, while empty helpers declare AI work"
@@ -561,7 +706,7 @@ pub fn compile_entry_with_libraries(
     entry: &str,
     libraries: super::libraries::Libraries,
 ) -> Result<Program> {
-    link_prelude(compile_inner(source, entry, false, libraries, BTreeSet::new(), false, false)?)
+    compile_cached(source, entry, false, libraries, BTreeSet::new(), false, false)
 }
 /// Parse a non-raw triple-double-quoted string starting right after the opening `"""`.
 /// Aligns with Python's `"""..."""`: unescaped backticks, `${...}`, quotes (`"` / `""`)

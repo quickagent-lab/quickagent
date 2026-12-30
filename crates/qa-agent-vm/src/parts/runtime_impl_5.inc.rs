@@ -263,15 +263,17 @@ impl Runtime {
                     if self.heap.exceeds_memory_limit() {
                         let bytes = self.heap.estimated_bytes();
                         let nodes = self.heap.node_count();
+                        let limit_bytes = self.heap.effective_max_payload_bytes();
+                        let limit_nodes = self.heap.effective_max_nodes();
                         self.fail_capacity(json!({
                             "name": "RangeError",
                             "code": "VM_MEMORY_LIMIT_EXCEEDED",
                             "message": format!(
-                                "JS VM heap exceeded memory limit ({:.1} MiB / {} nodes; limit {} MiB / {} nodes). Release large top-level variables (`x = null`), delete unused buffers (`buf.delete(id)`), and process data in smaller chunks.",
+                                "JS VM heap exceeded memory limit ({:.1} MiB / {} nodes; limit {:.1} MiB / {} nodes). Release large top-level variables (`x = null`), delete unused buffers (`buf.delete(id)`), and process data in smaller chunks.",
                                 bytes as f64 / (1024.0 * 1024.0),
                                 nodes,
-                                super::heap::MAX_HEAP_PAYLOAD_BYTES / (1024 * 1024),
-                                super::heap::MAX_HEAP_NODES,
+                                limit_bytes as f64 / (1024.0 * 1024.0),
+                                limit_nodes,
                             ),
                             "heap_bytes": bytes,
                             "heap_nodes": nodes,
@@ -829,7 +831,19 @@ impl Runtime {
                         if let Some(error) = self.error.as_mut() { error["location"] = json!(work_site.as_ref().map(|(_,at)|at).unwrap_or(&at)); }
                         return State::Failed(self.error.clone().unwrap());
                     }
-                    let error = self.runtime_error(format!("{e:#}"), &at);
+                    let msg = format!("{e:#}");
+                    if msg.contains("VM_MEMORY_LIMIT_EXCEEDED") {
+                        self.fail_capacity(json!({
+                            "name": "RangeError",
+                            "code": "VM_MEMORY_LIMIT_EXCEEDED",
+                            "message": msg,
+                            "location": work_site.as_ref().map(|(_, at)| at).unwrap_or(&at),
+                            "heap_bytes": self.heap.estimated_bytes(),
+                            "heap_nodes": self.heap.node_count(),
+                        }));
+                        return State::Failed(self.error.clone().unwrap());
+                    }
+                    let error = self.runtime_error(msg, &at);
                     self.throw(error, &at);
                 }
             }

@@ -57,8 +57,9 @@ fn try_parse_once(
     }
 }
 
-/// Parse a module as ES first; when ES parsing fails (and not in strict test262
-/// conformance mode), transparently retry with `Syntax::Typescript`.
+/// Parse a module as ES first; when ES parsing fails (or misparses a TypeScript
+/// generic call like `id<number>(42)` / `Array.from<string>(xs)` as a chained
+/// `<` / `>` comparison expression), transparently retry with `Syntax::Typescript`.
 pub(super) fn parse_module_es_or_ts(
     file: &Lrc<swc_common::SourceFile>,
     allow_top_level_return: bool,
@@ -72,6 +73,30 @@ pub(super) fn parse_module_es_or_ts(
     if let Some(module) = es_mod
         && es_errs.is_empty()
     {
+        // In plain ES, `foo<T>(x)` is syntactically valid as `(foo < T) > (x)`.
+        // When not in strict test262 ES-only mode, detect suspicious `<` / `>`
+        // comparison chains that look like TS generic invocations and verify
+        // whether `Syntax::Typescript` parses them with explicit `type_args`.
+        if !strict_es_only && es_has_suspicious_generic_comparison(&module) {
+            let ts_syntax = Syntax::Typescript(TsSyntax {
+                tsx: false,
+                decorators: false,
+                dts: false,
+                no_early_errors: false,
+                disallow_ambiguous_jsx_like: false,
+            });
+            let (ts_mod, ts_comments, ts_errs) =
+                try_parse_once(file, ts_syntax, allow_top_level_return);
+            if let Some(ts_module) = ts_mod
+                && ts_errs.is_empty()
+                && ts_has_explicit_type_args(&ts_module)
+            {
+                return ParseOutcome::Ok {
+                    module: ts_module,
+                    comments: ts_comments,
+                };
+            }
+        }
         return ParseOutcome::Ok {
             module,
             comments: es_comments,
@@ -104,6 +129,97 @@ pub(super) fn parse_module_es_or_ts(
     } else {
         ParseOutcome::Err { errors: es_errs }
     }
+}
+
+fn is_ts_type_like_expr(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::Ident(id) => {
+            let s = id.sym.as_ref();
+            matches!(
+                s,
+                "string"
+                    | "number"
+                    | "boolean"
+                    | "any"
+                    | "unknown"
+                    | "never"
+                    | "void"
+                    | "object"
+                    | "symbol"
+                    | "bigint"
+                    | "undefined"
+            ) || s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        }
+        ast::Expr::Member(m) => {
+            matches!(&m.prop, ast::MemberProp::Ident(id) if id.sym.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+                || is_ts_type_like_expr(&m.obj)
+        }
+        ast::Expr::Paren(p) => is_ts_type_like_expr(&p.expr),
+        ast::Expr::Lit(ast::Lit::Null(_)) => true,
+        ast::Expr::Bin(b) if matches!(b.op, ast::BinaryOp::BitOr | ast::BinaryOp::BitAnd) => {
+            is_ts_type_like_expr(&b.left) || is_ts_type_like_expr(&b.right)
+        }
+        _ => false,
+    }
+}
+
+/// Detect ES AST patterns where `callee<Type>(arg)` was parsed as `(callee < Type) > (arg)`
+/// or `callee<Type>` followed by a tagged template literal.
+fn es_has_suspicious_generic_comparison(module: &ast::Module) -> bool {
+    struct Detector(bool);
+    impl Visit for Detector {
+        fn visit_bin_expr(&mut self, n: &ast::BinExpr) {
+            if self.0 {
+                return;
+            }
+            if n.op == ast::BinaryOp::Gt
+                && let ast::Expr::Bin(left) = &*n.left
+                && left.op == ast::BinaryOp::Lt
+                && is_ts_type_like_expr(&left.right)
+                && matches!(
+                    &*n.right,
+                    ast::Expr::Paren(_) | ast::Expr::Tpl(_) | ast::Expr::TaggedTpl(_)
+                )
+            {
+                self.0 = true;
+                return;
+            }
+            n.visit_children_with(self);
+        }
+    }
+    let mut det = Detector(false);
+    module.visit_with(&mut det);
+    det.0
+}
+
+fn ts_has_explicit_type_args(module: &ast::Module) -> bool {
+    struct Finder(bool);
+    impl Visit for Finder {
+        fn visit_call_expr(&mut self, n: &ast::CallExpr) {
+            if n.type_args.is_some() {
+                self.0 = true;
+                return;
+            }
+            n.visit_children_with(self);
+        }
+        fn visit_new_expr(&mut self, n: &ast::NewExpr) {
+            if n.type_args.is_some() {
+                self.0 = true;
+                return;
+            }
+            n.visit_children_with(self);
+        }
+        fn visit_tagged_tpl(&mut self, n: &ast::TaggedTpl) {
+            if n.type_params.is_some() {
+                self.0 = true;
+                return;
+            }
+            n.visit_children_with(self);
+        }
+    }
+    let mut finder = Finder(false);
+    module.visit_with(&mut finder);
+    finder.0
 }
 
 /// Collect names explicitly exported via ESM `export` before stripping, so

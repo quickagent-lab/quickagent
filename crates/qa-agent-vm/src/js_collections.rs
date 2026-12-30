@@ -1,9 +1,9 @@
 //! Identity-bearing collections and live built-in iterators. No JSON roundtrip.
-use super::heap::{Heap, HeapId, HeapNode, JsNumber, VmValue};
+use super::heap::{Heap, HeapId, HeapNode, JsNumber, VmValue, value_bytes};
 use super::{js_value as js, vm_eval};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) const NAMES: &[&str] = &["Map", "Set", "WeakMap", "WeakSet"];
 pub(super) const SET_OPERATIONS: &[&str] = &[
@@ -141,6 +141,26 @@ impl Collection {
             self.index().insert(key(&k), i);
             self.entries.push(Some((k, v)));
             self.size += 1;
+        }
+    }
+    pub(super) fn prune_dead_weak_entries(&mut self, live: &HashSet<HeapId>) {
+        if !self.kind.weak() || self.entries.is_empty() {
+            return;
+        }
+        let mut removed = false;
+        for slot in &mut self.entries {
+            if let Some((VmValue::Reference(key_id), _)) = slot
+                && !live.contains(key_id)
+            {
+                *slot = None;
+                self.size = self.size.saturating_sub(1);
+                removed = true;
+            }
+        }
+        if removed {
+            // WeakMap/WeakSet are non-iterable, so compacting dead tombstones is safe and frees RAM.
+            self.entries.retain(Option::is_some);
+            self.index = None;
         }
     }
 }
@@ -455,6 +475,17 @@ pub(super) fn call(
             _ => Iteration::Values,
         };
         return iterator(heap, receiver, Some(iteration), false);
+    }
+    if matches!(name, "set" | "add") {
+        let value_preview = if kind.map() {
+            args.get(1).cloned().unwrap_or(VmValue::Undefined)
+        } else {
+            canonical(key.clone())
+        };
+        let added_bytes = value_bytes(&key)
+            .saturating_add(value_bytes(&value_preview))
+            .saturating_add(std::mem::size_of::<Option<(VmValue, VmValue)>>());
+        heap.charge_allocation_bytes(added_bytes, kind.name())?;
     }
     let HeapNode::Collection(c) = heap.get_mut(id)? else {
         unreachable!()

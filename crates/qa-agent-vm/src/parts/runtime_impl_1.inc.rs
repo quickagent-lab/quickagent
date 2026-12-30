@@ -2,7 +2,7 @@ impl Runtime {
     fn migrate_frames(&mut self) -> Result<()> {
         for frame in &mut self.frames {
             if frame.vm_locals.is_none() {
-                let mut values = BTreeMap::new();
+                let mut values = TempSlots::new();
                 for (name, value) in &frame.locals {
                     values.insert(name.clone(), self.heap.from_json(value)?);
                 }
@@ -55,7 +55,7 @@ impl Runtime {
             if frame.env.is_none() && let Some(locals) = &frame.vm_locals {
                 bindings.extend(
                     locals
-                        .iter()
+                        .extra_iter()
                         .filter(|(name, _)| !is_temp(name))
                         .map(|(name, value)| (name.clone(), export(value))),
                 );
@@ -247,7 +247,7 @@ impl Runtime {
             if frame.env.is_none()
                 && let Some(locals) = &frame.vm_locals
             {
-                for (name, value) in locals {
+                for (name, value) in locals.extra_iter() {
                     self.record_scope_binding(&mut scope, &bare_required_ids, name, value);
                     if !is_temp(name) {
                         self.collect_libraries_in_value(
@@ -441,10 +441,12 @@ impl Runtime {
     ) -> Result<Self> {
         ensure!(program.version == VERSION, "unsupported program version");
         ensure!(program.prelude_hash == super::prelude::hash(), "program prelude changed");
-        let mut heap = super::heap::Heap::default();
-        super::js_functions::install(&mut heap)?;
-        for (id,function) in &program.functions {heap.register_function_length(id,function.length);heap.register_constructor(id,function.constructable);heap.register_generator(id,function.is_generator,function.is_async);}
-        heap.initialize_intrinsics()?;
+        let mut heap = super::heap::Heap::base_initialized()?;
+        for (id, function) in &program.functions {
+            heap.register_function_length(id, function.length);
+            heap.register_constructor(id, function.constructable);
+            heap.register_generator(id, function.is_generator, function.is_async);
+        }
         let inherited = if inherited_scope.is_empty() {
             None
         } else {
@@ -549,6 +551,7 @@ impl Runtime {
             segment_started_at: None,
             loop_guard: BTreeMap::new(),
             next_segment: 0,
+            max_buffers_bytes: None,
             memory_lease: VmMemoryLease::default(),
         })
     }
@@ -582,12 +585,19 @@ impl Runtime {
         libraries: super::libraries::Libraries,
         initial_bindings: BTreeMap<String, Value>,
     ) -> Result<Self> {
-        let program = super::compiler::compile_segment(
-            "",
-            "__repl_bootstrap",
-            libraries.clone(),
-            BTreeSet::new(),
-        )?;
+        static EMPTY_REPL_BOOTSTRAP: OnceLock<Program> = OnceLock::new();
+        let program = if let Some(cached) = EMPTY_REPL_BOOTSTRAP.get() {
+            cached.clone()
+        } else {
+            let compiled = super::compiler::compile_segment(
+                "",
+                "__repl_bootstrap",
+                super::libraries::Libraries::new(),
+                BTreeSet::new(),
+            )?;
+            let _ = EMPTY_REPL_BOOTSTRAP.set(compiled.clone());
+            compiled
+        };
         let mut runtime = Self::new(program, "__repl_bootstrap", Vec::new())?;
         runtime.scoped_calls = true;
         runtime.unbounded_instructions = true;
@@ -811,7 +821,7 @@ impl Runtime {
             function: entry.clone(),
             pc: 0,
             locals: BTreeMap::new(),
-            vm_locals: Some(BTreeMap::new()),
+            vm_locals: Some(TempSlots::new()),
             env: Some(environment),
             destination: None,
             handlers: Vec::new(),

@@ -41,7 +41,7 @@ impl Runtime {
             function: name.into(),
             pc: 0,
             locals: BTreeMap::new(),
-            vm_locals: Some(BTreeMap::new()),
+            vm_locals: Some(TempSlots::new()),
             env: Some(env),
             destination,
             handlers: Vec::new(),

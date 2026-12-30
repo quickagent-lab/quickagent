@@ -497,17 +497,20 @@ fn vm_stage1_promise_combinators_accept_builtin_collections() {
 }
 
 #[test]
-fn vm_stage1_weak_map_keeps_keys_strongly_in_this_implementation() {
+fn vm_stage1_weak_map_reclaims_unreachable_keys_and_preserves_live_keys() {
     use super::heap::{Heap,VmValue};
     let mut heap=Heap::default();
-    let key=heap.from_json(&json!({"id":7})).unwrap();
-    let pair=heap.allocate(super::heap::HeapNode::Array(vec![key.clone(),VmValue::String("value".into())])).unwrap();
-    let pairs=heap.allocate(super::heap::HeapNode::Array(vec![VmValue::Reference(pair)])).unwrap();
+    let live_key=heap.from_json(&json!({"id":7})).unwrap();
+    let dead_key=heap.from_json(&json!({"id":99})).unwrap();
+    let live_pair=heap.allocate(super::heap::HeapNode::Array(vec![live_key.clone(),VmValue::String("value".into())])).unwrap();
+    let dead_pair=heap.allocate(super::heap::HeapNode::Array(vec![dead_key.clone(),VmValue::String("gone".into())])).unwrap();
+    let pairs=heap.allocate(super::heap::HeapNode::Array(vec![VmValue::Reference(live_pair),VmValue::Reference(dead_pair)])).unwrap();
     let weak=super::js_collections::construct(&mut heap,"WeakMap",&[VmValue::Reference(pairs)]).unwrap();
-    heap.collect(&[weak.clone()]).unwrap();
+    heap.collect(&[weak.clone(),live_key.clone()]).unwrap();
     let mut restored:Heap=serde_json::from_value(serde_json::to_value(heap).unwrap()).unwrap();
-    assert_eq!(restored.to_json(&key).unwrap(),json!({"id":7}));
-    assert_eq!(super::js_collections::call(&mut restored,weak,"get",&[key]).unwrap(),VmValue::String("value".into()));
+    assert_eq!(restored.to_json(&live_key).unwrap(),json!({"id":7}));
+    assert!(restored.to_json(&dead_key).is_err());
+    assert_eq!(super::js_collections::call(&mut restored,weak,"get",&[live_key]).unwrap(),VmValue::String("value".into()));
 }
 
 #[test]

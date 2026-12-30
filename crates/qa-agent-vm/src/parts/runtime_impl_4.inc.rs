@@ -131,7 +131,11 @@ impl Runtime {
         if let Some(frame) = self.frames.last() {
             if let Some(locals) = &frame.vm_locals {
                 locals.len().hash(&mut h);
-                for (k, v) in locals {
+                for (idx, v) in locals.indexed_iter() {
+                    idx.hash(&mut h);
+                    hash_val(v, &self.heap, 1, &mut h);
+                }
+                for (k, v) in locals.extra_iter() {
                     k.hash(&mut h);
                     hash_val(v, &self.heap, 1, &mut h);
                 }
@@ -267,6 +271,31 @@ impl Runtime {
         self.memory_lease.update(bytes);
     }
 
+    fn effective_max_buffers_bytes(&self) -> usize {
+        self.max_buffers_bytes
+            .unwrap_or(super::runtime::MAX_NAMED_BUFFERS_BYTES)
+    }
+
+    /// Configure per-instance soft/hard heap limits (`max_heap_bytes`, `max_heap_nodes`)
+    /// for embedding in lightweight apps or multi-tenant hosts.
+    pub fn set_memory_limits(&mut self, max_heap_bytes: usize, max_heap_nodes: usize) {
+        self.heap.set_memory_limits(max_heap_bytes, max_heap_nodes);
+    }
+
+    /// Configure per-instance `buf.*` named buffer storage limit in bytes.
+    pub fn set_buffer_limit(&mut self, max_buffer_bytes: usize) {
+        self.max_buffers_bytes = Some(max_buffer_bytes.max(1024));
+    }
+
+    /// Returns `(max_heap_bytes, max_heap_nodes, max_buffer_bytes)` for this VM instance.
+    pub fn memory_limits(&self) -> (usize, usize, usize) {
+        (
+            self.heap.effective_max_payload_bytes(),
+            self.heap.effective_max_nodes(),
+            self.effective_max_buffers_bytes(),
+        )
+    }
+
     /// Reclaim unreachable heap nodes before persisting a durable snapshot to SQLite.
     pub fn compact_for_snapshot(&mut self) {
         if self.heap.has_uncollected() {
@@ -357,11 +386,12 @@ impl Runtime {
             }
             projected = projected.saturating_add(id.len() + content.len());
         }
+        let buffer_limit = self.effective_max_buffers_bytes();
         ensure!(
-            projected <= super::runtime::MAX_NAMED_BUFFERS_BYTES,
-            "VM_BUFFER_LIMIT_EXCEEDED: buf.* storage would reach {:.1} MiB (limit {} MiB); delete unused buffers with buf.delete(id) or write large content directly to workspace files",
+            projected <= buffer_limit,
+            "VM_BUFFER_LIMIT_EXCEEDED: buf.* storage would reach {:.1} MiB (limit {:.1} MiB); delete unused buffers with buf.delete(id) or write large content directly to workspace files",
             projected as f64 / (1024.0 * 1024.0),
-            super::runtime::MAX_NAMED_BUFFERS_BYTES / (1024 * 1024),
+            buffer_limit as f64 / (1024.0 * 1024.0),
         );
         let mut mounted = Vec::with_capacity(buffers.len());
         for (id, content) in buffers {
@@ -463,11 +493,12 @@ impl Runtime {
                     .named_buffers_bytes()
                     .saturating_sub(existing)
                     .saturating_add(id.len() + content.len());
+                let buffer_limit = self.effective_max_buffers_bytes();
                 ensure!(
-                    projected <= super::runtime::MAX_NAMED_BUFFERS_BYTES,
-                    "VM_BUFFER_LIMIT_EXCEEDED: buf.* storage would reach {:.1} MiB (limit {} MiB); call buf.delete(id) or write large content to workspace files",
+                    projected <= buffer_limit,
+                    "VM_BUFFER_LIMIT_EXCEEDED: buf.* storage would reach {:.1} MiB (limit {:.1} MiB); call buf.delete(id) or write large content to workspace files",
                     projected as f64 / (1024.0 * 1024.0),
-                    super::runtime::MAX_NAMED_BUFFERS_BYTES / (1024 * 1024),
+                    buffer_limit as f64 / (1024.0 * 1024.0),
                 );
                 self.named_buffers.insert(id, content);
                 self.sync_memory_telemetry();

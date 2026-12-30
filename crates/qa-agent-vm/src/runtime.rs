@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
 use super::heap::{HeapId, HeapNode, VmValue, JsNumber};
-use super::vm_eval::{Locals, eval, is_temp};
+use super::vm_eval::{Locals, TempSlots, eval, is_temp};
 use std::collections::{BTreeSet, VecDeque};
 #[path = "runtime_timers.rs"]
 mod timers;
@@ -82,6 +82,7 @@ pub fn is_resource_error(error: &Value) -> bool {
                 | "INSTRUCTION_BUDGET_EXHAUSTED"
                 | "PROGRAM_TIME_BUDGET_EXHAUSTED"
                 | "INFINITE_LOOP_DETECTED"
+                | "VM_MEMORY_LIMIT_EXCEEDED"
         )
     )
 }
@@ -93,7 +94,7 @@ pub struct Frame {
     locals: BTreeMap<String, Value>,
     /// Compiler temporaries. Source variables live in `env`.
     #[serde(default)]
-    vm_locals: Option<BTreeMap<String, VmValue>>,
+    vm_locals: Option<TempSlots>,
     /// The frame's current lexical environment.
     #[serde(default)]
     env: Option<HeapId>,
@@ -282,6 +283,9 @@ pub struct Runtime {
     loop_guard: BTreeMap<(String, usize), LoopGuardEntry>,
     #[serde(default)]
     next_segment: u64,
+    /// Optional per-instance `buf.*` byte budget override (defaults to `MAX_NAMED_BUFFERS_BYTES`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_buffers_bytes: Option<usize>,
     #[serde(skip)]
     memory_lease: VmMemoryLease,
 }

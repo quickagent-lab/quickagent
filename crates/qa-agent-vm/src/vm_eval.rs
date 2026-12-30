@@ -6,7 +6,9 @@ use super::{
     js_methods, js_value as js,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Index;
 
 /// Compiler temporaries live in the frame; source variables live in the
 /// frame's lexical environment.
@@ -14,10 +16,138 @@ pub(super) fn is_temp(name: &str) -> bool {
     name.starts_with("$temp")
 }
 
+/// Fast O(1) indexed storage for compiler temporaries (`$temp0`, `$temp1`, ...),
+/// avoiding `BTreeMap<String, VmValue>` tree traversal and string allocations on
+/// every VM instruction, while staying 100% JSON snapshot wire-compatible.
+#[derive(Clone, Debug, Default)]
+pub(super) struct TempSlots {
+    indexed: Vec<Option<VmValue>>,
+    indexed_len: usize,
+    extra: BTreeMap<String, VmValue>,
+}
+
+impl TempSlots {
+    const MAX_INDEXED_SLOT: usize = 65_536;
+
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    fn parse_slot(name: &str) -> Option<usize> {
+        let rest = name.strip_prefix("$temp")?;
+        if rest.is_empty() || (rest.len() > 1 && rest.starts_with('0')) {
+            return None;
+        }
+        let idx = rest.parse::<usize>().ok()?;
+        (idx < Self::MAX_INDEXED_SLOT).then_some(idx)
+    }
+
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.indexed_len + self.extra.len()
+    }
+
+    #[inline]
+    pub(super) fn get(&self, name: &str) -> Option<&VmValue> {
+        if let Some(idx) = Self::parse_slot(name) {
+            self.indexed.get(idx).and_then(Option::as_ref)
+        } else {
+            self.extra.get(name)
+        }
+    }
+
+    #[inline]
+    pub(super) fn insert(&mut self, name: String, value: VmValue) {
+        if let Some(idx) = Self::parse_slot(&name) {
+            if idx >= self.indexed.len() {
+                self.indexed.resize_with(idx + 1, || None);
+            }
+            if self.indexed[idx].is_none() {
+                self.indexed_len += 1;
+            }
+            self.indexed[idx] = Some(value);
+        } else {
+            self.extra.insert(name, value);
+        }
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &VmValue> {
+        self.indexed
+            .iter()
+            .filter_map(Option::as_ref)
+            .chain(self.extra.values())
+    }
+
+    pub(super) fn indexed_iter(&self) -> impl Iterator<Item = (usize, &VmValue)> {
+        self.indexed
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.as_ref().map(|val| (i, val)))
+    }
+
+    pub(super) fn extra_iter(&self) -> impl Iterator<Item = (&String, &VmValue)> {
+        self.extra.iter()
+    }
+
+    pub(super) fn retain<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&str, &mut VmValue) -> bool,
+    {
+        let mut key_buf = String::with_capacity(16);
+        for (idx, slot) in self.indexed.iter_mut().enumerate() {
+            if let Some(val) = slot {
+                use std::fmt::Write;
+                key_buf.clear();
+                let _ = write!(&mut key_buf, "$temp{idx}");
+                if !keep(&key_buf, val) {
+                    *slot = None;
+                    self.indexed_len = self.indexed_len.saturating_sub(1);
+                }
+            }
+        }
+        self.extra.retain(|k, v| keep(k.as_str(), v));
+    }
+}
+
+impl Index<&str> for TempSlots {
+    type Output = VmValue;
+    fn index(&self, key: &str) -> &Self::Output {
+        self.get(key).expect("missing temp slot")
+    }
+}
+
+impl Serialize for TempSlots {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.len()))?;
+        for (idx, slot) in self.indexed.iter().enumerate() {
+            if let Some(val) = slot {
+                map.serialize_entry(&format!("$temp{idx}"), val)?;
+            }
+        }
+        for (k, v) in &self.extra {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TempSlots {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = HashMap::<String, VmValue>::deserialize(deserializer)?;
+        let mut slots = Self::new();
+        for (k, v) in raw {
+            slots.insert(k, v);
+        }
+        Ok(slots)
+    }
+}
+
 /// What an expression can read: the frame's temporaries and its scope chain.
 #[derive(Clone, Copy)]
 pub(super) struct Locals<'a> {
-    pub temps: &'a BTreeMap<String, VmValue>,
+    pub temps: &'a TempSlots,
     pub env: Option<HeapId>,
 }
 
@@ -490,7 +620,7 @@ mod tests {
     #[test]
     fn object_members_preserve_identity_across_evaluation_and_restore() {
         let mut heap = Heap::default();
-        let mut temps = BTreeMap::new();
+        let mut temps = TempSlots::new();
         let value = eval(
             &Expr::Object(vec![("x".into(), Expr::Value(json!(1)))]),
             Locals { temps: &temps, env: None },
@@ -502,7 +632,7 @@ mod tests {
             .unwrap();
         temps.insert("$temp1".into(), value);
         let encoded = serde_json::to_vec(&(heap, temps)).unwrap();
-        let (mut heap, temps): (Heap, BTreeMap<String, VmValue>) =
+        let (mut heap, temps): (Heap, TempSlots) =
             serde_json::from_slice(&encoded).unwrap();
         let VmValue::Reference(object) = temps["$temp1"] else {
             panic!("expected reference")
@@ -519,5 +649,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(value, number(2.0));
+    }
+
+    #[test]
+    fn temp_slots_round_trips_legacy_json_map_and_retains_live_temps() {
+        let mut legacy_map = BTreeMap::new();
+        legacy_map.insert("$temp0".to_owned(), number(10.0));
+        legacy_map.insert("$temp12".to_owned(), VmValue::String("live".into()));
+        legacy_map.insert("$temp01".to_owned(), VmValue::Boolean(true));
+        legacy_map.insert("custom".to_owned(), VmValue::Null);
+        let legacy_json = serde_json::to_value(&legacy_map).unwrap();
+
+        let mut slots: TempSlots = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(slots.len(), 4);
+        assert_eq!(slots.get("$temp0"), Some(&number(10.0)));
+        assert_eq!(slots.get("$temp12"), Some(&VmValue::String("live".into())));
+        assert_eq!(slots.get("$temp01"), Some(&VmValue::Boolean(true)));
+        assert_eq!(slots.get("custom"), Some(&VmValue::Null));
+
+        // Retain only $temp12 and custom
+        slots.retain(|name, _| name == "$temp12" || name == "custom");
+        assert_eq!(slots.len(), 2);
+        assert!(slots.get("$temp0").is_none());
+        assert!(slots.get("$temp01").is_none());
+
+        // Wire format remains a plain JSON map compatible with older snapshots.
+        let encoded = serde_json::to_value(&slots).unwrap();
+        assert!(encoded.is_object());
+        assert_eq!(encoded.as_object().unwrap().len(), 2);
+        assert!(encoded.get("$temp12").is_some());
+        assert!(encoded.get("custom").is_some());
     }
 }

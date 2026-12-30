@@ -3,7 +3,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
 #[path="js_prototypes.rs"]
 mod prototypes;
 #[path="js_descriptors.rs"]
@@ -61,14 +62,15 @@ const GC_MIN_NODE_GROWTH: usize = 4096;
 /// Payload allocated between collections when node growth alone would miss it.
 const GC_MIN_PRESSURE: usize = 32 * 1024 * 1024;
 const GC_PRESSURE_PER_LIVE_NODE: usize = 64;
-/// Shorter strings are covered by the node-growth trigger.
-const GC_LARGE_VALUE_BYTES: usize = 1024;
+/// Plain JS objects with more than this many own properties lazily build an
+/// O(1) `HashMap<String, usize>` lookup index (never serialized, zero cost for small objects).
+const OBJECT_INDEX_THRESHOLD: usize = 32;
 /// Hard JS VM heap safety guardrails (checked between instructions after GC,
 /// with a 2x hard ceiling inside `allocate`/`append`/`set_property` so a
 /// single runaway allocation can never exhaust host RAM).
 pub(super) const MAX_HEAP_NODES: usize = 2_000_000;
 pub(super) const MAX_HEAP_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
-const HARD_ALLOC_NODE_CEILING: usize = MAX_HEAP_NODES * 2;
+#[cfg(test)]
 const HARD_ALLOC_BYTE_CEILING: usize = MAX_HEAP_PAYLOAD_BYTES * 2;
 
 /// `VM_GC_STRESS=1 cargo test agent_program` collects on every heartbeat, so
@@ -79,22 +81,39 @@ pub(super) fn gc_stress() -> bool {
     *STRESS.get_or_init(|| std::env::var_os("VM_GC_STRESS").is_some())
 }
 
-fn value_bytes(value: &VmValue) -> usize {
-    let bytes = match value {
+pub(super) fn value_bytes(value: &VmValue) -> usize {
+    match value {
         VmValue::String(text) => text.len(),
         VmValue::Utf16(units) => units.len() * 2,
         _ => 0,
-    };
-    if bytes >= GC_LARGE_VALUE_BYTES { bytes } else { 0 }
+    }
 }
 fn items_bytes(items: &[VmValue]) -> usize {
     items.len() * std::mem::size_of::<VmValue>() + items.iter().map(value_bytes).sum::<usize>()
 }
+fn kv_bytes(properties: &[(String, VmValue)]) -> usize {
+    properties
+        .iter()
+        .map(|(k, v)| k.len() + std::mem::size_of::<(String, VmValue)>() + value_bytes(v))
+        .sum()
+}
 fn node_bytes(node: &HeapNode) -> usize {
     match node {
         HeapNode::Array(values) => items_bytes(values),
-        HeapNode::Object(properties) => properties.iter().map(|(_, value)| value_bytes(value)).sum(),
-        HeapNode::Environment { bindings, .. } => bindings.values().map(value_bytes).sum(),
+        HeapNode::Object(properties) => kv_bytes(properties),
+        HeapNode::Environment { bindings, .. } => bindings
+            .iter()
+            .map(|(k, v)| k.len() + std::mem::size_of::<(String, VmValue)>() + value_bytes(v))
+            .sum(),
+        HeapNode::Collection(c) => {
+            c.entries.len() * std::mem::size_of::<Option<(VmValue, VmValue)>>()
+                + c.entries
+                    .iter()
+                    .flatten()
+                    .map(|(k, v)| value_bytes(k) + value_bytes(v))
+                    .sum::<usize>()
+        }
+        HeapNode::BoundFunction { args, name, .. } => name.len() + items_bytes(args),
         _ => 0,
     }
 }
@@ -182,6 +201,14 @@ pub(super) struct Heap {
     gc_pressure_limit: usize,
     #[serde(skip)]
     live_payload_bytes: usize,
+    /// Lazy O(1) key->slot index for large `HeapNode::Object` (> 32 properties).
+    #[serde(skip)]
+    object_indices: HashMap<HeapId, HashMap<String, usize>>,
+    /// Optional per-instance heap limits (defaults to `MAX_HEAP_NODES` / `MAX_HEAP_PAYLOAD_BYTES`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_nodes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_payload_bytes: Option<usize>,
     #[cfg(test)]
     #[serde(skip)]
     pub(super) gc_collections: usize,
@@ -245,6 +272,110 @@ pub(super) struct Heap {
 // The existing interpreter will be migrated to these values incrementally.
 #[allow(dead_code)]
 impl Heap {
+    /// Clone a process-cached pre-initialized Heap containing all JS built-ins,
+    /// intrinsic prototypes, well-known symbols, and seeded GC thresholds.
+    /// Avoids rebuilding ~100+ intrinsic heap nodes & descriptors on every `Runtime::new`.
+    pub(super) fn base_initialized() -> Result<Self> {
+        static BASE: OnceLock<Heap> = OnceLock::new();
+        if let Some(cached) = BASE.get() {
+            return Ok(cached.clone());
+        }
+        let mut heap = Heap::default();
+        super::js_functions::install(&mut heap)?;
+        heap.initialize_intrinsics()?;
+        let live_nodes = heap.nodes.len();
+        heap.live_payload_bytes = heap.compute_payload_bytes();
+        heap.gc_live_nodes = live_nodes;
+        heap.gc_next_nodes = live_nodes + live_nodes.max(GC_MIN_NODE_GROWTH);
+        heap.gc_pressure = 0;
+        heap.gc_pressure_limit =
+            GC_MIN_PRESSURE.max(live_nodes.saturating_mul(GC_PRESSURE_PER_LIVE_NODE));
+        let _ = BASE.set(heap.clone());
+        Ok(heap)
+    }
+
+    fn compute_payload_bytes(&self) -> usize {
+        let node_total: usize = self.nodes.values().map(node_bytes).sum();
+        let extra_props: usize = self.array_properties.values().map(|p| kv_bytes(p)).sum();
+        node_total.saturating_add(extra_props)
+    }
+
+    pub(super) fn effective_max_nodes(&self) -> usize {
+        self.max_nodes.unwrap_or(MAX_HEAP_NODES)
+    }
+
+    pub(super) fn effective_max_payload_bytes(&self) -> usize {
+        self.max_payload_bytes.unwrap_or(MAX_HEAP_PAYLOAD_BYTES)
+    }
+
+    fn hard_node_ceiling(&self) -> usize {
+        self.effective_max_nodes().saturating_mul(2)
+    }
+
+    fn hard_byte_ceiling(&self) -> usize {
+        self.effective_max_payload_bytes().saturating_mul(2)
+    }
+
+    fn target_gc_pressure_limit(&self, live_nodes: usize) -> usize {
+        let base = GC_MIN_PRESSURE.max(live_nodes.saturating_mul(GC_PRESSURE_PER_LIVE_NODE));
+        let budget_cap = (self.effective_max_payload_bytes() / 4).max(64 * 1024);
+        base.min(budget_cap)
+    }
+
+    fn target_gc_next_nodes(&self, live_nodes: usize) -> usize {
+        let growth = live_nodes.max(GC_MIN_NODE_GROWTH);
+        let budget_cap = (self.effective_max_nodes() / 4).max(512);
+        live_nodes.saturating_add(growth.min(budget_cap))
+    }
+
+    /// Configure per-instance soft/hard memory limits for embedding in lightweight clients
+    /// or multi-tenant hosts. Also tightens GC thresholds so collection fires well before OOM.
+    pub(super) fn set_memory_limits(&mut self, max_payload_bytes: usize, max_nodes: usize) {
+        self.max_payload_bytes = Some(max_payload_bytes.max(64 * 1024));
+        self.max_nodes = Some(max_nodes.max(1024));
+        let live_nodes = self.gc_live_nodes.max(self.nodes.len());
+        self.gc_pressure_limit = self.target_gc_pressure_limit(live_nodes);
+        self.gc_next_nodes = self.target_gc_next_nodes(live_nodes);
+    }
+
+    fn build_object_index(properties: &[(String, VmValue)]) -> HashMap<String, usize> {
+        let mut index = HashMap::with_capacity(properties.len());
+        for (slot, (key, _)) in properties.iter().enumerate() {
+            index.insert(key.clone(), slot);
+        }
+        index
+    }
+
+    fn object_property_value<'a>(
+        &self,
+        id: HeapId,
+        properties: &'a [(String, VmValue)],
+        key: &str,
+    ) -> Option<&'a VmValue> {
+        if let Some(index) = self.object_indices.get(&id) {
+            return index
+                .get(key)
+                .and_then(|&slot| properties.get(slot))
+                .map(|(_, value)| value);
+        }
+        properties
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    /// Charge bytes for an in-place container growth (e.g., `Map.set` / `Set.add`)
+    /// against both GC pressure and the hard RAM safety ceiling.
+    pub(super) fn charge_allocation_bytes(&mut self, added_bytes: usize, what: &str) -> Result<()> {
+        let ceiling = self.hard_byte_ceiling();
+        ensure!(
+            self.estimated_bytes().saturating_add(added_bytes) <= ceiling,
+            "VM_MEMORY_LIMIT_EXCEEDED: {what} exceeded JS VM hard memory ceiling ({:.1} MiB)",
+            ceiling as f64 / (1024.0 * 1024.0),
+        );
+        self.add_pressure(added_bytes);
+        Ok(())
+    }
     /// The conformance helper is a test facility, not a new language type.
     #[cfg(test)]
     pub(crate) fn install_test_error(&mut self)->Result<()> {
@@ -341,6 +472,7 @@ impl Heap {
                 && !props.iter().any(|(k, _)| k == "__bp_classes_id")
             {
                 props.push(("__bp_classes_id".to_owned(), tag_val.clone()));
+                self.object_indices.remove(&target_id);
             }
         }
     }
@@ -564,16 +696,23 @@ impl Heap {
 
     pub(super) fn allocate(&mut self, node: HeapNode) -> Result<HeapId> {
         let added_bytes = node_bytes(&node);
+        let node_ceiling = self.hard_node_ceiling();
+        let byte_ceiling = self.hard_byte_ceiling();
         ensure!(
-            self.nodes.len() < HARD_ALLOC_NODE_CEILING
-                && self.estimated_bytes().saturating_add(added_bytes) <= HARD_ALLOC_BYTE_CEILING,
-            "VM_MEMORY_LIMIT_EXCEEDED: JS VM heap allocation exceeded hard ceiling ({} MiB / {} nodes); clear large variables and process in smaller chunks",
-            HARD_ALLOC_BYTE_CEILING / (1024 * 1024),
-            HARD_ALLOC_NODE_CEILING,
+            self.nodes.len() < node_ceiling
+                && self.estimated_bytes().saturating_add(added_bytes) <= byte_ceiling,
+            "VM_MEMORY_LIMIT_EXCEEDED: JS VM heap allocation exceeded hard ceiling ({:.1} MiB / {} nodes); clear large variables and process in smaller chunks",
+            byte_ceiling as f64 / (1024.0 * 1024.0),
+            node_ceiling,
         );
         let id = HeapId(self.next_id);
         self.next_id = self.next_id.checked_add(1).context("heap id exhausted")?;
         self.add_pressure(added_bytes);
+        if let HeapNode::Object(properties) = &node
+            && properties.len() > OBJECT_INDEX_THRESHOLD
+        {
+            self.object_indices.insert(id, Self::build_object_index(properties));
+        }
         self.nodes.insert(id, node);
         self.initialize_node(id)?;
         Ok(id)
@@ -590,7 +729,8 @@ impl Heap {
     }
 
     pub(super) fn exceeds_memory_limit(&self) -> bool {
-        self.nodes.len() > MAX_HEAP_NODES || self.estimated_bytes() > MAX_HEAP_PAYLOAD_BYTES
+        self.nodes.len() > self.effective_max_nodes()
+            || self.estimated_bytes() > self.effective_max_payload_bytes()
     }
 
     pub(super) fn get(&self, id: HeapId) -> Result<&HeapNode> {
@@ -618,8 +758,10 @@ impl Heap {
 
     /// Reclaim unreachable nodes between instructions, when the interpreter
     /// has no unsaved temporary Rust values on its stack.
+    /// Supports ephemeron semantics for `WeakMap`/`WeakSet` so unreachable keys
+    /// and their associated values are collected instead of leaking.
     pub(super) fn collect(&mut self, roots: &[VmValue]) -> Result<usize> {
-        let mut pending = Vec::new();
+        let mut pending = Vec::with_capacity(roots.len() + self.natives.len() + self.intrinsics.len());
         for value in roots {
             if let VmValue::Reference(id) = value {
                 pending.push(*id);
@@ -628,111 +770,233 @@ impl Heap {
         // Built-in function values stay interned for the life of the program.
         pending.extend(self.natives.values().copied());
         pending.extend(self.intrinsics.values().copied());
-        let mut live = BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if !live.insert(id) {
-                continue;
-            }
-            pending.extend(self.prototypes.get(&id).copied().flatten());
-            pending.extend(self.method_homes.get(&id).copied());
-            if let Some(VmValue::Reference(init)) = self.class_initializers.get(&id) { pending.push(*init); }
-            if let Some(elements) = self.private_elements.get(&id) {
-                for element in elements.values() {
-                    let values = match element {
-                        PrivateElement::Field(v) | PrivateElement::Method(v) => vec![v],
-                        PrivateElement::Accessor { get, set } => vec![get,set],
-                    };
-                    pending.extend(values.into_iter().filter_map(|v| if let VmValue::Reference(id)=v {Some(*id)} else {None}));
+        let mut live = HashSet::with_capacity(self.nodes.len());
+        let mut weak_maps: Vec<HeapId> = Vec::new();
+
+        let mark_reachable = |heap: &Heap,
+                              pending: &mut Vec<HeapId>,
+                              live: &mut HashSet<HeapId>,
+                              weak_maps: &mut Vec<HeapId>|
+         -> Result<()> {
+            while let Some(id) = pending.pop() {
+                if !live.insert(id) {
+                    continue;
                 }
-            }
-            if let Some(generator) = self.generators.get(&id) {
-                pending.extend(generator.roots().iter().filter_map(|v| if let VmValue::Reference(id)=v {Some(*id)} else {None}));
-            }
-            if let Some(props)=self.descriptors.get(&id){for d in props.values(){if let Some((g,s))=&d.accessor{for v in [g,s]{if let VmValue::Reference(child)=v{pending.push(*child);}}}}}
-            if let Some(VmValue::Reference(value))=self.boxed.get(&id){pending.push(*value);}
-            if let Some(properties) = self.array_properties.get(&id) {
-                for (_, value) in properties {
-                    if let VmValue::Reference(child) = value { pending.push(*child); }
+                if let Some(Some(proto)) = heap.prototypes.get(&id) {
+                    pending.push(*proto);
                 }
-            }
-            let mut visit = |value: &VmValue| {
-                if let VmValue::Reference(id) = value {
-                    pending.push(*id);
+                if let Some(home) = heap.method_homes.get(&id) {
+                    pending.push(*home);
                 }
-            };
-            match self.get(id)? {
-                HeapNode::Object(properties) => {
-                    for (_, value) in properties {
-                        visit(value);
-                    }
+                if let Some(VmValue::Reference(init)) = heap.class_initializers.get(&id) {
+                    pending.push(*init);
                 }
-                HeapNode::Array(values) => {
-                    for value in values {
-                        visit(value);
-                    }
-                }
-                HeapNode::Collection(c)=>for (key,value) in c.entries.iter().flatten(){visit(key);visit(value);},
-                HeapNode::Iterator(it)=>if let Some(source)=&it.source {visit(source);},
-                HeapNode::Environment {
-                    parent, bindings, ..
-                } => {
-                    if let Some(parent) = parent {
-                        pending.push(*parent);
-                    }
-                    for value in bindings.values() {
-                        if let VmValue::Reference(id) = value {
-                            pending.push(*id);
+                if let Some(elements) = heap.private_elements.get(&id) {
+                    for element in elements.values() {
+                        match element {
+                            PrivateElement::Field(v) | PrivateElement::Method(v) => {
+                                if let VmValue::Reference(child) = v {
+                                    pending.push(*child);
+                                }
+                            }
+                            PrivateElement::Accessor { get, set } => {
+                                if let VmValue::Reference(child) = get {
+                                    pending.push(*child);
+                                }
+                                if let VmValue::Reference(child) = set {
+                                    pending.push(*child);
+                                }
+                            }
                         }
                     }
                 }
-                HeapNode::Closure { environment, .. } => pending.push(*environment),
-                HeapNode::BoundFunction {target,receiver,args,..} => {visit(target);visit(receiver);for arg in args {visit(arg);}},
-                HeapNode::Promise { outcome, .. } => {
-                    if let Some(super::promise::Outcome::Fulfilled(value) | super::promise::Outcome::Rejected(value)) = outcome { visit(value); }
+                if let Some(generator) = heap.generators.get(&id) {
+                    for v in generator.roots() {
+                        if let VmValue::Reference(child) = v {
+                            pending.push(child);
+                        }
+                    }
                 }
-                HeapNode::PromiseCapability { promise, .. } => pending.push(*promise),
-                HeapNode::PromiseResolver { capability, .. } => pending.push(*capability),
-                HeapNode::Native(_) => {}
+                if let Some(props) = heap.descriptors.get(&id) {
+                    for d in props.values() {
+                        if let Some((g, s)) = &d.accessor {
+                            if let VmValue::Reference(child) = g {
+                                pending.push(*child);
+                            }
+                            if let VmValue::Reference(child) = s {
+                                pending.push(*child);
+                            }
+                        }
+                    }
+                }
+                if let Some(VmValue::Reference(value)) = heap.boxed.get(&id) {
+                    pending.push(*value);
+                }
+                if let Some(properties) = heap.array_properties.get(&id) {
+                    for (_, value) in properties {
+                        if let VmValue::Reference(child) = value {
+                            pending.push(*child);
+                        }
+                    }
+                }
+                let mut visit = |value: &VmValue| {
+                    if let VmValue::Reference(child) = value {
+                        pending.push(*child);
+                    }
+                };
+                match heap.get(id)? {
+                    HeapNode::Object(properties) => {
+                        for (_, value) in properties {
+                            visit(value);
+                        }
+                    }
+                    HeapNode::Array(values) => {
+                        for value in values {
+                            visit(value);
+                        }
+                    }
+                    HeapNode::Collection(c) => {
+                        if c.kind.weak() {
+                            if c.kind.map() {
+                                weak_maps.push(id);
+                            }
+                        } else {
+                            for (key, value) in c.entries.iter().flatten() {
+                                visit(key);
+                                visit(value);
+                            }
+                        }
+                    }
+                    HeapNode::Iterator(it) => {
+                        if let Some(source) = &it.source {
+                            visit(source);
+                        }
+                    }
+                    HeapNode::Environment {
+                        parent, bindings, ..
+                    } => {
+                        if let Some(parent) = parent {
+                            pending.push(*parent);
+                        }
+                        for value in bindings.values() {
+                            if let VmValue::Reference(child) = value {
+                                pending.push(*child);
+                            }
+                        }
+                    }
+                    HeapNode::Closure { environment, .. } => pending.push(*environment),
+                    HeapNode::BoundFunction {
+                        target,
+                        receiver,
+                        args,
+                        ..
+                    } => {
+                        visit(target);
+                        visit(receiver);
+                        for arg in args {
+                            visit(arg);
+                        }
+                    }
+                    HeapNode::Promise { outcome, .. } => {
+                        if let Some(
+                            super::promise::Outcome::Fulfilled(value)
+                            | super::promise::Outcome::Rejected(value),
+                        ) = outcome
+                        {
+                            visit(value);
+                        }
+                    }
+                    HeapNode::PromiseCapability { promise, .. } => pending.push(*promise),
+                    HeapNode::PromiseResolver { capability, .. } => pending.push(*capability),
+                    HeapNode::Native(_) => {}
+                }
             }
+            Ok(())
+        };
+
+        mark_reachable(self, &mut pending, &mut live, &mut weak_maps)?;
+
+        // Ephemeron fixpoint: for live WeakMaps, if a key is live, its value becomes live too.
+        loop {
+            let mut discovered = false;
+            for &wm_id in &weak_maps {
+                if let Ok(HeapNode::Collection(c)) = self.get(wm_id) {
+                    for (k, v) in c.entries.iter().flatten() {
+                        if let VmValue::Reference(key_id) = k
+                            && live.contains(key_id)
+                            && let VmValue::Reference(val_id) = v
+                            && !live.contains(val_id)
+                        {
+                            pending.push(*val_id);
+                            discovered = true;
+                        }
+                    }
+                }
+            }
+            if !discovered {
+                break;
+            }
+            mark_reachable(self, &mut pending, &mut live, &mut weak_maps)?;
         }
+
         let before = self.nodes.len();
         self.nodes.retain(|id, _| live.contains(id));
+        // Prune dead keys from surviving WeakMap / WeakSet instances so they never leak.
+        for node in self.nodes.values_mut() {
+            if let HeapNode::Collection(c) = node
+                && c.kind.weak()
+            {
+                c.prune_dead_weak_entries(&live);
+            }
+        }
         self.array_holes.retain(|id, _| live.contains(id));
         self.classes.retain(|id, _| live.contains(id));
         self.array_properties.retain(|id, _| live.contains(id));
         self.frozen.retain(|id| live.contains(id));
         self.dates.retain(|id, _| live.contains(id));
         self.generators.retain(|id, _| live.contains(id));
-        self.prototypes.retain(|id,_|live.contains(id));
-        self.class_constructors.retain(|id,_|live.contains(id));
-        self.readonly_bindings.retain(|id,_|live.contains(id));
-        self.method_homes.retain(|id,_|live.contains(id));
-        self.class_initializers.retain(|id,_|live.contains(id));
-        self.private_elements.retain(|id,_|live.contains(id));
-        self.non_enumerable.retain(|id,_|live.contains(id));
-        self.builtin_getters.retain(|id,_|live.contains(id));
-        self.boxed.retain(|id,_|live.contains(id));
-        self.descriptors.retain(|id,_|live.contains(id));
-        self.deleted_properties.retain(|id,_|live.contains(id));
-        self.non_extensible.retain(|id|live.contains(id));
+        self.prototypes.retain(|id, _| live.contains(id));
+        self.class_constructors.retain(|id, _| live.contains(id));
+        self.readonly_bindings.retain(|id, _| live.contains(id));
+        self.method_homes.retain(|id, _| live.contains(id));
+        self.class_initializers.retain(|id, _| live.contains(id));
+        self.private_elements.retain(|id, _| live.contains(id));
+        self.non_enumerable.retain(|id, _| live.contains(id));
+        self.builtin_getters.retain(|id, _| live.contains(id));
+        self.boxed.retain(|id, _| live.contains(id));
+        self.descriptors.retain(|id, _| live.contains(id));
+        self.deleted_properties.retain(|id, _| live.contains(id));
+        self.non_extensible.retain(|id| live.contains(id));
+        self.object_indices.retain(|id, _| live.contains(id));
+        for (&id, node) in &self.nodes {
+            if let HeapNode::Object(props) = node
+                && props.len() > OBJECT_INDEX_THRESHOLD
+                && !self.object_indices.contains_key(&id)
+            {
+                self.object_indices.insert(id, Self::build_object_index(props));
+            }
+        }
         let live_nodes = self.nodes.len();
-        self.live_payload_bytes = self.nodes.values().map(node_bytes).sum();
+        self.live_payload_bytes = self.compute_payload_bytes();
         self.gc_live_nodes = live_nodes;
-        self.gc_next_nodes = live_nodes + live_nodes.max(GC_MIN_NODE_GROWTH);
+        self.gc_next_nodes = self.target_gc_next_nodes(live_nodes);
         self.gc_pressure = 0;
-        self.gc_pressure_limit = GC_MIN_PRESSURE.max(live_nodes.saturating_mul(GC_PRESSURE_PER_LIVE_NODE));
+        self.gc_pressure_limit = self.target_gc_pressure_limit(live_nodes);
         #[cfg(test)]
-        { self.gc_collections += 1; }
+        {
+            self.gc_collections += 1;
+        }
         Ok(before - live_nodes)
     }
 
     pub(super) fn append(&mut self, id: HeapId, items: Vec<VmValue>) -> Result<usize> {
         self.ensure_writable(id)?;
         let added_bytes = items_bytes(&items);
+        let ceiling = self.hard_byte_ceiling();
         ensure!(
-            self.estimated_bytes().saturating_add(added_bytes) <= HARD_ALLOC_BYTE_CEILING,
-            "VM_MEMORY_LIMIT_EXCEEDED: array append exceeded JS VM hard memory ceiling ({} MiB)",
-            HARD_ALLOC_BYTE_CEILING / (1024 * 1024),
+            self.estimated_bytes().saturating_add(added_bytes) <= ceiling,
+            "VM_MEMORY_LIMIT_EXCEEDED: array append exceeded JS VM hard memory ceiling ({:.1} MiB)",
+            ceiling as f64 / (1024.0 * 1024.0),
         );
         self.add_pressure(added_bytes);
         match self.nodes.get_mut(&id).context("unknown heap reference")? {
@@ -745,11 +1009,12 @@ impl Heap {
     }
 
     pub(super) fn set_property(&mut self, id: HeapId, key: String, value: VmValue) -> Result<()> {
-        let added_bytes = value_bytes(&value);
+        let added_bytes = key.len().saturating_add(value_bytes(&value));
+        let ceiling = self.hard_byte_ceiling();
         ensure!(
-            self.estimated_bytes().saturating_add(added_bytes) <= HARD_ALLOC_BYTE_CEILING,
-            "VM_MEMORY_LIMIT_EXCEEDED: property write exceeded JS VM hard memory ceiling ({} MiB)",
-            HARD_ALLOC_BYTE_CEILING / (1024 * 1024),
+            self.estimated_bytes().saturating_add(added_bytes) <= ceiling,
+            "VM_MEMORY_LIMIT_EXCEEDED: property write exceeded JS VM hard memory ceiling ({:.1} MiB)",
+            ceiling as f64 / (1024.0 * 1024.0),
         );
         self.add_pressure(added_bytes);
         if key == "lastIndex" {
@@ -780,10 +1045,24 @@ impl Heap {
         }
         match self.nodes.get_mut(&id).context("unknown heap reference")? {
             HeapNode::Object(properties) => {
-                if let Some((_, existing)) = properties.iter_mut().find(|(name, _)| name == &key) {
+                if let Some(index) = self.object_indices.get_mut(&id) {
+                    if let Some(&slot) = index.get(&key)
+                        && let Some((_, existing)) = properties.get_mut(slot)
+                    {
+                        *existing = value;
+                    } else {
+                        let slot = properties.len();
+                        index.insert(key.clone(), slot);
+                        properties.push((key, value));
+                    }
+                } else if let Some((_, existing)) = properties.iter_mut().find(|(name, _)| name == &key) {
                     *existing = value;
                 } else {
                     properties.push((key, value));
+                    if properties.len() > OBJECT_INDEX_THRESHOLD {
+                        let index = Self::build_object_index(properties);
+                        self.object_indices.insert(id, index);
+                    }
                 }
                 Ok(())
             }
@@ -944,7 +1223,10 @@ impl Heap {
     pub(super) fn raw_delete_property(&mut self,id:HeapId,key:&str)->Result<()> {
         if let Some(keys)=self.non_enumerable.get_mut(&id){keys.remove(key);}
         match self.nodes.get_mut(&id).context("unknown heap reference")? {
-            HeapNode::Object(properties) => properties.retain(|(name, _)| name != key),
+            HeapNode::Object(properties) => {
+                properties.retain(|(name, _)| name != key);
+                self.object_indices.remove(&id);
+            }
             HeapNode::Collection(_) | HeapNode::Iterator(_) | HeapNode::Closure {..} | HeapNode::Native(_) | HeapNode::BoundFunction {..} | HeapNode::PromiseResolver {..}=>if let Some(props)=self.array_properties.get_mut(&id){props.retain(|(name,_)|name!=key);},
             HeapNode::Array(items) => {
                 if key == "length" { bail!("TypeError: Cannot delete array length"); }
@@ -998,10 +1280,9 @@ impl Heap {
             });
         }
         Ok(match self.get(id)? {
-            HeapNode::Object(properties) => properties
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone()),
+            HeapNode::Object(properties) => self
+                .object_property_value(id, properties, key)
+                .cloned(),
             HeapNode::Collection(_) | HeapNode::Iterator(_)=>self.array_properties(id).iter().find(|(name,_)|name==key).map(|(_,value)|value.clone()),
             HeapNode::Array(items) => {
                 if key == "length" { Some(VmValue::Number(JsNumber::new(items.len() as f64))) }
@@ -1015,10 +1296,9 @@ impl Heap {
 
     pub(super) fn property(&self, id: HeapId, key: &str) -> Result<VmValue> {
         match self.get(id)? {
-            HeapNode::Object(properties) => Ok(properties
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone())
+            HeapNode::Object(properties) => Ok(self
+                .object_property_value(id, properties, key)
+                .cloned()
                 .unwrap_or(VmValue::Undefined)),
             _ => bail!("property lookup requires an object"),
         }
@@ -1376,5 +1656,97 @@ mod tests {
         assert_eq!(heap.environment_parent(copy).unwrap(), Some(outer));
         let missing = heap.lookup_binding(inner, "nothing").unwrap_err().to_string();
         assert!(missing.starts_with("ReferenceError: nothing is not defined"), "{missing}");
+    }
+
+    #[test]
+    fn memory_accounting_tracks_small_strings_collections_and_enforces_hard_ceiling() {
+        let mut heap = Heap::default();
+        let baseline = heap.compute_payload_bytes();
+
+        // Small strings (< 1024 bytes) must contribute to payload accounting.
+        let mut items = Vec::new();
+        for _ in 0..200 {
+            items.push(VmValue::String("short-payload-16".into()));
+        }
+        let arr = heap.allocate(HeapNode::Array(items)).unwrap();
+        let after_small_strings = heap.compute_payload_bytes();
+        assert!(
+            after_small_strings >= baseline + 200 * 16,
+            "small strings should be counted: baseline={baseline}, after={after_small_strings}"
+        );
+
+        // Map entries must contribute to payload accounting via node_bytes + charge_allocation_bytes.
+        let map = super::super::js_collections::construct(&mut heap, "Map", &[]).unwrap();
+        for i in 0..50 {
+            let k = VmValue::String(format!("key-{i:04}"));
+            let v = VmValue::String("v".repeat(128));
+            super::super::js_collections::call(&mut heap, map.clone(), "set", &[k, v]).unwrap();
+        }
+        let after_map = heap.compute_payload_bytes();
+        assert!(
+            after_map >= after_small_strings + 50 * 128,
+            "Map entries should be counted: before={after_small_strings}, after={after_map}"
+        );
+
+        // Single huge collection allocation must be stopped by HARD_ALLOC_BYTE_CEILING.
+        let err = heap
+            .charge_allocation_bytes(HARD_ALLOC_BYTE_CEILING + 1, "Map")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("VM_MEMORY_LIMIT_EXCEEDED"),
+            "expected VM_MEMORY_LIMIT_EXCEEDED, got: {err}"
+        );
+
+        // Keep arr alive only to silence any unused warning.
+        assert!(heap.get(arr).is_ok());
+    }
+
+    #[test]
+    fn weak_collections_ephemeron_gc_reclaims_dead_and_keeps_transitive_live_values() {
+        let mut heap = Heap::default();
+        let live_key = heap.from_json(&json!({"k": "live"})).unwrap();
+        let dead_key = heap.from_json(&json!({"k": "dead"})).unwrap();
+        let live_nested = heap.from_json(&json!({"nested": [1, 2, 3]})).unwrap();
+        let dead_nested = heap.from_json(&json!({"nested": [9, 9, 9]})).unwrap();
+
+        let weak_map = super::super::js_collections::construct(&mut heap, "WeakMap", &[]).unwrap();
+        super::super::js_collections::call(
+            &mut heap,
+            weak_map.clone(),
+            "set",
+            &[live_key.clone(), live_nested.clone()],
+        )
+        .unwrap();
+        super::super::js_collections::call(
+            &mut heap,
+            weak_map.clone(),
+            "set",
+            &[dead_key.clone(), dead_nested.clone()],
+        )
+        .unwrap();
+
+        let weak_set = super::super::js_collections::construct(&mut heap, "WeakSet", &[]).unwrap();
+        super::super::js_collections::call(&mut heap, weak_set.clone(), "add", &[live_key.clone()])
+            .unwrap();
+        super::super::js_collections::call(&mut heap, weak_set.clone(), "add", &[dead_key.clone()])
+            .unwrap();
+
+        // Only weak_map, weak_set, and live_key are rooted; dead_key & dead_nested must be reclaimed.
+        heap.collect(&[weak_map.clone(), weak_set.clone(), live_key.clone()])
+            .unwrap();
+
+        assert!(heap.to_json(&dead_key).is_err(), "dead WeakMap/WeakSet key must be collected");
+        assert!(heap.to_json(&dead_nested).is_err(), "dead WeakMap value must be collected");
+        assert_eq!(heap.to_json(&live_key).unwrap(), json!({"k": "live"}));
+        assert_eq!(heap.to_json(&live_nested).unwrap(), json!({"nested": [1, 2, 3]}));
+        assert_eq!(
+            super::super::js_collections::call(&mut heap, weak_map.clone(), "get", &[live_key.clone()]).unwrap(),
+            live_nested
+        );
+        assert_eq!(
+            super::super::js_collections::call(&mut heap, weak_set.clone(), "has", &[live_key.clone()]).unwrap(),
+            VmValue::Boolean(true)
+        );
     }
 }

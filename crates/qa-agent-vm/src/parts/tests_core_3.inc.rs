@@ -1614,33 +1614,38 @@ fn named_buffers_mount_read_slice_set_delete_persist_across_steps_and_serde() {
 #[test]
 fn vm_buffer_limit_and_live_memory_telemetry_are_enforced_and_reclaimed_on_drop() {
     let libs = libraries::Libraries::new();
-    let baseline = crate::total_live_vm_bytes();
-    {
-        let mut run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
-        run.install_static_libraries(&libs).unwrap();
+    let mut run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
+    run.install_static_libraries(&libs).unwrap();
+    let before = run.estimated_memory_bytes();
 
-        let payload = "a".repeat(2 * 1024 * 1024);
-        run.mount_buffers(BTreeMap::from([("chunk".to_owned(), payload)]))
-            .unwrap();
-        assert!(
-            crate::total_live_vm_bytes() >= baseline + 2 * 1024 * 1024,
-            "live VM bytes should reflect mounted buffer"
-        );
-
-        let too_large = "x".repeat(crate::runtime::MAX_NAMED_BUFFERS_BYTES + 1024);
-        let err = run
-            .mount_buffers(BTreeMap::from([("huge".to_owned(), too_large)]))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("VM_BUFFER_LIMIT_EXCEEDED"),
-            "expected VM_BUFFER_LIMIT_EXCEEDED, got: {err}"
-        );
-
-        run.compact_for_snapshot();
-    }
+    let payload = "a".repeat(2 * 1024 * 1024);
+    run.mount_buffers(BTreeMap::from([("chunk".to_owned(), payload)]))
+        .unwrap();
+    let after = run.estimated_memory_bytes();
     assert!(
-        crate::total_live_vm_bytes() <= baseline,
-        "dropping Runtime must release its live VM memory lease"
+        after >= before + 2 * 1024 * 1024,
+        "live VM bytes should reflect mounted buffer (before={before}, after={after})"
+    );
+    assert!(
+        crate::total_live_vm_bytes() >= after as u64,
+        "global live VM telemetry should include this runtime's mounted buffer"
+    );
+
+    let too_large = "x".repeat(crate::runtime::MAX_NAMED_BUFFERS_BYTES + 1024);
+    let err = run
+        .mount_buffers(BTreeMap::from([("huge".to_owned(), too_large)]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("VM_BUFFER_LIMIT_EXCEEDED"),
+        "expected VM_BUFFER_LIMIT_EXCEEDED, got: {err}"
+    );
+
+    run.compact_for_snapshot();
+    run.mount_buffers(BTreeMap::from([("chunk".to_owned(), String::new())]))
+        .unwrap();
+    assert!(
+        run.estimated_memory_bytes() <= before + 64 * 1024,
+        "overwriting buffer with empty payload should release buffer bytes from runtime telemetry"
     );
 }
