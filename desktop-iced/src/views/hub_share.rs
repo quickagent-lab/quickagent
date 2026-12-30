@@ -1,14 +1,18 @@
-//! Pure-Paper + Soft-Ceramic UI views for Hub live session sharing:
-//! - Host floating top status & kill-switch bar over main chat
-//! - Room live-share discovery banner cards
-//! - Guest live collaborative session stage (Observe & Remote Control)
+//! Pure-Paper × TIM UI views for Hub live session sharing:
+//! - Borderless floating top status & kill-switch bar over main chat
+//! - Minimal room live-share strip (no heavy tinted banners)
+//! - Clean pure-paper Guest live collaborative session stage
 
 use crate::{
     app::Hub,
     icons::{UiIcon, ui_icon},
     state::{HubAction as A, HubRoom, HubShareMode, Message},
     theme::*,
-    views::{bold_font, mono_font, semibold_font},
+    views::{
+        bold_font,
+        hub::{hairline_h, paper_shadow_style},
+        mono_font, semibold_font,
+    },
     widgets::leaf_dot,
 };
 use iced::{
@@ -16,18 +20,14 @@ use iced::{
     widget::{button, column, container, opaque, row, scrollable, space, text, text_input},
 };
 
-fn share_pill<'a>(label: impl Into<String>, bg: Color, fg: Color) -> Element<'a, Message> {
-    container(
-        text(label.into())
-            .size(10.5)
-            .font(semibold_font())
-            .wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced)
-            .color(fg),
-    )
-    .padding([2, 8])
-    .style(move |_| flat_surface(bg, 999.0.into()))
-    .into()
+fn share_tag<'a>(label: impl Into<String>, fg: Color) -> Element<'a, Message> {
+    text(label.into())
+        .size(11.0)
+        .font(semibold_font())
+        .wrapping(text::Wrapping::None)
+        .shaping(text::Shaping::Advanced)
+        .color(fg)
+        .into()
 }
 
 fn share_btn<'a>(
@@ -37,12 +37,10 @@ fn share_btn<'a>(
     bg: Color,
     hover: Color,
     fg: Color,
-    bordered: bool,
-    p: Palette,
 ) -> Element<'a, Message> {
     let mut inner = row![].spacing(5).align_y(Alignment::Center);
     if let Some(ic) = icon {
-        inner = inner.push(ui_icon(ic, 13.0, fg));
+        inner = inner.push(ui_icon(ic, 12.5, fg));
     }
     inner = inner.push(
         text(label.into())
@@ -52,24 +50,14 @@ fn share_btn<'a>(
             .shaping(text::Shaping::Advanced)
             .color(fg),
     );
-    let border_c = rgba(p.ink_4).scale_alpha(0.24);
     button(inner)
-        .padding([6, 11])
-        .style(move |theme, status| {
-            let mut st = flat_button(bg, hover, fg, 9.0.into())(theme, status);
-            if bordered {
-                st.border.color = border_c;
-                st.border.width = 1.0;
-            }
-            st
-        })
+        .padding([6, 10])
+        .style(flat_button(bg, hover, fg, 8.0.into()))
         .on_press(Message::Hub(event))
         .into()
 }
 
-/// Always-visible floating top status bar over main chat while Host is actively sharing.
-/// Gives the Host live visibility of remote viewers, live typing previews, inline control
-/// approval, mode toggle, and a one-click kill-switch even after closing the Hub modal.
+/// Always-visible borderless soft-shadow floating status bar over main chat while sharing.
 pub(crate) fn view_host_share_overlay(h: &Hub, p: Palette) -> Option<Element<'_, Message>> {
     let host = h.host_share.as_ref()?;
     let ink1 = rgba(p.ink_1);
@@ -79,29 +67,24 @@ pub(crate) fn view_host_share_overlay(h: &Hub, p: Palette) -> Option<Element<'_,
     let coral = rgba(p.coral);
     let is_control = host.mode == HubShareMode::Control;
     let accent = if is_control { coral } else { brand };
-    let badge_bg = if is_control { p.coral_soft } else { p.brand_soft };
-    let badge_fg = if is_control { coral } else { brand_deep };
 
-    let mut top_row = row![
+    let status_text = if host.guests.is_empty() && host.connected {
+        format!("已共享到「{}」· 等待同事进入", host.room_name)
+    } else {
+        format!("「{}」· {} 位同事在线", host.room_name, host.guests.len())
+    };
+
+    let top_row = row![
         leaf_dot(7.5, accent),
-        share_pill(
-            if is_control {
-                "实时共享 · 协作操控中"
-            } else {
-                "实时共享 · 仅观看"
-            },
-            badge_bg,
-            badge_fg,
+        share_tag(
+            if is_control { "协作操控中" } else { "实时共享 · 仅观看" },
+            if is_control { coral } else { brand_deep },
         ),
-        text(format!(
-            "「{}」· {} 位同事在线",
-            host.room_name,
-            host.guests.len()
-        ))
-        .size(12.0)
-        .font(semibold_font())
-        .shaping(text::Shaping::Advanced)
-        .color(ink1),
+        text(status_text)
+            .size(12.2)
+            .font(semibold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(ink1),
         space::horizontal(),
         share_btn(
             if is_control { "切回仅观看" } else { "允许协作" },
@@ -111,161 +94,78 @@ pub(crate) fn view_host_share_overlay(h: &Hub, p: Palette) -> Option<Element<'_,
             } else {
                 HubShareMode::Control
             }),
+            Color::TRANSPARENT,
             p.bg_tint_solid,
-            p.bg_tint_hover,
-            ink1,
-            true,
-            p,
+            ink2,
         ),
         share_btn(
             "结束共享",
             Some(UiIcon::Close),
             A::ShareStop,
+            p.coral_soft,
+            p.coral_soft,
             coral,
-            coral,
-            p.brand_ink,
-            false,
-            p,
         ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
-    if host.guests.is_empty() && host.connected {
-        top_row = row![
-            leaf_dot(7.5, accent),
-            share_pill(
-                if is_control {
-                    "实时共享 · 协作操控中"
-                } else {
-                    "实时共享 · 仅观看"
-                },
-                badge_bg,
-                badge_fg,
-            ),
-            text(format!("已共享到「{}」· 等待同事进入", host.room_name))
-                .size(12.0)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-            space::horizontal(),
-            share_btn(
-                if is_control { "切回仅观看" } else { "允许协作" },
-                None,
-                A::ShareSetMode(if is_control {
-                    HubShareMode::Observe
-                } else {
-                    HubShareMode::Control
-                }),
-                p.bg_tint_solid,
-                p.bg_tint_hover,
-                ink1,
-                true,
-                p,
-            ),
-            share_btn(
-                "结束共享",
-                Some(UiIcon::Close),
-                A::ShareStop,
-                coral,
-                coral,
-                p.brand_ink,
-                false,
-                p,
-            ),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-    }
-
-    let mut card_col = column![top_row].spacing(7);
+    let mut card_col = column![top_row].spacing(8);
 
     if let Some((_, preview)) = &host.remote_draft {
         card_col = card_col.push(
-            container(
-                row![
-                    leaf_dot(6.0, brand),
-                    text(preview)
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 10])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_mist, 8.0.into())),
+            row![
+                leaf_dot(6.0, brand),
+                text(preview)
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         );
     }
 
     for (gid, gname) in &host.pending_requests {
-        card_col = card_col.push(
-            container(
-                row![
-                    text(format!("「{gname}」申请协作操控你的当前会话"))
-                        .size(12.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                    space::horizontal(),
-                    share_btn(
-                        "同意操控",
-                        Some(UiIcon::Check),
-                        A::ShareGrantControl {
-                            guest_id: gid.clone(),
-                            allowed: true,
-                        },
-                        brand,
-                        brand_deep,
-                        p.brand_ink,
-                        false,
-                        p,
-                    ),
-                    share_btn(
-                        "拒绝",
-                        None,
-                        A::ShareDismissRequest(gid.clone()),
-                        p.bg_tint_solid,
-                        p.bg_tint_hover,
-                        ink2,
-                        true,
-                        p,
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 10])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.coral_soft, 9.0.into())),
+        card_col = card_col.push(hairline_h(p)).push(
+            row![
+                text(format!("「{gname}」申请协作操控你的当前会话"))
+                    .size(12.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                space::horizontal(),
+                share_btn(
+                    "同意操控",
+                    Some(UiIcon::Check),
+                    A::ShareGrantControl {
+                        guest_id: gid.clone(),
+                        allowed: true,
+                    },
+                    brand,
+                    brand_deep,
+                    p.brand_ink,
+                ),
+                share_btn(
+                    "拒绝",
+                    None,
+                    A::ShareDismissRequest(gid.clone()),
+                    Color::TRANSPARENT,
+                    p.bg_tint_solid,
+                    ink2,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         );
     }
 
-    let border_c = if is_control {
-        coral.scale_alpha(0.45)
-    } else {
-        brand.scale_alpha(0.35)
-    };
     let bar = opaque(
         container(card_col)
-            .padding([10, 14])
-            .width(Length::Fixed(680.0))
-            .style(move |_| container::Style {
-                background: Some(p.bg_paper.into()),
-                border: Border {
-                    color: border_c,
-                    width: 1.2,
-                    radius: 14.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::BLACK.scale_alpha(0.14),
-                    offset: Vector::new(0.0, 6.0),
-                    blur_radius: 18.0,
-                },
-                ..Default::default()
-            }),
+            .padding([10, 16])
+            .width(Length::Fixed(660.0))
+            .style(move |_| paper_shadow_style(p, 14.0, 6.0, 22.0)),
     );
 
     Some(
@@ -284,7 +184,7 @@ pub(crate) fn view_host_share_overlay(h: &Hub, p: Palette) -> Option<Element<'_,
     )
 }
 
-/// Live session share strip rendered at the top of a Hub room when members are sharing.
+/// Clean minimal live session share strip rendered at the top of a Hub room.
 pub(crate) fn view_room_share_cards<'a>(
     h: &'a Hub,
     room: &'a HubRoom,
@@ -300,19 +200,18 @@ pub(crate) fn view_room_share_cards<'a>(
     let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
 
-    let mut list = column![].spacing(6).width(Length::Fill);
+    let mut list = column![].spacing(4).width(Length::Fill);
     for sh in &room.shares {
         let is_mine = sh.host_id == me;
         let is_control = sh.mode == HubShareMode::Control;
         let mut r = row![
-            leaf_dot(7.0, if is_control { coral } else { brand }),
-            share_pill(
-                if is_control { "可协作操控" } else { "仅观看" },
-                if is_control { p.coral_soft } else { p.brand_soft },
+            leaf_dot(6.5, if is_control { coral } else { brand }),
+            share_tag(
+                if is_control { "可协作" } else { "仅观看" },
                 if is_control { coral } else { brand_deep },
             ),
             text(format!("{} 共享了会话「{}」", sh.host_name, sh.title))
-                .size(12.5)
+                .size(12.2)
                 .font(semibold_font())
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
@@ -322,12 +221,7 @@ pub(crate) fn view_room_share_cards<'a>(
         .width(Length::Fill);
 
         if !sh.workspace.is_empty() {
-            r = r.push(
-                text(&sh.workspace)
-                    .size(11.0)
-                    .font(mono_font())
-                    .color(ink3),
-            );
+            r = r.push(text(&sh.workspace).size(11.0).font(mono_font()).color(ink3));
         }
         r = r.push(space::horizontal());
         if is_mine {
@@ -335,11 +229,9 @@ pub(crate) fn view_room_share_cards<'a>(
                 "结束共享",
                 Some(UiIcon::Close),
                 A::ShareStop,
+                p.coral_soft,
+                p.coral_soft,
                 coral,
-                coral,
-                p.brand_ink,
-                false,
-                p,
             ));
         } else {
             r = r.push(share_btn(
@@ -349,61 +241,48 @@ pub(crate) fn view_room_share_cards<'a>(
                     room_id: room.id.clone(),
                     share_id: sh.share_id.clone(),
                 },
-                brand,
+                p.brand_mist,
+                p.brand_soft,
                 brand_deep,
-                p.brand_ink,
-                false,
-                p,
             ));
         }
 
         list = list.push(
             container(r)
-                .padding([7, 14])
+                .padding([7, 20])
                 .width(Length::Fill)
-                .style(move |_| flat_surface(p.brand_mist, 0.0.into())),
+                .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
         );
     }
 
     Some(list.into())
 }
 
-/// Guest live collaborative view rendered inside the Hub center stage.
+/// Guest live collaborative view rendered inside the Hub center stage on pure paper.
 pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message> {
     let Some(guest) = h.guest_share.as_ref() else {
         return space().into();
     };
+    let dark = p.bg_paper.r < 0.25;
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
-    let border_c = rgba(p.ink_4).scale_alpha(0.22);
 
     let running = guest.snapshot.status == "running";
     let header = row![
         share_btn(
-            "返回聊天",
+            "← 返回聊天",
             None,
             A::ShareLeave,
+            Color::TRANSPARENT,
             p.bg_tint_solid,
-            p.bg_tint_hover,
-            ink1,
-            true,
-            p,
+            ink2,
         ),
-        share_pill(
-            if guest.can_control {
-                "协作操控已授权"
-            } else {
-                "仅观看"
-            },
-            if guest.can_control {
-                p.coral_soft
-            } else {
-                p.brand_soft
-            },
+        share_tag(
+            if guest.can_control { "协作操控中" } else { "仅观看" },
             if guest.can_control { coral } else { brand_deep },
         ),
         container(
@@ -429,19 +308,18 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
         )
         .width(Length::Fill)
         .clip(true),
-        if running {
-            share_pill("AI 执行中", p.brand_soft, brand_deep)
-        } else {
-            share_pill("实时同步", p.bg_tint_solid, ink2)
-        },
+        share_tag(
+            if running { "● AI 执行中" } else { "实时同步" },
+            if running { brand_deep } else { ink3 },
+        ),
     ]
     .spacing(10)
-    .padding(Padding::from([10, 16]))
+    .padding(Padding::from([10, 18]))
     .align_y(Alignment::Center);
 
     let mut feed = column![]
-        .spacing(12)
-        .padding(Padding::from([14, 18]))
+        .spacing(14)
+        .padding(Padding::from([16, 22]))
         .width(Length::Fill);
 
     if guest.snapshot.blocks.is_empty() {
@@ -462,81 +340,77 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
         match blk.role.as_str() {
             "user" => {
                 let bubble = container(
-                    column![
-                        text(&blk.label)
-                            .size(10.5)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(brand_deep),
-                        text(&blk.text)
-                            .size(13.0)
-                            .line_height(1.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                    ]
-                    .spacing(4),
+                    text(&blk.text)
+                        .size(13.2)
+                        .line_height(1.52)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
                 )
-                .padding([9, 13])
-                .max_width(540.0)
+                .padding([10, 14])
+                .max_width(520.0)
                 .style(move |_| container::Style {
-                    background: Some(p.brand_mist.into()),
+                    background: Some(p.bg_user.into()),
                     border: Border {
-                        color: brand.scale_alpha(0.24),
-                        width: 1.0,
-                        radius: 13.0.into(),
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 12.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: Color::from_rgba(0.05, 0.09, 0.14, if dark { 0.22 } else { 0.04 }),
+                        offset: Vector::new(0.0, 1.5),
+                        blur_radius: 8.0,
                     },
                     ..Default::default()
                 });
-                feed = feed.push(row![space::horizontal(), bubble].width(Length::Fill));
+                feed = feed.push(
+                    row![
+                        space::horizontal(),
+                        column![
+                            text(&blk.label)
+                                .size(10.8)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                            bubble,
+                        ]
+                        .spacing(4)
+                        .align_x(Alignment::End),
+                    ]
+                    .width(Length::Fill),
+                );
             }
             "tool" => {
-                let st_bg = if blk.status == "running" {
-                    p.brand_soft
-                } else if blk.status == "error" || blk.status == "failed" {
-                    p.coral_soft
-                } else {
-                    p.bg_tint_solid
-                };
                 let st_fg = if blk.status == "running" {
                     brand_deep
                 } else if blk.status == "error" || blk.status == "failed" {
                     coral
                 } else {
-                    ink2
+                    ink3
                 };
                 let mut tcol = column![
                     row![
-                        share_pill(&blk.label, st_bg, st_fg),
+                        leaf_dot(5.5, st_fg),
+                        text(&blk.label)
+                            .size(11.5)
+                            .font(semibold_font())
+                            .color(ink2),
                         text(&blk.status)
                             .size(10.5)
                             .font(mono_font())
-                            .color(ink3),
+                            .color(st_fg),
                     ]
-                    .spacing(8)
+                    .spacing(7)
                     .align_y(Alignment::Center),
                 ]
                 .spacing(4);
                 if !blk.text.trim().is_empty() {
-                    tcol = tcol.push(
-                        text(&blk.text)
-                            .size(11.5)
-                            .font(mono_font())
-                            .color(ink2),
-                    );
+                    tcol = tcol.push(text(&blk.text).size(11.5).font(mono_font()).color(ink2));
                 }
                 feed = feed.push(
                     container(tcol)
-                        .padding([7, 11])
+                        .padding([8, 12])
                         .width(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(p.bg_tint_panel.into()),
-                            border: Border {
-                                color: border_c,
-                                width: 1.0,
-                                radius: 10.0.into(),
-                            },
-                            ..Default::default()
-                        }),
+                        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
                 );
             }
             "error" => {
@@ -557,12 +431,12 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
                 let mut acol = column![
                     row![
                         text(&blk.label)
-                            .size(11.0)
+                            .size(11.2)
                             .font(semibold_font())
                             .shaping(text::Shaping::Advanced)
                             .color(ink2),
                         if blk.streaming {
-                            share_pill("生成中…", p.brand_soft, brand_deep)
+                            share_tag("生成中…", brand_deep)
                         } else {
                             space().width(0).into()
                         },
@@ -570,8 +444,8 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
                     .spacing(6)
                     .align_y(Alignment::Center),
                     text(&blk.text)
-                        .size(13.0)
-                        .line_height(1.55)
+                        .size(13.2)
+                        .line_height(1.56)
                         .shaping(text::Shaping::Advanced)
                         .color(ink1),
                 ]
@@ -581,17 +455,9 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
                 }
                 feed = feed.push(
                     container(acol)
-                        .padding([10, 14])
+                        .padding([11, 15])
                         .width(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(p.bg_tint_solid.into()),
-                            border: Border {
-                                color: border_c,
-                                width: 1.0,
-                                radius: 13.0.into(),
-                            },
-                            ..Default::default()
-                        }),
+                        .style(move |_| paper_shadow_style(p, 12.0, 2.0, 11.0)),
                 );
             }
         }
@@ -599,10 +465,7 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
 
     let mut stage = column![
         header,
-        container(space())
-            .width(Length::Fill)
-            .height(Length::Fixed(1.0))
-            .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.16), 0.0.into())),
+        hairline_h(p),
         scrollable(feed)
             .anchor_bottom()
             .width(Length::Fill)
@@ -611,12 +474,8 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
     .width(Length::Fill)
     .height(Length::Fill);
 
-    // Live typing indicators from Host or other collaborators.
     let typing_text = if !guest.snapshot.host_draft.trim().is_empty() {
-        Some(format!(
-            "{} 正在输入：{}",
-            guest.host_name, guest.snapshot.host_draft
-        ))
+        Some(format!("{} 正在输入：{}", guest.host_name, guest.snapshot.host_draft))
     } else {
         guest
             .remote_draft
@@ -624,7 +483,7 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
             .map(|(who, t)| format!("{who} 正在输入：{t}"))
     };
     if let Some(typing) = typing_text {
-        stage = stage.push(
+        stage = stage.push(hairline_h(p)).push(
             container(
                 row![
                     leaf_dot(6.0, brand),
@@ -637,34 +496,23 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .padding([5, 16])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_mist, 0.0.into())),
+            .padding([6, 20])
+            .width(Length::Fill),
         );
     }
 
-    // Bottom interaction bar: either Request Control (Observe) or Live Control Composer.
     let footer: Element<'_, Message> = if guest.can_control {
-        let mut input = text_input("输入指令，实时同步并发送到对方会话执行…", &guest.draft)
+        let input = text_input("输入指令，实时同步并发送到对方会话执行…", &guest.draft)
             .size(13.0)
             .padding([9, 12])
             .style(borderless_input(p))
             .on_input(|v| Message::Hub(A::ShareGuestDraft(v)))
             .on_submit(Message::Hub(A::ShareGuestSend));
-        let _ = &mut input;
         let can_send = !guest.draft.trim().is_empty();
         let mut bar_row = row![
             container(input)
                 .width(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(p.bg_tint_solid.into()),
-                    border: Border {
-                        color: border_c,
-                        width: 1.0,
-                        radius: 10.0.into(),
-                    },
-                    ..Default::default()
-                }),
+                .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -674,11 +522,9 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
                 "停止",
                 None,
                 A::ShareGuestStop,
+                p.coral_soft,
+                p.coral_soft,
                 coral,
-                coral,
-                p.brand_ink,
-                false,
-                p,
             ));
         }
         bar_row = bar_row.push(
@@ -690,7 +536,7 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
                         if can_send { p.brand_ink } else { rgba(p.ink_4) },
                     ),
                     text(if running { "插话" } else { "发送" })
-                        .size(12.5)
+                        .size(12.2)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(if can_send { p.brand_ink } else { rgba(p.ink_4) }),
@@ -703,92 +549,78 @@ pub(crate) fn view_guest_share_stage(h: &Hub, p: Palette) -> Element<'_, Message
                 if can_send { brand } else { p.bg_tint_solid },
                 if can_send { brand_deep } else { p.bg_tint_solid },
                 if can_send { p.brand_ink } else { rgba(p.ink_4) },
-                10.0.into(),
+                9.0.into(),
             ))
             .on_press_maybe(can_send.then_some(Message::Hub(A::ShareGuestSend))),
         );
 
-        container(
-            column![
-                bar_row,
-                text("你输入的内容会实时同步给分享方查看；高危工具审批权始终保留在分享方本机。")
-                    .size(11.0)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-            ]
-            .spacing(6),
-        )
-        .padding([10, 16])
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(p.bg_paper.into()),
-            border: Border {
-                color: border_c,
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..Default::default()
-        })
+        column![
+            hairline_h(p),
+            container(
+                column![
+                    bar_row,
+                    text("你输入的内容会实时同步给分享方查看；高危工具审批权始终保留在分享方本机。")
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(6),
+            )
+            .padding([10, 20])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
+        ]
         .into()
     } else {
-        container(
-            column![
-                row![
-                    container(
-                        text_input("仅观看模式：可在此给对方发建议/消息（对方会弹通知窗）…", &guest.observe_draft)
-                            .size(12.5)
-                            .padding([8, 11])
-                            .style(borderless_input(p))
-                            .on_input(|v| Message::Hub(A::ShareObserveDraft(v)))
-                            .on_submit(Message::Hub(A::ShareObserveSend)),
-                    )
-                    .width(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(p.bg_paper.into()),
-                        border: Border {
-                            color: border_c,
-                            width: 1.0,
-                            radius: 9.0.into(),
-                        },
-                        ..Default::default()
-                    }),
-                    share_btn(
-                        "发消息",
-                        Some(UiIcon::ArrowUp),
-                        A::ShareObserveSend,
-                        p.brand_soft,
-                        p.bg_tint_hover,
-                        brand_deep,
-                        false,
-                        p,
-                    ),
-                    share_btn(
-                        if guest.requested_control {
-                            "已申请操控"
-                        } else {
-                            "申请操控权"
-                        },
-                        Some(UiIcon::ArrowRight),
-                        A::ShareRequestControl,
-                        brand,
-                        brand_deep,
-                        p.brand_ink,
-                        false,
-                        p,
-                    ),
+        column![
+            hairline_h(p),
+            container(
+                column![
+                    row![
+                        container(
+                            text_input("仅观看模式：可在此给对方发建议/消息（对方会弹通知窗）…", &guest.observe_draft)
+                                .size(12.5)
+                                .padding([8, 11])
+                                .style(borderless_input(p))
+                                .on_input(|v| Message::Hub(A::ShareObserveDraft(v)))
+                                .on_submit(Message::Hub(A::ShareObserveSend)),
+                        )
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
+                        share_btn(
+                            "发消息",
+                            Some(UiIcon::ArrowUp),
+                            A::ShareObserveSend,
+                            p.brand_mist,
+                            p.brand_soft,
+                            brand_deep,
+                        ),
+                        share_btn(
+                            if guest.requested_control {
+                                "已申请操控"
+                            } else {
+                                "申请操控权"
+                            },
+                            Some(UiIcon::ArrowRight),
+                            A::ShareRequestControl,
+                            brand,
+                            brand_deep,
+                            p.brand_ink,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    text("只读模式不会干扰对方执行；发出的消息会以应用内通知弹窗提醒对方，点击即进入聊天。")
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                text("只读模式不会干扰对方执行；发出的消息会以应用内通知弹窗提醒对方，点击即进入聊天。")
-                    .size(11.0)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-            ]
-            .spacing(6),
-        )
-        .padding([10, 16])
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+                .spacing(6),
+            )
+            .padding([10, 20])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
+        ]
         .into()
     };
 

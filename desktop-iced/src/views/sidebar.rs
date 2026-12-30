@@ -129,8 +129,40 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette, unread: bool) -> Element<'
         top_group = top_group.push(paper_tooltip(btn, tip, p));
     }
 
-    let hub = button(container(ui_icon(UiIcon::Chat, 21.0, if unread { brand } else { ink3 }))
-        .center(Length::Fill))
+    let hub_inner: Element<'a, Message> = if unread {
+        iced::widget::stack![
+            container(dock_icon(DockIcon::Hub, 24.0, brand))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            container(
+                container(space().width(Length::Fixed(7.0)).height(Length::Fixed(7.0)))
+                    .style(move |_| crate::theme::flat_surface(brand, 999.0.into())),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: 4.0,
+                right: 4.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .align_x(Alignment::End)
+            .align_y(Alignment::Start),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        container(dock_icon(DockIcon::Hub, 24.0, ink3))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+    };
+    let hub = button(hub_inner)
         .width(36).height(36).padding(0)
         .style(flat_button(if unread { p.brand_soft } else { Color::TRANSPARENT }, p.bg_tint_solid, ink1, leaf_stamp_radius()))
         .on_press(Message::Hub(HubAction::Open));

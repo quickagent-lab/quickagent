@@ -44,6 +44,7 @@ pub enum DockIcon {
     Ssh,
     Office,
     Plugins,
+    Hub,
     Settings,
     Pin,
     Sun,
@@ -158,6 +159,7 @@ const DOCK_GIT_PNG: &[u8] = include_bytes!("../../../assets/dock-icons/git.png")
 const DOCK_SSH_PNG: &[u8] = include_bytes!("../../../assets/dock-icons/ssh.png");
 const DOCK_OFFICE_PNG: &[u8] = include_bytes!("../../../assets/dock-icons/office.png");
 const DOCK_PLUGINS_PNG: &[u8] = include_bytes!("../../../assets/dock-icons/plugins.png");
+const DOCK_HUB_PNG: &[u8] = include_bytes!("../../../assets/dock-icons/hub.png");
 
 const SETTINGS_GENERAL_PNG: &[u8] = include_bytes!("../../../assets/settings-icons/general.png");
 const SETTINGS_MODELS_PNG: &[u8] = include_bytes!("../../../assets/settings-icons/models.png");
@@ -322,6 +324,7 @@ pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<
         DockIcon::Ssh => Some(DOCK_SSH_PNG),
         DockIcon::Office => Some(DOCK_OFFICE_PNG),
         DockIcon::Plugins => Some(DOCK_PLUGINS_PNG),
+        DockIcon::Hub => Some(DOCK_HUB_PNG),
         DockIcon::Editor | DockIcon::Settings | DockIcon::Pin | DockIcon::Sun | DockIcon::Moon => None,
     };
     if let Some(png_bytes) = png_opt {

@@ -1,14 +1,15 @@
-//! QuickAgent Hub v2 — Pure-Paper + Soft-Ceramic collaboration & meeting UI.
+//! QuickAgent Hub v3 — Pure-Paper × Tencent TIM Clean Office IM & Collaboration UI.
+//! Continuous pure-paper surfaces, whisper 1px hairlines, minimal color blocks,
+//! zero bordered cards (elevation expressed strictly via soft ambient shadows).
 
 use crate::{
     app::Hub,
-    icons::{UiIcon, ui_icon},
+    icons::{DockIcon, UiIcon, dock_icon, ui_icon},
     state::{HubAction as A, HubMeeting, HubPanelTab, HubRoom, HubShareMode, Message},
     theme::*,
     views::{bold_font, mono_font, semibold_font, ui_font},
     widgets::leaf_dot,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector, mouse,
     widget::{
@@ -16,15 +17,40 @@ use iced::{
         text_input,
     },
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy)]
 enum BtnKind {
     Primary,
     Soft,
-    Secondary,
     Danger,
     DangerSoft,
     Ghost,
+}
+
+fn is_dark_palette(p: Palette) -> bool {
+    p.bg_paper.r < 0.25
+}
+
+/// Borderless pure-paper floating surface: zero border, soft whisper shadow.
+pub(crate) fn paper_shadow_style(p: Palette, radius: f32, y: f32, blur: f32) -> container::Style {
+    let dark = is_dark_palette(p);
+    let bg = if dark { p.bg_tint_solid } else { p.bg_paper };
+    let shadow_alpha = if dark { 0.34 } else { 0.07 };
+    container::Style {
+        background: Some(bg.into()),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: radius.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.05, 0.09, 0.14, shadow_alpha),
+            offset: Vector::new(0.0, y),
+            blur_radius: blur,
+        },
+        ..Default::default()
+    }
 }
 
 fn btn<'a>(
@@ -36,53 +62,42 @@ fn btn<'a>(
     p: Palette,
 ) -> Element<'a, Message> {
     let (bg, hover, fg) = if !enabled {
-        (p.bg_tint_solid, p.bg_tint_solid, rgba(p.ink_4))
+        (Color::TRANSPARENT, Color::TRANSPARENT, rgba(p.ink_4))
     } else {
         match kind {
             BtnKind::Primary => (rgba(p.brand), rgba(p.brand_deep), p.brand_ink),
-            BtnKind::Soft => (p.brand_soft, p.bg_tint_hover, rgba(p.brand_deep)),
-            BtnKind::Secondary => (p.bg_tint_solid, p.bg_tint_hover, rgba(p.ink_1)),
+            BtnKind::Soft => (p.brand_mist, p.brand_soft, rgba(p.brand_deep)),
             BtnKind::Danger => (rgba(p.coral), rgba(p.coral), p.brand_ink),
             BtnKind::DangerSoft => (p.coral_soft, p.coral_soft, rgba(p.coral)),
-            BtnKind::Ghost => (Color::TRANSPARENT, p.bg_tint_hover, rgba(p.ink_2)),
+            BtnKind::Ghost => (Color::TRANSPARENT, p.bg_tint_solid, rgba(p.ink_2)),
         }
     };
     let font = match kind {
         BtnKind::Primary | BtnKind::Soft | BtnKind::Danger | BtnKind::DangerSoft => semibold_font(),
-        BtnKind::Secondary | BtnKind::Ghost => ui_font(),
+        BtnKind::Ghost => ui_font(),
     };
-    let mut content = row![]
-        .spacing(6)
-        .align_y(Alignment::Center);
+    let mut content = row![].spacing(5).align_y(Alignment::Center);
     if let Some(ic) = icon {
-        content = content.push(ui_icon(ic, 13.5, fg));
+        content = content.push(ui_icon(ic, 13.0, fg));
     }
     content = content.push(
         text(label.into())
-            .size(12.5)
+            .size(12.2)
             .font(font)
             .wrapping(text::Wrapping::None)
             .shaping(text::Shaping::Advanced)
             .color(fg),
     );
-    let has_border = enabled && matches!(kind, BtnKind::Secondary);
-    let border_c = rgba(p.ink_4).scale_alpha(0.22);
     button(content)
-        .padding([7, 12])
-        .style(move |_theme, status| {
-            let mut st = flat_button(bg, hover, fg, 9.0.into())(_theme, status);
-            if has_border {
-                st.border.color = border_c;
-                st.border.width = 1.0;
-            }
-            st
-        })
+        .padding([6, 11])
+        .style(flat_button(bg, hover, fg, 8.0.into()))
         .on_press_maybe(enabled.then_some(Message::Hub(event)))
         .into()
 }
 
-fn hairline_v<'a>(p: Palette) -> Element<'a, Message> {
-    let c = rgba(p.ink_4).scale_alpha(0.16);
+pub(crate) fn hairline_v<'a>(p: Palette) -> Element<'a, Message> {
+    let alpha = if is_dark_palette(p) { 0.14 } else { 0.11 };
+    let c = rgba(p.ink_4).scale_alpha(alpha);
     container(space())
         .width(Length::Fixed(1.0))
         .height(Length::Fill)
@@ -90,8 +105,9 @@ fn hairline_v<'a>(p: Palette) -> Element<'a, Message> {
         .into()
 }
 
-fn hairline_h<'a>(p: Palette) -> Element<'a, Message> {
-    let c = rgba(p.ink_4).scale_alpha(0.16);
+pub(crate) fn hairline_h<'a>(p: Palette) -> Element<'a, Message> {
+    let alpha = if is_dark_palette(p) { 0.14 } else { 0.11 };
+    let c = rgba(p.ink_4).scale_alpha(alpha);
     container(space())
         .width(Length::Fill)
         .height(Length::Fixed(1.0))
@@ -99,11 +115,17 @@ fn hairline_h<'a>(p: Palette) -> Element<'a, Message> {
         .into()
 }
 
-fn pill<'a>(
-    label: impl Into<String>,
-    bg: Color,
-    fg: Color,
-) -> Element<'a, Message> {
+fn tag_text<'a>(label: impl Into<String>, fg: Color) -> Element<'a, Message> {
+    text(label.into())
+        .size(10.8)
+        .font(semibold_font())
+        .wrapping(text::Wrapping::None)
+        .shaping(text::Shaping::Advanced)
+        .color(fg)
+        .into()
+}
+
+fn soft_pill<'a>(label: impl Into<String>, bg: Color, fg: Color) -> Element<'a, Message> {
     container(
         text(label.into())
             .size(10.5)
@@ -124,14 +146,30 @@ fn avatar<'a>(name: &str, size: f32, active: bool, p: Palette) -> Element<'a, Me
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "H".into());
+    let dark = is_dark_palette(p);
+    let hash = name
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
     let (bg, fg) = if active {
         (rgba(p.brand), p.brand_ink)
+    } else if dark {
+        match hash % 4 {
+            0 => (Color::from_rgb8(0x1B, 0x38, 0x2F), Color::from_rgb8(0x6C, 0xE2, 0xB8)),
+            1 => (Color::from_rgb8(0x1B, 0x30, 0x44), Color::from_rgb8(0x7D, 0xC4, 0xFA)),
+            2 => (Color::from_rgb8(0x36, 0x2C, 0x1D), Color::from_rgb8(0xF0, 0xC9, 0x7A)),
+            _ => (Color::from_rgb8(0x2B, 0x27, 0x3E), Color::from_rgb8(0xBA, 0xAC, 0xF7)),
+        }
     } else {
-        (p.brand_soft, rgba(p.brand_deep))
+        match hash % 4 {
+            0 => (Color::from_rgb8(0xE3, 0xF4, 0xED), Color::from_rgb8(0x0E, 0x6B, 0x4E)),
+            1 => (Color::from_rgb8(0xE6, 0xF1, 0xFC), Color::from_rgb8(0x1D, 0x5E, 0xA8)),
+            2 => (Color::from_rgb8(0xFB, 0xF2, 0xE0), Color::from_rgb8(0x9A, 0x62, 0x0A)),
+            _ => (Color::from_rgb8(0xF0, 0xEC, 0xFA), Color::from_rgb8(0x5B, 0x43, 0x9C)),
+        }
     };
     container(
         text(initial)
-            .size((size * 0.44).round())
+            .size((size * 0.43).round())
             .font(semibold_font())
             .shaping(text::Shaping::Advanced)
             .color(fg),
@@ -144,26 +182,19 @@ fn avatar<'a>(name: &str, size: f32, active: bool, p: Palette) -> Element<'a, Me
     .into()
 }
 
-fn section_card<'a>(
+/// Borderless elevated card — used sparingly only for actionable items (invitations, active code).
+fn elevated_card<'a>(
     content: impl Into<Element<'a, Message>>,
     p: Palette,
 ) -> Element<'a, Message> {
-    let border_c = rgba(p.ink_4).scale_alpha(0.18);
     container(content)
-        .padding(12)
+        .padding([12, 13])
         .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(p.bg_paper.into()),
-            border: Border {
-                color: border_c,
-                width: 1.0,
-                radius: 12.0.into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_| paper_shadow_style(p, 12.0, 2.0, 12.0))
         .into()
 }
 
+/// Borderless soft input field (no 1px outline box).
 fn input_field<'a>(
     hint: &'a str,
     value: &'a str,
@@ -171,25 +202,16 @@ fn input_field<'a>(
     enabled: bool,
     p: Palette,
 ) -> Element<'a, Message> {
-    let border_c = rgba(p.ink_4).scale_alpha(0.22);
     let mut field = text_input(hint, value)
-        .size(13.0)
-        .padding([8, 10])
+        .size(12.8)
+        .padding([8, 11])
         .style(borderless_input(p));
     if enabled {
         field = field.on_input(move |s| Message::Hub(event(s)));
     }
     container(field)
         .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(p.bg_tint_solid.into()),
-            border: Border {
-                color: border_c,
-                width: 1.0,
-                radius: 10.0.into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into()))
         .into()
 }
 
@@ -240,19 +262,13 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
-    let brand_deep = rgba(p.brand_deep);
-    let border_c = rgba(p.ink_4).scale_alpha(0.22);
+    let brand = rgba(p.brand);
 
     let header = row![
-        container(ui_icon(UiIcon::Chat, 20.0, brand_deep))
-            .width(Length::Fixed(40.0))
-            .height(Length::Fixed(40.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| flat_surface(p.brand_soft, 12.0.into())),
+        dock_icon(DockIcon::Hub, 34.0, brand),
         column![
             text("登录 QuickAgent Hub")
-                .size(17.5)
+                .size(17.0)
                 .font(bold_font())
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
@@ -264,16 +280,16 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
         .spacing(2),
         space::horizontal(),
         button(
-            container(ui_icon(UiIcon::Close, 15.0, ink2))
+            container(ui_icon(UiIcon::Close, 14.5, ink3))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center),
         )
-        .width(Length::Fixed(30.0))
-        .height(Length::Fixed(30.0))
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
         .padding(0)
-        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
+        .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink1, 8.0.into()))
         .on_press(Message::Hub(A::Close)),
     ]
     .spacing(12)
@@ -281,8 +297,8 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
 
     let mut password_input = text_input("8–128 个字符", &h.password)
         .secure(true)
-        .size(13.0)
-        .padding([8, 10])
+        .size(12.8)
+        .padding([8, 11])
         .style(borderless_input(p));
     if ready {
         password_input = password_input
@@ -297,15 +313,7 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
             .color(ink2),
         container(password_input)
             .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(p.bg_tint_solid.into()),
-                border: Border {
-                    color: border_c,
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..Default::default()
-            }),
+            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
     ]
     .spacing(5)
     .width(Length::Fill);
@@ -318,7 +326,7 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
     let login_btn = button(
         container(
             text("登录")
-                .size(13.5)
+                .size(13.2)
                 .font(semibold_font())
                 .shaping(text::Shaping::Advanced)
                 .color(if enabled { p.brand_ink } else { rgba(p.ink_4) }),
@@ -332,17 +340,17 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
         if enabled { rgba(p.brand) } else { p.bg_tint_solid },
         if enabled { rgba(p.brand_deep) } else { p.bg_tint_solid },
         if enabled { p.brand_ink } else { rgba(p.ink_4) },
-        10.0.into(),
+        9.0.into(),
     ))
     .on_press_maybe(enabled.then_some(Message::Hub(A::Login)));
 
     let register_btn = button(
         container(
             text("注册账号")
-                .size(13.0)
+                .size(12.8)
                 .font(semibold_font())
                 .shaping(text::Shaping::Advanced)
-                .color(if enabled { ink1 } else { rgba(p.ink_4) }),
+                .color(if enabled { ink2 } else { rgba(p.ink_4) }),
         )
         .width(Length::Fill)
         .align_x(Alignment::Center),
@@ -350,10 +358,10 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
     .width(Length::FillPortion(1))
     .padding([9, 12])
     .style(flat_button(
-        p.bg_tint_solid,
-        if enabled { p.bg_tint_hover } else { p.bg_tint_solid },
+        Color::TRANSPARENT,
+        if enabled { p.bg_tint_solid } else { Color::TRANSPARENT },
         if enabled { ink1 } else { rgba(p.ink_4) },
-        10.0.into(),
+        9.0.into(),
     ))
     .on_press_maybe(enabled.then_some(Message::Hub(A::Register)));
 
@@ -361,7 +369,7 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
         header,
         hairline_h(p),
         text("公网地址必须使用 https:// 加密连接（仅内网或 VPN 允许 http://）。")
-            .size(12.0)
+            .size(11.8)
             .shaping(text::Shaping::Advanced)
             .color(ink3),
         labeled_input(
@@ -393,33 +401,29 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
             .spacing(10)
             .align_y(Alignment::Center),
     ]
-    .spacing(12);
+    .spacing(13);
 
     if let Some(server) = h.legacy_server() {
-        form = form.push(
-            container(
-                column![
-                    text(format!(
-                        "检测到旧版记录，在原服务器 {server} 设置新账号和密码即可升级保留历史。"
-                    ))
-                    .size(12.0)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink2),
-                    btn(
-                        "升级旧账号",
-                        Some(UiIcon::ArrowUp),
-                        A::Upgrade,
-                        enabled && h.can_upgrade(),
-                        BtnKind::Soft,
-                        p,
-                    ),
-                ]
-                .spacing(8),
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_mist, 12.0.into())),
-        );
+        form = form.push(elevated_card(
+            column![
+                text(format!(
+                    "检测到旧版记录，在原服务器 {server} 设置新账号和密码即可升级保留历史。"
+                ))
+                .size(12.0)
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+                btn(
+                    "升级旧账号",
+                    Some(UiIcon::ArrowUp),
+                    A::Upgrade,
+                    enabled && h.can_upgrade(),
+                    BtnKind::Soft,
+                    p,
+                ),
+            ]
+            .spacing(8),
+            p,
+        ));
     }
 
     if let Some(banner) = status_banner(h, p) {
@@ -432,48 +436,43 @@ fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
 fn status_banner(h: &Hub, p: Palette) -> Option<Element<'_, Message>> {
     if h.busy {
         Some(
-            container(
-                row![
-                    leaf_dot(6.5, rgba(p.brand)),
-                    text("处理中…")
-                        .size(12.0)
-                        .shaping(text::Shaping::Advanced)
-                        .color(rgba(p.ink_2)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([7, 12])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()))
+            row![
+                leaf_dot(6.0, rgba(p.brand)),
+                text("处理中…")
+                    .size(11.8)
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.ink_3)),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center)
             .into(),
         )
     } else if !h.error.is_empty() {
         Some(
-            container(
+            row![
+                leaf_dot(6.0, rgba(p.coral)),
                 text(&h.error)
                     .size(12.0)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
                     .color(rgba(p.coral)),
-            )
-            .padding([8, 12])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.coral_soft, 10.0.into()))
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center)
             .into(),
         )
     } else if !h.notice.is_empty() {
         Some(
-            container(
+            row![
+                leaf_dot(6.0, rgba(p.brand)),
                 text(&h.notice)
                     .size(12.0)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
                     .color(rgba(p.brand_deep)),
-            )
-            .padding([8, 12])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_mist, 10.0.into()))
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center)
             .into(),
         )
     } else {
@@ -481,25 +480,25 @@ fn status_banner(h: &Hub, p: Palette) -> Option<Element<'_, Message>> {
     }
 }
 
+/// TIM-style left contact / room rail on pure paper (zero tinted background slabs).
 fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
     let ready = !h.busy;
     let ink1 = rgba(p.ink_1);
-    let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
 
     let list_header = row![
-        text(format!("会话 ({})", h.rooms.len()))
-            .size(12.5)
+        text(format!("消息 · {}", h.rooms.len()))
+            .size(12.2)
             .font(semibold_font())
             .shaping(text::Shaping::Advanced)
-            .color(ink2),
+            .color(ink3),
         space::horizontal(),
         button(
             row![
-                ui_icon(UiIcon::Plus, 12.0, brand_deep),
-                text("会议")
+                ui_icon(UiIcon::Plus, 11.5, brand_deep),
+                text("发起会议")
                     .size(11.5)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
@@ -508,19 +507,24 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
             .spacing(4)
             .align_y(Alignment::Center),
         )
-        .padding([4, 9])
-        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 999.0.into()))
+        .padding([4, 8])
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.brand_mist,
+            brand_deep,
+            7.0.into(),
+        ))
         .on_press_maybe(ready.then_some(Message::Hub(if h.active.is_some() {
             A::SetPanelTab(HubPanelTab::Meetings)
         } else {
             A::Create
         }))),
     ]
-    .padding(Padding::from([12, 12]))
+    .padding(Padding::from([12, 14]))
     .align_y(Alignment::Center);
 
-    let mut rows = column![].spacing(4).padding(Padding {
-        top: 2.0,
+    let mut rows = column![].spacing(2).padding(Padding {
+        top: 4.0,
         right: 8.0,
         bottom: 12.0,
         left: 8.0,
@@ -531,12 +535,13 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
             container(
                 column![
                     text("暂无会话")
-                        .size(13.0)
+                        .size(12.8)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
-                        .color(ink2),
-                    text("点击右上角「+ 会议」发起邀请，或在右侧输入会议号加入。")
+                        .color(rgba(p.ink_2)),
+                    text("点击右上角「+ 发起会议」邀请同事，或在右侧输入会议号加入。")
                         .size(11.5)
+                        .line_height(1.45)
                         .shaping(text::Shaping::Advanced)
                         .color(ink3),
                 ]
@@ -550,102 +555,116 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
     for room in &h.rooms {
         let selected = h.selected == room.id;
         let unread = h.unread(&room.id);
-        let subtitle = if room.kind == "meeting" {
+        let last_mail = h.mails.iter().rev().find(|m| m.room_id == room.id);
+        let last_time = last_mail.map(|m| format_mail_time(m.created_at)).unwrap_or_default();
+
+        let status_line: String = if !room.shares.is_empty() {
+            "● 正在实时共享会话".into()
+        } else if !room.voice.is_empty() {
+            format!("● 语音中 · {} 人", room.voice.len())
+        } else if let Some(m) = last_mail {
+            let preview: String = m.text.chars().take(20).collect();
+            if m.text.chars().count() > 20 {
+                format!("{preview}…")
+            } else {
+                preview
+            }
+        } else if room.kind == "meeting" {
             format!(
                 "{} · {} 人",
                 if room.project.is_some() { "项目群" } else { "群聊" },
                 room.members
             )
         } else if room.online {
-            "私聊 · 在线".into()
+            "在线".into()
         } else {
-            "私聊 · 离线".into()
+            "离线".into()
         };
 
-        let mut meta_row = row![
-            text(subtitle)
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(if room.kind != "meeting" && room.online {
-                    brand_deep
-                } else {
-                    ink3
-                }),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+        let status_color = if !room.shares.is_empty() {
+            rgba(p.coral)
+        } else if !room.voice.is_empty() || (room.kind != "meeting" && room.online && last_mail.is_none()) {
+            brand_deep
+        } else {
+            ink3
+        };
 
-        if !room.voice.is_empty() {
-            meta_row = meta_row.push(pill("语音中", p.brand_soft, brand_deep));
-        }
-        if !room.shares.is_empty() {
-            meta_row = meta_row.push(pill("共享中", p.coral_soft, rgba(p.coral)));
-        }
-
-        let accent_bar: Element<'_, Message> = container(space())
-            .width(Length::Fixed(3.0))
-            .height(Length::Fixed(24.0))
-            .style(move |_| {
-                flat_surface(
-                    if selected { brand } else { Color::TRANSPARENT },
-                    999.0.into(),
-                )
-            })
-            .into();
-
-        let mut item_row = row![
-            accent_bar,
-            avatar(&room.name, 32.0, selected, p),
+        let mut top_line = row![
             container(
-                column![
-                    container(
-                        text(&room.name)
-                            .size(13.0)
-                            .font(if selected || unread {
-                                semibold_font()
-                            } else {
-                                ui_font()
-                            })
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                    )
-                    .width(Length::Fill)
-                    .clip(true),
-                    meta_row,
-                ]
-                .spacing(2)
-                .width(Length::Fill),
+                text(&room.name)
+                    .size(13.0)
+                    .font(if selected || unread {
+                        semibold_font()
+                    } else {
+                        ui_font()
+                    })
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
             )
             .width(Length::Fill)
             .clip(true),
         ]
-        .spacing(8)
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        if !last_time.is_empty() {
+            top_line = top_line.push(
+                text(last_time)
+                    .size(10.2)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.ink_4)),
+            );
+        }
+
+        let mut sub_line = row![
+            container(
+                text(status_line)
+                    .size(11.2)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(status_color),
+            )
+            .width(Length::Fill)
+            .clip(true),
+        ]
+        .spacing(6)
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
         if unread && !selected {
-            item_row = item_row.push(leaf_dot(7.0, brand));
+            sub_line = sub_line.push(leaf_dot(6.5, brand));
         }
+
+        let item_row = row![
+            avatar(&room.name, 34.0, selected, p),
+            column![top_line, sub_line]
+                .spacing(3)
+                .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
 
         rows = rows.push(
             button(item_row)
                 .width(Length::Fill)
-                .padding([8, 8])
+                .padding([9, 10])
                 .style(flat_button(
                     if selected {
-                        p.brand_soft
+                        p.brand_mist
                     } else {
                         Color::TRANSPARENT
                     },
                     if selected {
-                        p.brand_soft
+                        p.brand_mist
                     } else {
-                        p.bg_tint_hover
+                        p.bg_tint_solid
                     },
                     ink1,
-                    11.0.into(),
+                    10.0.into(),
                 ))
                 .on_press_maybe(ready.then_some(Message::Hub(A::Select(room.id.clone())))),
         );
@@ -654,44 +673,40 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
     container(
         column![
             list_header,
-            hairline_h(p),
             scrollable(rows.width(Length::Fill)).height(Length::Fill),
         ]
         .height(Length::Fill),
     )
-    .width(Length::Fixed(248.0))
+    .width(Length::Fixed(242.0))
     .height(Length::Fill)
-    .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+    .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
     .into()
 }
 
+/// Center pure-paper TIM office chat stage: minimal header, airy whisper-shadow bubbles,
+/// and integrated hairline-separated bottom composer.
 fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Element<'a, Message> {
     if h.guest_share.is_some() {
         return crate::views::hub_share::view_guest_share_stage(h, p);
     }
     let ready = !h.busy;
+    let dark = is_dark_palette(p);
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
-    let border_c = rgba(p.ink_4).scale_alpha(0.20);
 
     let Some(room) = room else {
         return container(
             column![
-                container(ui_icon(UiIcon::Chat, 26.0, brand_deep))
-                    .width(Length::Fixed(54.0))
-                    .height(Length::Fixed(54.0))
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(move |_| flat_surface(p.brand_soft, 16.0.into())),
+                dock_icon(DockIcon::Hub, 46.0, brand),
                 text("欢迎来到 QuickAgent Hub")
                     .size(16.0)
                     .font(bold_font())
                     .shaping(text::Shaping::Advanced)
                     .color(ink1),
-                text("发起会议邀请同事加入，或在右侧输入会议号预览并加入群聊。")
+                text("在左侧选择联系人或项目群开始对话，或右上角发起会议邀请同事加入。")
                     .size(12.5)
                     .shaping(text::Shaping::Advanced)
                     .color(ink3),
@@ -715,47 +730,43 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
     };
 
     let device = h.device.as_ref();
-    let kind_label = if room.project.is_some() {
-        "项目群"
-    } else if room.kind == "meeting" {
-        "群聊"
+    let meta_desc = if room.kind == "meeting" {
+        let kind_word = if room.project.is_some() { "项目群" } else { "群聊" };
+        if room.agents.is_empty() {
+            format!("{kind_word} · {} 人", room.members)
+        } else {
+            format!("{kind_word} · {} 人 · {} 个 Agent", room.members, room.agents.len())
+        }
+    } else if room.online {
+        "私聊 · 在线".into()
     } else {
-        "私聊"
+        "私聊 · 离线".into()
     };
 
     let mut top_bar = row![
         container(
-            column![
-                row![
-                    pill(kind_label, p.brand_soft, brand_deep),
-                    text(&room.name)
-                        .size(14.5)
-                        .font(bold_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-                text(if room.kind == "meeting" {
-                    format!("{} 人 · {} 个 Agent", room.members, room.agents.len())
-                } else if room.online {
-                    "在线".into()
-                } else {
-                    "离线".into()
-                })
-                .size(11.0)
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
+            row![
+                text(&room.name)
+                    .size(14.8)
+                    .font(bold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                text(meta_desc)
+                    .size(11.5)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
             ]
-            .spacing(2)
+            .spacing(10)
+            .align_y(Alignment::Center)
             .width(Length::Fill),
         )
         .width(Length::Fill)
         .clip(true),
     ]
-    .spacing(6)
-    .padding(Padding::from([10, 14]))
+    .spacing(4)
+    .padding(Padding::from([11, 20]))
     .align_y(Alignment::Center);
 
     let sharing_here = h
@@ -768,7 +779,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             Some(UiIcon::Close),
             A::ShareStop,
             true,
-            BtnKind::Danger,
+            BtnKind::DangerSoft,
             p,
         ));
     } else {
@@ -781,7 +792,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                     mode: HubShareMode::Observe,
                 },
                 ready && h.host_share.is_none(),
-                BtnKind::Secondary,
+                BtnKind::Ghost,
                 p,
             ))
             .push(btn(
@@ -800,30 +811,26 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
     if let Some(call) = &h.voice {
         top_bar = top_bar
             .push(
-                container(
-                    row![
-                        leaf_dot(7.0, brand),
-                        text(if call.connected() { "语音通话中" } else { "正在连接…" })
-                            .size(12.0)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(brand_deep),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([5, 10])
-                .style(move |_| flat_surface(p.brand_mist, 999.0.into())),
+                row![
+                    leaf_dot(6.5, brand),
+                    text(if call.connected() { "语音中" } else { "连接中…" })
+                        .size(11.8)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
             )
             .push(btn(
                 if call.muted() { "取消静音" } else { "静音" },
                 None,
                 A::VoiceMute,
                 true,
-                BtnKind::Secondary,
+                BtnKind::Ghost,
                 p,
             ))
-            .push(btn("挂断", None, A::VoiceLeave, true, BtnKind::Danger, p));
+            .push(btn("挂断", None, A::VoiceLeave, true, BtnKind::DangerSoft, p));
     } else {
         let has_voice = !room.voice.is_empty();
         top_bar = top_bar.push(btn(
@@ -834,7 +841,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             if has_voice {
                 BtnKind::Primary
             } else {
-                BtnKind::Soft
+                BtnKind::Ghost
             },
             p,
         ));
@@ -845,106 +852,132 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         .height(Length::Fill);
 
     if !room.voice.is_empty() {
-        stage = stage.push(
-            container(
-                row![
-                    leaf_dot(6.5, brand),
-                    text(format!("当前语音成员：{}", room.voice.join("、")))
-                        .size(12.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+        stage = stage
+            .push(
+                container(
+                    row![
+                        leaf_dot(6.0, brand),
+                        text(format!("当前语音成员：{}", room.voice.join("、")))
+                            .size(11.8)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 20])
+                .width(Length::Fill)
+                .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
             )
-            .padding([6, 16])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_mist, 0.0.into())),
-        );
+            .push(hairline_h(p));
     }
 
     if let Some(share_cards) = crate::views::hub_share::view_room_share_cards(h, room, p) {
-        stage = stage.push(share_cards);
+        stage = stage.push(share_cards).push(hairline_h(p));
     }
 
-    let mut history = column![].spacing(14).padding(Padding::from([16, 18])).width(Length::Fill);
+    let mut history = column![]
+        .spacing(16)
+        .padding(Padding::from([18, 22]))
+        .width(Length::Fill);
     let mut empty = true;
+
     for mail in h.mails.iter().filter(|m| m.room_id == room.id) {
         empty = false;
         let own = device.is_some_and(|d| mail.from == d.id);
         let time_str = format_mail_time(mail.created_at);
         let alias = mail.agent_name.as_deref().unwrap_or("Agent");
-        let badge: Option<(String, Color, Color)> = match mail.kind.as_str() {
-            "mention" if device.is_some_and(|d| mail.agent_owner.as_deref() == Some(d.id.as_str())) => {
-                Some((format!("@{alias} · 提到我的 Agent"), p.brand_soft, brand_deep))
+        let badge: Option<(String, Color)> = match mail.kind.as_str() {
+            "mention"
+                if device.is_some_and(|d| mail.agent_owner.as_deref() == Some(d.id.as_str())) =>
+            {
+                Some((format!("@{alias} · 提到我的 Agent"), brand_deep))
             }
-            "mention" => Some((format!("@{alias}"), p.brand_soft, brand_deep)),
-            "agent" => Some((format!("{alias} · Agent 回复"), p.brand_soft, brand_deep)),
-            "task" => Some(("任务".into(), p.coral_soft, rgba(p.coral))),
+            "mention" => Some((format!("@{alias}"), brand_deep)),
+            "agent" => Some((format!("{alias} · Agent"), brand_deep)),
+            "task" => Some(("任务派单".into(), rgba(p.coral))),
             _ => None,
         };
 
-        let mut meta = row![
-            text(if own { "我".into() } else { mail.sender.clone() })
-                .size(11.5)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        if !time_str.is_empty() {
-            meta = meta.push(text(time_str).size(10.5).font(mono_font()).color(ink3));
-        }
-        if let Some((b_txt, b_bg, b_fg)) = badge {
-            meta = meta.push(pill(b_txt, b_bg, b_fg));
+        // Classic TIM layout: sender & timestamp cleanly outside above the bubble.
+        let mut meta = row![].spacing(7).align_y(Alignment::Center);
+        if own {
+            if let Some((b_txt, b_fg)) = badge {
+                meta = meta.push(tag_text(b_txt, b_fg));
+            }
+            if !time_str.is_empty() {
+                meta = meta.push(text(time_str).size(10.5).color(ink3));
+            }
+        } else {
+            meta = meta.push(
+                text(&mail.sender)
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+            );
+            if !time_str.is_empty() {
+                meta = meta.push(text(time_str).size(10.5).color(ink3));
+            }
+            if let Some((b_txt, b_fg)) = badge {
+                meta = meta.push(tag_text(b_txt, b_fg));
+            }
         }
 
         let mut bubble_col = column![
-            meta,
             text(&mail.text)
                 .size(13.5)
-                .line_height(1.5)
+                .line_height(1.56)
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
         ]
-        .spacing(6);
+        .spacing(8);
 
         if device.is_some_and(|d| mail.may_stage(&d.id, room)) {
             bubble_col = bubble_col.push(
-                container(btn(
+                row![btn(
                     "放入 Agent 新会话草稿",
                     Some(UiIcon::ArrowRight),
                     A::Stage(mail.seq),
                     ready,
-                    BtnKind::Primary,
+                    BtnKind::Soft,
                     p,
-                ))
-                .padding(Padding {
-                    top: 4.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                }),
+                )]
+                .align_y(Alignment::Center),
             );
         }
 
-        let bubble_bg = if own { p.brand_mist } else { p.bg_tint_solid };
+        // Borderless pure-paper bubble with whisper shadow (outgoing matches QuickAgent's p.bg_user).
+        let bubble_bg = if own {
+            p.bg_user
+        } else if dark {
+            p.bg_tint_solid
+        } else {
+            p.bg_paper
+        };
+        let shadow_alpha = if own {
+            if dark { 0.22 } else { 0.04 }
+        } else if dark {
+            0.30
+        } else {
+            0.075
+        };
         let bubble = mouse_area(
             container(bubble_col)
                 .padding([10, 14])
-                .max_width(540.0)
+                .max_width(520.0)
                 .style(move |_| container::Style {
                     background: Some(bubble_bg.into()),
                     border: Border {
-                        color: if own {
-                            rgba(p.brand).scale_alpha(0.22)
-                        } else {
-                            border_c
-                        },
-                        width: 1.0,
-                        radius: 14.0.into(),
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 12.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: Color::from_rgba(0.05, 0.09, 0.14, shadow_alpha),
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: if own { 8.0 } else { 11.0 },
                     },
                     ..Default::default()
                 }),
@@ -953,16 +986,27 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
 
         if own {
             history = history.push(
-                row![space::horizontal(), bubble]
-                    .width(Length::Fill)
-                    .align_y(Alignment::Start),
+                row![
+                    space::horizontal(),
+                    column![meta, bubble]
+                        .spacing(4)
+                        .align_x(Alignment::End),
+                ]
+                .width(Length::Fill)
+                .align_y(Alignment::Start),
             );
         } else {
             history = history.push(
-                row![avatar(&mail.sender, 28.0, false, p), bubble, space::horizontal()]
-                    .spacing(10)
-                    .width(Length::Fill)
-                    .align_y(Alignment::Start),
+                row![
+                    avatar(&mail.sender, 30.0, false, p),
+                    column![meta, bubble]
+                        .spacing(4)
+                        .align_x(Alignment::Start),
+                    space::horizontal(),
+                ]
+                .spacing(10)
+                .width(Length::Fill)
+                .align_y(Alignment::Start),
             );
         }
     }
@@ -976,7 +1020,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(ink2),
-                    text("在下方输入内容开始对话，或通过右上角邀请更多同事。")
+                    text("在下方输入内容开始对话，或右键消息直接交给本机 AI 处理。")
                         .size(12.0)
                         .shaping(text::Shaping::Advanced)
                         .color(ink3),
@@ -984,7 +1028,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                 .spacing(5)
                 .align_x(Alignment::Center),
             )
-            .padding([40, 12])
+            .padding([48, 12])
             .width(Length::Fill)
             .align_x(Alignment::Center),
         );
@@ -1004,16 +1048,15 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             .find(|a| a.id == *id)
             .map(|a| a.name.as_str())
             .unwrap_or("已退出");
-        stage = stage.push(
+        stage = stage.push(hairline_h(p)).push(
             container(
                 row![
-                    pill(
+                    tag_text(
                         if *reply {
                             format!("以 {name} 回复")
                         } else {
                             format!("@{name}")
                         },
-                        p.brand_soft,
                         brand_deep,
                     ),
                     text(if *reply {
@@ -1023,19 +1066,19 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                     })
                     .size(11.5)
                     .shaping(text::Shaping::Advanced)
-                    .color(ink2),
+                    .color(ink3),
                     space::horizontal(),
                     btn("取消", None, A::ToggleKind, ready, BtnKind::Ghost, p),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .padding([6, 16])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_mist, 0.0.into())),
+            .padding([6, 20])
+            .width(Length::Fill),
         );
     }
 
+    // Classic TIM integrated bottom composer directly on pure paper, separated by a single hairline.
     let can_send = ready && !h.draft.trim().is_empty();
     let mode_label = if h.targets.contains_key(&room.id) {
         "取消 @"
@@ -1044,104 +1087,93 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
     } else {
         "普通消息"
     };
-    let composer_card = container(
-        column![
-            text_editor(&h.editor)
-                .placeholder("输入消息…")
-                .size(13.5)
-                .height(66)
-                .on_action(move |edit| Message::Hub(A::Draft(h.selected.clone(), edit)))
-                .style(move |_theme, _status| text_editor::Style {
-                    background: Background::Color(Color::TRANSPARENT),
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 0.0.into(),
-                    },
-                    placeholder: rgba(p.ink_3),
-                    value: rgba(p.ink_1),
-                    selection: p.brand_soft,
-                }),
-            row![
-                btn(
-                    mode_label,
-                    None,
-                    A::ToggleKind,
-                    ready,
-                    if h.task || h.targets.contains_key(&room.id) {
-                        BtnKind::Soft
-                    } else {
-                        BtnKind::Secondary
-                    },
-                    p,
-                ),
-                btn(
-                    "引用主会话回复",
-                    Some(UiIcon::Copy),
-                    A::Quote,
-                    ready && h.draft.is_empty(),
-                    BtnKind::Ghost,
-                    p,
-                ),
-                space::horizontal(),
-                text(if h.voice.is_some() {
-                    "切会话或关窗将挂断"
-                } else {
-                    "任务需接收方确认，不自动执行"
-                })
-                .size(11.0)
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
-                btn(
-                    "发送",
-                    Some(UiIcon::ArrowUp),
-                    A::Send(room.id.clone()),
-                    can_send,
-                    BtnKind::Primary,
-                    p,
-                ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(8),
-    )
-    .padding([10, 12])
-    .width(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(p.bg_paper.into()),
-        border: Border {
-            color: rgba(p.ink_4).scale_alpha(0.28),
-            width: 1.0,
-            radius: 14.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::BLACK.scale_alpha(0.06),
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 10.0,
-        },
-        ..Default::default()
-    });
 
-    stage = stage.push(
-        container(composer_card)
+    let composer_toolbar = row![
+        btn(
+            mode_label,
+            None,
+            A::ToggleKind,
+            ready,
+            if h.task || h.targets.contains_key(&room.id) {
+                BtnKind::Soft
+            } else {
+                BtnKind::Ghost
+            },
+            p,
+        ),
+        btn(
+            "引用主会话回复",
+            Some(UiIcon::Copy),
+            A::Quote,
+            ready && h.draft.is_empty(),
+            BtnKind::Ghost,
+            p,
+        ),
+        space::horizontal(),
+        text(if h.voice.is_some() {
+            "切会话或关窗将挂断语音"
+        } else {
+            "右键任意消息可交给 AI 或收入收件箱"
+        })
+        .size(11.0)
+        .shaping(text::Shaping::Advanced)
+        .color(rgba(p.ink_4)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let editor_widget = text_editor(&h.editor)
+        .placeholder("输入消息，与同事或 Agent 协作…")
+        .size(13.5)
+        .height(68)
+        .on_action(move |edit| Message::Hub(A::Draft(h.selected.clone(), edit)))
+        .style(move |_theme, _status| text_editor::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            placeholder: rgba(p.ink_3),
+            value: rgba(p.ink_1),
+            selection: p.brand_soft,
+        });
+
+    let composer_footer = row![
+        space::horizontal(),
+        btn(
+            "发送",
+            Some(UiIcon::ArrowUp),
+            A::Send(room.id.clone()),
+            can_send,
+            BtnKind::Primary,
+            p,
+        ),
+    ]
+    .align_y(Alignment::Center);
+
+    stage = stage.push(hairline_h(p)).push(
+        container(column![composer_toolbar, editor_widget, composer_footer].spacing(6))
             .padding(Padding {
                 top: 8.0,
-                right: 16.0,
-                bottom: 14.0,
+                right: 20.0,
+                bottom: 12.0,
                 left: 16.0,
             })
-            .width(Length::Fill),
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
     );
 
     stage.into()
 }
 
+/// Clean TIM-style pure-paper right side sheet with flat underline tabs & whisper-shadow cards.
 fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Element<'a, Message> {
     let ready = !h.busy;
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
 
     let is_meeting_room = room.is_some_and(|r| r.kind == "meeting");
@@ -1153,25 +1185,41 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
 
     let tab_btn = |label: String, tab: HubPanelTab| -> Element<'a, Message> {
         let on = active_tab == tab;
+        let underline = container(space())
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(2.0))
+            .style(move |_| {
+                flat_surface(
+                    if on { brand } else { Color::TRANSPARENT },
+                    999.0.into(),
+                )
+            });
         button(
-            container(
+            column![
                 text(label)
-                    .size(11.5)
+                    .size(12.2)
                     .font(if on { semibold_font() } else { ui_font() })
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
-                    .color(if on { brand_deep } else { ink2 }),
-            )
-            .width(Length::Fill)
-            .align_x(Alignment::Center),
+                    .color(if on { ink1 } else { ink3 }),
+                underline,
+            ]
+            .spacing(5)
+            .align_x(Alignment::Center)
+            .width(Length::Fill),
         )
         .width(Length::Fill)
-        .padding([6, 6])
+        .padding(Padding {
+            top: 10.0,
+            right: 4.0,
+            bottom: 0.0,
+            left: 4.0,
+        })
         .style(flat_button(
-            if on { p.bg_paper } else { Color::TRANSPARENT },
-            if on { p.bg_paper } else { p.bg_tint_hover },
-            if on { brand_deep } else { ink1 },
-            8.0.into(),
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
+            if on { ink1 } else { ink2 },
+            0.0.into(),
         ))
         .on_press(Message::Hub(A::SetPanelTab(tab)))
         .into()
@@ -1180,32 +1228,28 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
     let invite_label = if h.invitations.is_empty() {
         "会议".to_owned()
     } else {
-        format!("会议 ({})", h.invitations.len())
+        format!("会议 {}", h.invitations.len())
     };
     let inbox_count = h.pending_inbox_count();
     let inbox_label = if inbox_count == 0 {
         "收件箱".to_owned()
     } else {
-        format!("收件箱 ({inbox_count})")
+        format!("收件箱 {inbox_count}")
     };
     let mut tab_row = row![
         tab_btn(invite_label, HubPanelTab::Meetings),
         tab_btn(inbox_label, HubPanelTab::Inbox),
     ]
-    .spacing(3);
+    .spacing(4);
     if is_meeting_room {
-        tab_row = tab_row.push(tab_btn("群/Agent".to_owned(), HubPanelTab::Room));
+        tab_row = tab_row.push(tab_btn("群与 Agent".to_owned(), HubPanelTab::Room));
     }
-    let tabs = container(tab_row)
-        .padding(4)
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()));
 
-    let mut content = column![].spacing(12).padding(Padding {
-        top: 10.0,
-        right: 12.0,
-        bottom: 14.0,
-        left: 12.0,
+    let mut content = column![].spacing(16).padding(Padding {
+        top: 14.0,
+        right: 16.0,
+        bottom: 18.0,
+        left: 16.0,
     });
 
     match active_tab {
@@ -1215,56 +1259,61 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
         HubPanelTab::Room => {
             if let (Some(room), Some(device)) = (room, h.device.as_ref()) {
                 if room.host {
-                    content = content.push(section_card(
-                        column![
-                            text("项目群设置")
-                                .size(13.0)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            input_field(
-                                "项目名称（不上传本机路径）",
-                                &h.project,
-                                A::Project,
-                                ready,
-                                p,
-                            ),
-                            btn(
-                                if room.project.is_some() {
-                                    "更新项目名称"
-                                } else {
-                                    "设为项目群"
-                                },
-                                Some(UiIcon::Folder),
-                                A::SetProject,
-                                ready && !h.project.trim().is_empty(),
-                                BtnKind::Soft,
-                                p,
-                            ),
-                        ]
-                        .spacing(8),
-                        p,
-                    ));
+                    content = content
+                        .push(
+                            column![
+                                text("项目群设置")
+                                    .size(12.5)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                                input_field(
+                                    "项目名称（不上传本机路径）",
+                                    &h.project,
+                                    A::Project,
+                                    ready,
+                                    p,
+                                ),
+                                row![btn(
+                                    if room.project.is_some() {
+                                        "更新项目名称"
+                                    } else {
+                                        "设为项目群"
+                                    },
+                                    Some(UiIcon::Folder),
+                                    A::SetProject,
+                                    ready && !h.project.trim().is_empty(),
+                                    BtnKind::Soft,
+                                    p,
+                                )],
+                            ]
+                            .spacing(8),
+                        )
+                        .push(hairline_h(p));
                 }
 
                 let mut agent_list = column![
                     row![
                         text("Agent 成员")
-                            .size(13.0)
+                            .size(12.5)
                             .font(semibold_font())
                             .shaping(text::Shaping::Advanced)
                             .color(ink1),
                         space::horizontal(),
-                        pill(format!("{} 位", room.agents.len()), p.brand_soft, brand_deep),
+                        text(format!("{} 位", room.agents.len()))
+                            .size(11.2)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
                     ]
                     .align_y(Alignment::Center),
                 ]
-                .spacing(8);
+                .spacing(6);
 
                 if room.agents.is_empty() {
                     agent_list = agent_list.push(
                         text("暂无 Agent 加入，可在下方添加你的专属 Agent。")
                             .size(11.5)
+                            .line_height(1.45)
                             .shaping(text::Shaping::Advanced)
                             .color(ink3),
                     );
@@ -1277,7 +1326,7 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
                     agent_list = agent_list.push(
                         button(
                             row![
-                                avatar(&a.name, 24.0, selected, p),
+                                avatar(&a.name, 26.0, selected, p),
                                 column![
                                     text(format!("@{}", a.name))
                                         .size(12.5)
@@ -1285,29 +1334,29 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
                                         .shaping(text::Shaping::Advanced)
                                         .color(if selected { brand_deep } else { ink1 }),
                                     text(&a.account)
-                                        .size(10.5)
+                                        .size(10.8)
                                         .shaping(text::Shaping::Advanced)
                                         .color(ink3),
                                 ]
                                 .spacing(1),
                                 space::horizontal(),
-                                text(if selected { "已选" } else { "点此 @" })
-                                    .size(11.0)
+                                text(if selected { "已选" } else { "@" })
+                                    .size(11.2)
                                     .font(semibold_font())
                                     .shaping(text::Shaping::Advanced)
                                     .color(brand_deep),
                             ]
-                            .spacing(8)
+                            .spacing(9)
                             .align_y(Alignment::Center)
                             .width(Length::Fill),
                         )
                         .width(Length::Fill)
                         .padding([7, 8])
                         .style(flat_button(
-                            if selected { p.brand_soft } else { p.bg_tint_solid },
-                            p.bg_tint_hover,
+                            if selected { p.brand_mist } else { Color::TRANSPARENT },
+                            p.bg_tint_solid,
                             ink1,
-                            10.0.into(),
+                            9.0.into(),
                         ))
                         .on_press_maybe(ready.then_some(Message::Hub(A::Mention(a.id.clone())))),
                     );
@@ -1325,7 +1374,7 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
                 .spacing(6);
                 if mine {
                     my_btns = my_btns.push(btn(
-                        "退出 Agent",
+                        "退出",
                         None,
                         A::SetAgent(false),
                         ready,
@@ -1334,57 +1383,60 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
                     ));
                 }
 
-                content = content.push(section_card(agent_list, p)).push(section_card(
-                    column![
-                        text("我的 Agent")
-                            .size(13.0)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        input_field("输入 Agent 名称", &h.agent_name, A::AgentName, ready, p),
-                        my_btns,
-                        text("点击成员或以 @名称 空格开头提问；仅 Agent 主人可一键放入草稿。")
-                            .size(11.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    ]
-                    .spacing(8),
-                    p,
-                ));
+                content = content
+                    .push(agent_list)
+                    .push(hairline_h(p))
+                    .push(
+                        column![
+                            text("我的 Agent")
+                                .size(12.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                            input_field("输入 Agent 名称", &h.agent_name, A::AgentName, ready, p),
+                            my_btns,
+                            text("点击成员或以 @名称 空格开头提问；仅 Agent 主人可一键放入草稿。")
+                                .size(11.0)
+                                .line_height(1.45)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        ]
+                        .spacing(8),
+                    );
             }
         }
         HubPanelTab::Meetings => {
             if let Some(m) = &h.active {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as i64;
                 let minutes = (m.expires_at.saturating_sub(now).max(0) + 59999) / 60000;
-                content = content.push(section_card(
+                content = content.push(elevated_card(
                     column![
                         row![
                             text("当前会议邀请")
-                                .size(13.0)
+                                .size(12.5)
                                 .font(semibold_font())
                                 .shaping(text::Shaping::Advanced)
                                 .color(ink1),
                             space::horizontal(),
-                            pill(format!("剩余 {minutes} 分钟"), p.brand_soft, brand_deep),
+                            tag_text(format!("剩余 {minutes} 分钟"), brand_deep),
                         ]
                         .align_y(Alignment::Center),
                         container(
                             text(&m.code)
-                                .size(17.0)
+                                .size(16.5)
                                 .font(mono_font())
                                 .color(brand_deep),
                         )
-                        .padding([8, 10])
+                        .padding([7, 10])
                         .width(Length::Fill)
                         .align_x(Alignment::Center)
-                        .style(move |_| flat_surface(p.brand_mist, 10.0.into())),
+                        .style(move |_| flat_surface(p.brand_mist, 8.0.into())),
                         row![
-                            btn("复制会议号", Some(UiIcon::Copy), A::Copy(false), ready, BtnKind::Secondary, p),
-                            btn("复制链接", Some(UiIcon::Copy), A::Copy(true), ready, BtnKind::Secondary, p),
+                            btn("复制会议号", Some(UiIcon::Copy), A::Copy(false), ready, BtnKind::Ghost, p),
+                            btn("复制链接", Some(UiIcon::Copy), A::Copy(true), ready, BtnKind::Ghost, p),
                         ]
                         .spacing(6),
                         hairline_h(p),
@@ -1422,28 +1474,30 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
                     p,
                 ));
             } else {
-                content = content.push(section_card(
-                    column![
-                        text("发起会议邀请")
-                            .size(13.0)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        text("生成 12 位临时会议号与邀请链接（有效期 30 分钟），邀请同事即时协作。")
-                            .size(11.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                        btn("发起新会议", Some(UiIcon::Plus), A::Create, ready, BtnKind::Primary, p),
-                    ]
-                    .spacing(8),
-                    p,
-                ));
+                content = content
+                    .push(
+                        column![
+                            text("发起会议邀请")
+                                .size(12.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                            text("生成 12 位临时会议号与邀请链接（有效期 30 分钟），邀请同事即时协作。")
+                                .size(11.5)
+                                .line_height(1.45)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                            row![btn("发起新会议", Some(UiIcon::Plus), A::Create, ready, BtnKind::Primary, p)],
+                        ]
+                        .spacing(8),
+                    )
+                    .push(hairline_h(p));
             }
 
-            content = content.push(section_card(
+            content = content.push(
                 column![
                     text("加入会议")
-                        .size(13.0)
+                        .size(12.5)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(ink1),
@@ -1466,8 +1520,7 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
                     .align_y(Alignment::Center),
                 ]
                 .spacing(8),
-                p,
-            ));
+            );
 
             let pending: Vec<&HubMeeting> = h
                 .preview
@@ -1479,126 +1532,103 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
                 )
                 .collect();
             for m in pending {
-                content = content.push(
-                    container(
-                        column![
-                            row![
-                                pill(
-                                    m.project.as_deref().unwrap_or("会议邀请"),
-                                    p.brand_soft,
-                                    brand_deep,
-                                ),
-                                space::horizontal(),
-                                text(&m.code).size(11.5).font(mono_font()).color(brand_deep),
-                            ]
-                            .align_y(Alignment::Center),
-                            text(format!("邀请人：{}", m.host))
-                                .size(13.0)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            row![
-                                btn(
-                                    "同意并加好友",
-                                    Some(UiIcon::Check),
-                                    A::Decide(m.clone(), true),
-                                    ready,
-                                    BtnKind::Primary,
-                                    p,
-                                ),
-                                btn(
-                                    "拒绝",
-                                    None,
-                                    A::Decide(m.clone(), false),
-                                    ready,
-                                    BtnKind::DangerSoft,
-                                    p,
-                                ),
-                            ]
-                            .spacing(6),
+                content = content.push(elevated_card(
+                    column![
+                        row![
+                            soft_pill(
+                                m.project.as_deref().unwrap_or("会议邀请"),
+                                p.brand_mist,
+                                brand_deep,
+                            ),
+                            space::horizontal(),
+                            text(&m.code).size(11.2).font(mono_font()).color(brand_deep),
                         ]
-                        .spacing(8),
-                    )
-                    .padding(12)
-                    .width(Length::Fill)
-                    .style(move |_| flat_surface(p.brand_mist, 12.0.into())),
-                );
+                        .align_y(Alignment::Center),
+                        text(format!("邀请人：{}", m.host))
+                            .size(12.8)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink1),
+                        row![
+                            btn(
+                                "同意并加好友",
+                                Some(UiIcon::Check),
+                                A::Decide(m.clone(), true),
+                                ready,
+                                BtnKind::Primary,
+                                p,
+                            ),
+                            btn(
+                                "拒绝",
+                                None,
+                                A::Decide(m.clone(), false),
+                                ready,
+                                BtnKind::Ghost,
+                                p,
+                            ),
+                        ]
+                        .spacing(6),
+                    ]
+                    .spacing(8),
+                    p,
+                ));
             }
         }
     }
 
     container(
         column![
-            container(tabs).padding(Padding {
-                top: 10.0,
-                right: 12.0,
-                bottom: 4.0,
-                left: 12.0,
-            }),
+            container(tab_row).padding(Padding::from([0, 10])),
+            hairline_h(p),
             scrollable(content.width(Length::Fill)).height(Length::Fill),
         ]
         .height(Length::Fill),
     )
-    .width(Length::Fixed(302.0))
+    .width(Length::Fixed(292.0))
     .height(Length::Fill)
-    .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+    .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
     .into()
 }
 
 pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
     let ready = !h.busy;
+    let dark = is_dark_palette(p);
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
-    let brand_deep = rgba(p.brand_deep);
-    let border_c = rgba(p.ink_4).scale_alpha(0.24);
 
     let card_inner: Element<'_, Message> = if let Some(device) = &h.device {
         let selected_room = h.rooms.iter().find(|r| r.id == h.selected);
         let online_ok = h.status == "已连接";
         let badge_total = h.invitations.len() + h.pending_inbox_count();
         let panel_label = if badge_total > 0 {
-            format!("会议与收件箱 ({badge_total})")
+            format!("侧栏 ({badge_total})")
         } else {
-            "会议与收件箱".into()
+            "侧栏".into()
         };
 
+        // Clean TIM top title bar on pure paper (zero status pill boxes).
         let header = row![
-            container(ui_icon(UiIcon::Chat, 16.0, brand_deep))
-                .width(Length::Fixed(30.0))
-                .height(Length::Fixed(30.0))
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center)
-                .style(move |_| flat_surface(p.brand_soft, 9.0.into())),
+            dock_icon(DockIcon::Hub, 22.0, brand),
             text("Hub")
-                .size(16.0)
+                .size(15.5)
                 .font(bold_font())
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
-            container(
-                row![
-                    leaf_dot(6.5, if online_ok { brand } else { rgba(p.ink_4) }),
-                    text(format!("{} · {}", device.name, h.status))
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(if online_ok { brand_deep } else { ink3 }),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 10])
-            .style(move |_| {
-                flat_surface(
-                    if online_ok { p.brand_mist } else { p.bg_tint_solid },
-                    999.0.into(),
-                )
-            }),
+            row![
+                leaf_dot(6.0, if online_ok { brand } else { rgba(p.ink_4) }),
+                text(format!("{} · {}", device.name, h.status))
+                    .size(11.8)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
             text(&device.server)
                 .size(11.0)
                 .font(mono_font())
-                .color(ink3),
+                .color(rgba(p.ink_4)),
             space::horizontal(),
             btn(
                 panel_label,
@@ -1608,12 +1638,12 @@ pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
                 if h.panel_open {
                     BtnKind::Soft
                 } else {
-                    BtnKind::Secondary
+                    BtnKind::Ghost
                 },
                 p,
             ),
             btn(
-                "退出登录",
+                "退出",
                 None,
                 A::ConfirmLogout,
                 ready && !h.confirming,
@@ -1621,20 +1651,20 @@ pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
                 p,
             ),
             button(
-                container(ui_icon(UiIcon::Close, 15.0, ink2))
+                container(ui_icon(UiIcon::Close, 14.5, ink3))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(Alignment::Center)
                     .align_y(Alignment::Center),
             )
-            .width(Length::Fixed(30.0))
-            .height(Length::Fixed(30.0))
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
             .padding(0)
-            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink1, 8.0.into()))
             .on_press(Message::Hub(A::Close)),
         ]
         .spacing(10)
-        .padding(Padding::from([12, 16]))
+        .padding(Padding::from([10, 16]))
         .align_y(Alignment::Center);
 
         let mut root_col = column![header, hairline_h(p)]
@@ -1647,50 +1677,32 @@ pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
                     container(
                         column![
                             row![
-                                container(ui_icon(UiIcon::Chat, 18.0, rgba(p.coral)))
-                                    .width(Length::Fixed(36.0))
-                                    .height(Length::Fixed(36.0))
-                                    .align_x(Alignment::Center)
-                                    .align_y(Alignment::Center)
-                                    .style(move |_| flat_surface(p.coral_soft, 11.0.into())),
+                                leaf_dot(8.0, rgba(p.coral)),
                                 text("确认退出 Hub 登录？")
-                                    .size(16.0)
+                                    .size(15.5)
                                     .font(bold_font())
                                     .shaping(text::Shaping::Advanced)
                                     .color(ink1),
                             ]
-                            .spacing(12)
+                            .spacing(10)
                             .align_y(Alignment::Center),
                             text("仅退出本机当前登录，未发送的 Hub 草稿将被清除；服务器记录和其他设备不受影响。")
-                                .size(13.0)
+                                .size(12.8)
                                 .line_height(1.5)
                                 .shaping(text::Shaping::Advanced)
                                 .color(ink3),
                             row![
                                 space::horizontal(),
-                                btn("取消", None, A::CancelLogout, ready, BtnKind::Secondary, p),
+                                btn("取消", None, A::CancelLogout, ready, BtnKind::Ghost, p),
                                 btn("确认退出", None, A::Logout, ready, BtnKind::Danger, p),
                             ]
-                            .spacing(10),
+                            .spacing(8),
                         ]
                         .spacing(14),
                     )
                     .padding(24)
-                    .max_width(430.0)
-                    .style(move |_| container::Style {
-                        background: Some(p.bg_tint_panel.into()),
-                        border: Border {
-                            color: border_c,
-                            width: 1.0,
-                            radius: 16.0.into(),
-                        },
-                        shadow: Shadow {
-                            color: Color::BLACK.scale_alpha(0.08),
-                            offset: Vector::new(0.0, 6.0),
-                            blur_radius: 18.0,
-                        },
-                        ..Default::default()
-                    }),
+                    .max_width(420.0)
+                    .style(move |_| paper_shadow_style(p, 14.0, 6.0, 22.0)),
                 )
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -1716,21 +1728,22 @@ pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
         if let Some(banner) = status_banner(h, p) {
             root_col = root_col.push(hairline_h(p)).push(
                 container(banner)
-                    .padding([8, 16])
+                    .padding([8, 18])
                     .width(Length::Fill),
             );
         }
 
         root_col.into()
     } else {
-        container(view_login(h, p)).padding(24).into()
+        container(view_login(h, p)).padding(26).into()
     };
 
     let logged_in = h.device.is_some();
+    let window_shadow_alpha = if dark { 0.48 } else { 0.16 };
     let card = opaque(
         container(card_inner)
-            .max_width(if logged_in { 1160.0 } else { 460.0 })
-            .max_height(if logged_in { 740.0 } else { 620.0 })
+            .max_width(if logged_in { 1140.0 } else { 440.0 })
+            .max_height(if logged_in { 736.0 } else { 610.0 })
             .width(Length::Fill)
             .height(if logged_in { Length::Fill } else { Length::Shrink })
             .clip(true)
@@ -1738,23 +1751,24 @@ pub(crate) fn overlay(h: &Hub, p: Palette) -> Element<'_, Message> {
                 background: Some(p.bg_paper.into()),
                 text_color: Some(ink1),
                 border: Border {
-                    color: border_c,
-                    width: 1.0,
-                    radius: 18.0.into(),
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 16.0.into(),
                 },
                 shadow: Shadow {
-                    color: Color::BLACK.scale_alpha(0.22),
+                    color: Color::from_rgba(0.04, 0.08, 0.12, window_shadow_alpha),
                     offset: Vector::new(0.0, 12.0),
-                    blur_radius: 32.0,
+                    blur_radius: 36.0,
                 },
                 ..Default::default()
             }),
     );
 
+    let scrim_alpha = if dark { 0.42 } else { 0.18 };
     let backdrop = container(card)
         .padding(24)
         .center(Length::Fill)
-        .style(|_| flat_surface(Color::from_rgba(0.05, 0.07, 0.09, 0.34), 0.0.into()));
+        .style(move |_| flat_surface(Color::from_rgba(0.05, 0.08, 0.10, scrim_alpha), 0.0.into()));
 
     if h.confirming || h.voice.is_some() {
         opaque(backdrop)
