@@ -1048,6 +1048,11 @@ pub async fn call_tool(workspace: &Workspace, params: Value) -> anyhow::Result<V
         | "sys_listening_ports"
         | "sys_processes"
         | "sys_host_status" => crate::tools::sys_info::execute(name, &arguments)?,
+        "sys_app_check_update" | "sys_app_diagnose_update" | "sys_app_update" => {
+            let tool_name = name.to_owned();
+            tokio::task::spawn_blocking(move || crate::tools::sys_info::execute(&tool_name, &arguments))
+                .await??
+        }
         "hub_inbox_list" | "hub_inbox_update" | "hub_reply_room" => {
             crate::tools::hub_inbox::execute(name, &arguments).await?
         }

@@ -414,6 +414,9 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "sys_listening_ports" => "args?: { port?: number; loopback_only?: boolean }): { ports: Array<{ protocol: 'tcp' | 'tcp6'; address: string; port: number; pid?: number; process?: string }>; supported: boolean }",
                 "sys_processes" => "args?: { filter?: string; limit?: number }): { processes: Array<{ pid: number; ppid?: number; name: string; state?: string }>; truncated: boolean; supported: boolean }",
                 "sys_host_status" => "args?: { path?: string; include_network?: boolean }): { self: { app_name: string; package_name: string; version: string; pid: number; ppid: number | null; exe_path: string | null; workspace_root: string | null; launch_mode: string | null; isolated: boolean; listen_addr: string | null; port: number | null; base_url: string | null; agent_url: string | null; mcp_listen_addr: string | null; mcp_port: number | null; started_at_ms: number; uptime_secs: number; rss_bytes: number | null; rss_mb: number | null; listening_ports: Array<{ protocol: 'tcp' | 'tcp6'; address: string; port: number }> }; host: { os: string; arch: string; family: string; hostname: string | null; cpu_cores: number | null; load_avg: { one: number; five: number; fifteen: number } | null; memory: { total_bytes?: number; available_bytes?: number | null; used_bytes?: number | null; used_percent?: number | null; supported: boolean }; disk: { path: string; total_bytes: number; available_bytes: number; free_bytes: number; available_gb: number; used_percent: number } | null; local_ips: string[]; proxy_env_names: string[] } }",
+                "sys_app_check_update" => "args?: { source?: string }): { status: 'available' | 'up_to_date' | 'error' | 'unsupported'; current_version: string; latest_version?: string | null; update_source?: string; can_auto_update?: boolean; release?: { version: string; notes: string; published_at: string; release_page_url: string; asset_name: string; download_url: string; expected_sha256: string | null; asset_size: number | null } | null; install_target?: { install_root: string; executable_path: string; can_self_replace: boolean; reason: string | null } | null; error?: string | null; diagnosis?: Record<string, unknown> | null }",
+                "sys_app_diagnose_update" => "args?: { source?: string }): { current_version: string; latest_version?: string | null; platform: string; os?: string; arch?: string; endpoint?: string | null; install_target?: Record<string, unknown> | null; proxy: Record<string, unknown>; dns: Array<{ host: string; ok: boolean; ips: string[]; suspicious_loopback: boolean; latency_ms?: number; error?: string }>; endpoint_probes?: { with_system_proxy: Record<string, unknown>; direct_no_proxy: Record<string, unknown> } | null; download_probes?: { url: string; with_system_proxy: Record<string, unknown>; direct_no_proxy: Record<string, unknown> } | null; findings: string[]; suggestions: string[] }",
+                "sys_app_update" => "args?: { source?: string; dry_run?: boolean }): { status: 'restarting' | 'opened_installer' | 'up_to_date' | 'dry_run_ready' | 'blocked' | 'error' | 'unsupported'; current_version: string; target_version?: string | null; sha256?: string | null; message?: string | null; error?: string | null; release_page_url?: string | null; diagnosis?: Record<string, unknown> | null }",
                 "hub_inbox_list" => "args?: { status?: 'all' | 'pending' | 'ai_reviewing' | 'running' | 'needs_human' | 'completed' | 'dismissed'; limit?: number }): { total: number; pending_count: number; tasks: Array<{ id: string; room_id: string; room_name: string; sender_id: string; sender_name: string; from_ai: boolean; kind: string; text: string; context: string; status: string; created_at: number; updated_at: number; local_task_id?: string | null; result_summary?: string | null; replied: boolean }> }",
                 "hub_inbox_update" => "args: { id: string; status: 'pending' | 'ai_reviewing' | 'running' | 'needs_human' | 'completed' | 'dismissed'; result_summary?: string; local_task_id?: string }): { ok: boolean; task: Record<string, unknown> }",
                 "hub_reply_room" => "args: { room_id: string; text: string; kind?: 'text' | 'task'; inbox_id?: string }): { ok: boolean; seq: number }",
@@ -532,7 +535,7 @@ pub fn directory(libraries: &Libraries) -> String {
         ]),
         ("Inspect repository history", &[
             ("git", "Read bounded structured status, diffs, and commit history without shell parsing."),
-            ("sys", "Read-only cross-platform disk, executable, TCP listener, and process probes, plus QuickAgent self-identity & host status (`sys.host_status`); process results never include command lines."),
+            ("sys", "Read-only cross-platform disk, executable, TCP listener, and process probes, QuickAgent self-identity & host status (`sys.host_status`), plus QuickAgent in-app self-update & update network diagnosis (`sys.app_check_update`, `sys.app_update`, `sys.app_diagnose_update`); process results never include command lines."),
             ("hub", "Read and update the user's QuickAgent Hub Task Inbox (`hub.inbox_list`, `hub.inbox_update`) and post redacted replies or delegated tasks back to Hub rooms (`hub.reply_room`)."),
         ]),
         ("Run and inspect applications", &[
@@ -1056,13 +1059,16 @@ mod tests {
         assert!(header.contains("function stat("));
         assert!(header.contains("function copy("));
         assert!(header.contains("declare namespace sys"));
-        for method in ["disk_space","which","listening_ports","processes","host_status"] {
+        for method in ["disk_space","which","listening_ports","processes","host_status","app_check_update","app_diagnose_update","app_update"] {
             assert!(header.contains(&format!("function {method}(")),"missing static sys.{method} signature");
         }
         assert!(header.contains("app: { name: string;"));
         let directory=directory(&libs);
         assert!(directory.contains("- sys — Read-only cross-platform disk, executable, TCP listener, and process probes"));
         assert!(directory.contains("sys.host_status"));
+        assert!(directory.contains("sys.app_check_update"));
+        assert!(directory.contains("sys.app_update"));
+        assert!(directory.contains("sys.app_diagnose_update"));
     }
 
     #[test]

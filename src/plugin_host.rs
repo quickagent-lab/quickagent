@@ -111,3 +111,22 @@ pub(crate) async fn run_design_generative_fill(
     };
     (hooks.generative_fill)(state, workspace, args, cancel).await
 }
+
+/// Host hooks allowing the embedded desktop app (`quickagent-iced`) to expose
+/// cross-platform self-update check, apply, and network diagnosis directly to the AI Agent.
+#[derive(Clone, Copy)]
+pub struct AppUpdateHooks {
+    pub check: fn(Option<&str>) -> Result<Value>,
+    pub apply: fn(Option<&str>, bool) -> Result<Value>,
+    pub diagnose: fn(Option<&str>) -> Result<Value>,
+}
+
+static APP_UPDATE_HOOKS: OnceLock<AppUpdateHooks> = OnceLock::new();
+
+pub fn register_app_update_hooks(hooks: AppUpdateHooks) {
+    let _ = APP_UPDATE_HOOKS.set(hooks);
+}
+
+pub(crate) fn app_update_hooks() -> Option<&'static AppUpdateHooks> {
+    APP_UPDATE_HOOKS.get()
+}

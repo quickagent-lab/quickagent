@@ -67,6 +67,7 @@ fn install_crash_log_hook() {
 fn main() -> iced::Result {
     quickagent_bridge::memory_trim::configure_allocator();
     qa_iced_kernel::register_restart_command_hook(gpu_guard::reset_command);
+    kernel::app_update_hooks::register();
     init_process_storage_env();
     install_crash_log_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();

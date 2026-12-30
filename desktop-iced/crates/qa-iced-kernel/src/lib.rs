@@ -49,6 +49,7 @@ pub mod soulsmod_client;
 pub mod storage_root;
 pub mod types_and_parsers;
 pub mod updater;
+pub mod updater_network;
 pub mod usage;
 pub mod workspace_fs;
 
@@ -64,6 +65,7 @@ pub use os_and_paths::*;
 pub use storage_root::*;
 pub use types_and_parsers::*;
 pub use updater::*;
+pub use updater_network::diagnose_update_network;
 pub use usage::*;
 pub use workspace_fs::*;
 

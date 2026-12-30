@@ -20,7 +20,6 @@ use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use crate::os_and_paths::{open_path_in_os, strip_verbatim_prefix};
 use crate::storage_root::desktop_data_dir;
@@ -35,7 +34,7 @@ pub const DEFAULT_GITHUB_REPO: &str = "quickagent-lab/quickagent";
 pub const DEFAULT_GITHUB_RELEASE_API: &str =
     "https://api.github.com/repos/quickagent-lab/quickagent/releases/latest";
 
-const HTTP_USER_AGENT: &str = concat!("QuickAgent-Updater/", env!("CARGO_PKG_VERSION"));
+pub(crate) const HTTP_USER_AGENT: &str = concat!("QuickAgent-Updater/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpdateArchiveKind {
@@ -272,25 +271,15 @@ fn clean_version_tag(raw: &str) -> String {
     raw.trim().trim_start_matches(['v', 'V']).to_owned()
 }
 
-fn build_http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
-        .user_agent(HTTP_USER_AGENT)
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .context("初始化更新 HTTP 客户端失败")
-}
-
 /// Check the configured update source (GitHub Releases or custom `latest.json`) for a newer release.
 pub fn check_for_updates(raw_source: &str) -> Result<UpdateCheckResult> {
     let endpoint = normalize_update_source(raw_source)?;
-    let client = build_http_client(20)?;
-    let mut req = client.get(&endpoint);
-    if endpoint.contains("api.github.com") {
-        req = req.header("Accept", "application/vnd.github+json");
-    }
-    let resp = req
-        .send()
-        .with_context(|| format!("连接更新源失败：{endpoint}"))?;
+    let (resp, _route) = crate::updater_network::send_get_with_fallback(
+        20,
+        &endpoint,
+        endpoint.contains("api.github.com"),
+    )
+    .with_context(|| format!("连接更新源失败：{endpoint}"))?;
     let status = resp.status();
     if !status.is_success() {
         if status.as_u16() == 404 && endpoint.contains("api.github.com") {
@@ -314,7 +303,7 @@ pub fn check_for_updates(raw_source: &str) -> Result<UpdateCheckResult> {
         && info.expected_sha256.is_none()
         && let Some(checksum_url) = find_github_checksum_asset_url(&body, &info.asset_name)
     {
-        if let Ok(sum_resp) = client.get(&checksum_url).send()
+        if let Ok((sum_resp, _)) = crate::updater_network::send_get_with_fallback(15, &checksum_url, false)
             && sum_resp.status().is_success()
             && let Ok(text) = sum_resp.text()
         {
@@ -742,11 +731,9 @@ where
 
     on_progress(UpdateDownloadProgress::initial(release.asset_size));
 
-    let client = build_http_client(600)?;
-    let mut resp = client
-        .get(&release.download_url)
-        .send()
-        .with_context(|| format!("下载更新包失败：{}", release.download_url))?;
+    let (mut resp, _route) =
+        crate::updater_network::send_get_with_fallback(600, &release.download_url, false)
+            .with_context(|| format!("下载更新包失败：{}", release.download_url))?;
     ensure!(
         resp.status().is_success(),
         "下载更新包返回异常状态码：{}",

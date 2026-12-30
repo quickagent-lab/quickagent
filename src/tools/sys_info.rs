@@ -17,6 +17,9 @@ pub const TOOLS: &[&str] = &[
     "sys_listening_ports",
     "sys_processes",
     "sys_host_status",
+    "sys_app_check_update",
+    "sys_app_diagnose_update",
+    "sys_app_update",
 ];
 pub fn is_tool(name: &str) -> bool { TOOLS.contains(&name) }
 pub fn execute(name: &str, args: &Value) -> Result<Value> {
@@ -26,8 +29,49 @@ pub fn execute(name: &str, args: &Value) -> Result<Value> {
         "sys_listening_ports" => listening_ports(args),
         "sys_processes" => processes(args),
         "sys_host_status" => host_status(args),
+        "sys_app_check_update" => app_check_update(args),
+        "sys_app_diagnose_update" => app_diagnose_update(args),
+        "sys_app_update" => app_update(args),
         _ => anyhow::bail!("unknown sys probe: {name}"),
     }
+}
+
+fn app_check_update(args: &Value) -> Result<Value> {
+    let source = args.get("source").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let Some(hooks) = crate::plugin_host::app_update_hooks() else {
+        return Ok(json!({
+            "status": "unsupported",
+            "current_version": env!("CARGO_PKG_VERSION"),
+            "error": "当前进程未挂载桌面自更新宿主（仅 QuickAgent 桌面端支持应用内自动更新）",
+        }));
+    };
+    (hooks.check)(source)
+}
+
+fn app_diagnose_update(args: &Value) -> Result<Value> {
+    let source = args.get("source").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let Some(hooks) = crate::plugin_host::app_update_hooks() else {
+        return Ok(json!({
+            "supported": false,
+            "current_version": env!("CARGO_PKG_VERSION"),
+            "findings": ["当前进程未挂载桌面自更新宿主，无法执行应用更新诊断。"],
+            "suggestions": ["请在 QuickAgent 桌面应用中运行更新诊断。"],
+        }));
+    };
+    (hooks.diagnose)(source)
+}
+
+fn app_update(args: &Value) -> Result<Value> {
+    let source = args.get("source").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let Some(hooks) = crate::plugin_host::app_update_hooks() else {
+        return Ok(json!({
+            "status": "unsupported",
+            "current_version": env!("CARGO_PKG_VERSION"),
+            "error": "当前进程未挂载桌面自更新宿主（仅 QuickAgent 桌面端支持应用内自动更新）",
+        }));
+    };
+    (hooks.apply)(source, dry_run)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -773,7 +817,10 @@ json!({"name":"sys_disk_space","description":"Get filesystem capacity using nati
 json!({"name":"sys_which","description":"Find up to 32 executable names on PATH without starting a subprocess; honors PATHEXT on Windows.","inputSchema":{"type":"object","required":["names"],"properties":{"names":{"type":"array","items":{"type":"string"},"maxItems":32}}},"outputSchema":{"type":"object","required":["found"],"properties":{"found":{"type":"object","additionalProperties":{"type":["string","null"]}}}}}),
 json!({"name":"sys_listening_ports","description":"List TCP listeners from native OS tables. Unsupported platforms return supported:false.","inputSchema":{"type":"object","properties":{"port":{"type":"integer","minimum":0,"maximum":65535},"loopback_only":{"type":"boolean","default":false}}},"outputSchema":{"type":"object","required":["ports","supported"],"properties":{"ports":{"type":"array","items":{"type":"object","required":["protocol","address","port"],"properties":{"protocol":{"enum":["tcp","tcp6"]},"address":{"type":"string"},"port":{"type":"integer"},"pid":{"type":"integer"},"process":{"type":"string"}}}},"supported":{"type":"boolean"}}}}),
 json!({"name":"sys_processes","description":"List bounded process ID, parent ID, short name and state only. Command lines and arguments are never read or returned.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","maxLength":256},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":200}}},"outputSchema":{"type":"object","required":["processes","truncated","supported"],"properties":{"processes":{"type":"array","items":{"type":"object","required":["pid","name"],"properties":{"pid":{"type":"integer"},"ppid":{"type":"integer"},"name":{"type":"string"},"state":{"type":"string"}}}},"truncated":{"type":"boolean"},"supported":{"type":"boolean"}}}}),
-json!({"name":"sys_host_status","description":"Return QuickAgent's live self-identity (app name, version, PID, exact listening port/URL, uptime, process memory, own listening sockets) and host system status (OS, arch, hostname, CPU cores, load avg, memory, disk space, non-loopback IPs, proxy env names without secrets).","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Optional directory or file path for disk usage check (defaults to workspace root)."},"include_network":{"type":"boolean","default":true,"description":"Include non-loopback local IP addresses."}}},"outputSchema":{"type":"object","required":["self","host"],"properties":{"self":{"type":"object","required":["app_name","package_name","version","pid","isolated","started_at_ms","uptime_secs","listening_ports"],"properties":{"app_name":{"type":"string"},"package_name":{"type":"string"},"version":{"type":"string"},"pid":{"type":"integer"},"ppid":{"type":["integer","null"]},"exe_path":{"type":["string","null"]},"workspace_root":{"type":["string","null"]},"launch_mode":{"type":["string","null"]},"isolated":{"type":"boolean"},"listen_addr":{"type":["string","null"]},"port":{"type":["integer","null"]},"base_url":{"type":["string","null"]},"agent_url":{"type":["string","null"]},"mcp_listen_addr":{"type":["string","null"]},"mcp_port":{"type":["integer","null"]},"started_at_ms":{"type":"integer"},"uptime_secs":{"type":"integer"},"rss_bytes":{"type":["integer","null"]},"rss_mb":{"type":["number","null"]},"listening_ports":{"type":"array","items":{"type":"object","required":["protocol","address","port"],"properties":{"protocol":{"enum":["tcp","tcp6"]},"address":{"type":"string"},"port":{"type":"integer"}}}}}},"host":{"type":"object","required":["os","arch","family","memory","local_ips","proxy_env_names"],"properties":{"os":{"type":"string"},"arch":{"type":"string"},"family":{"type":"string"},"hostname":{"type":["string","null"]},"cpu_cores":{"type":["integer","null"]},"load_avg":{"type":["object","null"]},"memory":{"type":"object"},"disk":{"type":["object","null"]},"local_ips":{"type":"array","items":{"type":"string"}},"proxy_env_names":{"type":"array","items":{"type":"string"}}}}}}})
+json!({"name":"sys_host_status","description":"Return QuickAgent's live self-identity (app name, version, PID, exact listening port/URL, uptime, process memory, own listening sockets) and host system status (OS, arch, hostname, CPU cores, load avg, memory, disk space, non-loopback IPs, proxy env names without secrets).","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Optional directory or file path for disk usage check (defaults to workspace root)."},"include_network":{"type":"boolean","default":true,"description":"Include non-loopback local IP addresses."}}},"outputSchema":{"type":"object","required":["self","host"],"properties":{"self":{"type":"object","required":["app_name","package_name","version","pid","isolated","started_at_ms","uptime_secs","listening_ports"],"properties":{"app_name":{"type":"string"},"package_name":{"type":"string"},"version":{"type":"string"},"pid":{"type":"integer"},"ppid":{"type":["integer","null"]},"exe_path":{"type":["string","null"]},"workspace_root":{"type":["string","null"]},"launch_mode":{"type":["string","null"]},"isolated":{"type":"boolean"},"listen_addr":{"type":["string","null"]},"port":{"type":["integer","null"]},"base_url":{"type":["string","null"]},"agent_url":{"type":["string","null"]},"mcp_listen_addr":{"type":["string","null"]},"mcp_port":{"type":["integer","null"]},"started_at_ms":{"type":"integer"},"uptime_secs":{"type":"integer"},"rss_bytes":{"type":["integer","null"]},"rss_mb":{"type":["number","null"]},"listening_ports":{"type":"array","items":{"type":"object","required":["protocol","address","port"],"properties":{"protocol":{"enum":["tcp","tcp6"]},"address":{"type":"string"},"port":{"type":"integer"}}}}}},"host":{"type":"object","required":["os","arch","family","memory","local_ips","proxy_env_names"],"properties":{"os":{"type":"string"},"arch":{"type":"string"},"family":{"type":"string"},"hostname":{"type":["string","null"]},"cpu_cores":{"type":["integer","null"]},"load_avg":{"type":["object","null"]},"memory":{"type":"object"},"disk":{"type":["object","null"]},"local_ips":{"type":"array","items":{"type":"string"}},"proxy_env_names":{"type":"array","items":{"type":"string"}}}}}}}),
+json!({"name":"sys_app_check_update","description":"Check whether a newer QuickAgent desktop release is available (follows OS system proxy with automatic direct fallback). On network failure, automatically attaches structured proxy/DNS/CDN network diagnosis.","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Optional update source URL or GitHub owner/repo override (defaults to user's configured update source)."}}},"outputSchema":{"type":"object","required":["status","current_version"],"properties":{"status":{"enum":["available","up_to_date","error","unsupported"]},"current_version":{"type":"string"},"latest_version":{"type":["string","null"]},"update_source":{"type":"string"},"can_auto_update":{"type":"boolean"},"release":{"type":["object","null"]},"install_target":{"type":["object","null"]},"error":{"type":["string","null"]},"diagnosis":{"type":["object","null"]}}}}),
+json!({"name":"sys_app_diagnose_update","description":"Run a read-only network & environment diagnosis for QuickAgent self-updates: inspects OS system proxy (Windows Internet Settings / env vars), proxy port TCP reachability, DNS resolution (detects 127.0.0.1 hosts hijacks), dual-path HTTP probes (system proxy vs direct), and release asset download reachability.","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Optional update source URL or GitHub owner/repo override."}}},"outputSchema":{"type":"object","required":["current_version","findings","suggestions"],"properties":{"current_version":{"type":"string"},"latest_version":{"type":["string","null"]},"platform":{"type":"string"},"endpoint":{"type":["string","null"]},"install_target":{"type":["object","null"]},"proxy":{"type":"object"},"dns":{"type":"array"},"endpoint_probes":{"type":["object","null"]},"download_probes":{"type":["object","null"]},"findings":{"type":"array","items":{"type":"string"}},"suggestions":{"type":"array","items":{"type":"string"}}}}}),
+json!({"name":"sys_app_update","description":"Download, SHA-256 verify, extract, and apply the latest QuickAgent desktop release (auto-relaunching QuickAgent). On any network failure, automatically includes a full proxy/DNS/CDN diagnosis report so the AI can explain the exact cause.","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Optional update source URL or GitHub owner/repo override."},"dry_run":{"type":"boolean","default":false,"description":"When true, only verify availability and install-target readiness without downloading or restarting."}}},"outputSchema":{"type":"object","required":["status","current_version"],"properties":{"status":{"enum":["restarting","opened_installer","up_to_date","dry_run_ready","blocked","error","unsupported"]},"current_version":{"type":"string"},"target_version":{"type":["string","null"]},"sha256":{"type":["string","null"]},"message":{"type":["string","null"]},"error":{"type":["string","null"]},"release_page_url":{"type":["string","null"]},"diagnosis":{"type":["object","null"]}}}})
 ]}
 
 #[cfg(test)]

@@ -31,6 +31,40 @@ fn is_private_or_local_host(host: &str) -> bool {
     false
 }
 
+pub(crate) fn should_bypass_proxy(server: &str) -> bool {
+    reqwest::Url::parse(server)
+        .ok()
+        .and_then(|u| u.host_str().map(is_private_or_local_host))
+        .unwrap_or(false)
+}
+
+pub(crate) fn hub_async_client(server: &str, timeout: Duration) -> Result<reqwest::Client, String> {
+    let mut b = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout);
+    if should_bypass_proxy(server) {
+        b = b.no_proxy();
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+pub(crate) fn hub_blocking_client(
+    server: &str,
+    timeout: Option<Duration>,
+) -> Result<reqwest::blocking::Client, String> {
+    let mut b = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15));
+    b = match timeout {
+        Some(t) => b.timeout(t),
+        None => b.timeout(None),
+    };
+    if should_bypass_proxy(server) {
+        b = b.no_proxy();
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
 pub fn server_origin(raw: &str) -> Result<String, String> {
     let invalid = "请输入云端地址，例如 https://hub.example.com 或内网 http://10.8.0.1:41201";
     let url = reqwest::Url::parse(raw.trim()).map_err(|_| invalid)?;
@@ -96,11 +130,7 @@ pub async fn request(
     body: Value,
 ) -> Result<HubReply, String> {
     let server = server_origin(&server)?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = hub_async_client(&server, Duration::from_secs(12))?;
     let base = format!("{server}/agent/hub/v2");
     let authenticating = matches!(op, "login" | "register" | "upgrade");
     if authenticating {
@@ -237,11 +267,7 @@ pub async fn upload_attachment(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("file.bin")
         .to_owned();
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = hub_async_client(&server, Duration::from_secs(60))?;
     let resp = client
         .post(format!("{server}/agent/hub/v2/attachments/upload"))
         .bearer_auth(token)
@@ -297,11 +323,7 @@ pub async fn download_attachment(
         .await
         .map_err(|e| format!("无法创建缓存目录：{e}"))?;
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = hub_async_client(&server, Duration::from_secs(60))?;
     let resp = client
         .get(format!(
             "{server}/agent/hub/v2/attachments/{}",
@@ -381,11 +403,7 @@ pub async fn upload_custom_avatar(
     if png_bytes.len() > 2 * 1024 * 1024 {
         return Err("处理后头像仍超过 2 MiB".into());
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = hub_async_client(&server, Duration::from_secs(30))?;
     let resp = client
         .post(format!("{server}/agent/hub/v2/profile/avatar/upload"))
         .bearer_auth(token)
@@ -437,11 +455,7 @@ pub async fn download_custom_avatar(
     tokio::fs::create_dir_all(&avatars_dir)
         .await
         .map_err(|e| format!("无法创建头像缓存目录：{e}"))?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = hub_async_client(&server, Duration::from_secs(20))?;
     let resp = client
         .get(format!(
             "{server}/agent/hub/v2/avatars/{}",

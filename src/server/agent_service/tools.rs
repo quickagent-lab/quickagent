@@ -154,7 +154,10 @@ fn local_output_schema(name: &str) -> Option<Value> {
         | "sys_which"
         | "sys_listening_ports"
         | "sys_processes"
-        | "sys_host_status" => {
+        | "sys_host_status"
+        | "sys_app_check_update"
+        | "sys_app_diagnose_update"
+        | "sys_app_update" => {
             return crate::tools::sys_info::definitions().into_iter().find(|tool| tool["name"] == name).map(|tool| tool["outputSchema"].clone());
         }
         "hub_inbox_list" | "hub_inbox_update" | "hub_reply_room" => {

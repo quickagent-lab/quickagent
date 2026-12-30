@@ -103,11 +103,7 @@ pub async fn offer_live_file(
     size: u64,
 ) -> Result<HubLiveFileMeta, String> {
     let server = server_origin(&server)?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::kernel::hub::hub_async_client(&server, Duration::from_secs(15))?;
     let resp = client
         .post(format!("{server}/agent/hub/v2/file-relay/offer"))
         .bearer_auth(token)
@@ -131,11 +127,7 @@ pub async fn cancel_live_offer_remote(server: String, token: String, offer_id: S
     let Ok(server) = server_origin(&server) else {
         return;
     };
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(8))
-        .build()
-    else {
+    let Ok(client) = crate::kernel::hub::hub_async_client(&server, Duration::from_secs(8)) else {
         return;
     };
     let _ = client
@@ -246,11 +238,8 @@ fn run_sender_blocking(
 ) -> Result<(), String> {
     let server = server_origin(server)?;
     let enc_id = urlencoding::encode(&meta.offer_id);
-    let wait_client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(11 * 60))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let wait_client =
+        crate::kernel::hub::hub_blocking_client(&server, Some(Duration::from_secs(11 * 60)))?;
 
     // 1. Long-poll wait until receiver clicks "另存为并接收"
     let wait_resp = wait_client
@@ -302,12 +291,7 @@ fn run_sender_blocking(
         final_hex: Arc::clone(&final_hex),
     };
 
-    let stream_client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(None)
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let stream_client = crate::kernel::hub::hub_blocking_client(&server, None)?;
 
     let up_resp = stream_client
         .post(format!("{server}/agent/hub/v2/file-relay/{enc_id}/upload"))
@@ -338,11 +322,8 @@ fn run_sender_blocking(
         t.bytes_per_sec = 0;
     });
     if let Some(hex) = final_hex.lock().ok().and_then(|g| g.clone()) {
-        let seal_client = reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let seal_client =
+            crate::kernel::hub::hub_blocking_client(&server, Some(Duration::from_secs(10)))?;
         let _ = seal_client
             .post(format!("{server}/agent/hub/v2/file-relay/{enc_id}/seal"))
             .bearer_auth(token)
@@ -411,12 +392,7 @@ fn run_receiver_blocking(
 ) -> Result<(), String> {
     let server = server_origin(server)?;
     let enc_id = urlencoding::encode(offer_id);
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(None)
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::kernel::hub::hub_blocking_client(&server, None)?;
 
     let mut resp = client
         .get(format!("{server}/agent/hub/v2/file-relay/{enc_id}/download"))
@@ -500,11 +476,8 @@ fn run_receiver_blocking(
         t.bytes_per_sec = 0;
     });
     let local_sha = format!("{:x}", hasher.finalize());
-    let status_client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(6))
-        .build()
-        .ok();
+    let status_client =
+        crate::kernel::hub::hub_blocking_client(&server, Some(Duration::from_secs(6))).ok();
     if let Some(sc) = status_client {
         for _ in 0..8 {
             if let Ok(r) = sc
