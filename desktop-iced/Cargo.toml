@@ -26,6 +26,7 @@ members = [
     "crates/qa-editor-core",
     "crates/qa-terminal",
     "crates/qa-media-player",
+    "crates/qa-iced-ai-dock",
 ]
 resolver = "3"
 
