@@ -170,7 +170,7 @@ impl Runtime {
                     {
                         let at = pending.action.at.clone();
                         let mut batch = vec![pending];
-                        while batch.len() < 32
+                        while batch.len() < 64
                             && self.async_actions.front().is_some_and(|item| parallel_safe(&item.action))
                         {
                             batch.push(self.async_actions.pop_front().unwrap());
@@ -752,7 +752,6 @@ impl Runtime {
                                 let VmValue::Reference(list) = list else { bail!("Promise.all map needs an array") };
                                 let HeapNode::Array(items) = self.heap.get(list)? else { bail!("Promise.all map needs an array") };
                                 let items = items.clone();
-                                ensure!(items.len() <= 32, "Promise.all supports at most 32 reads");
                                 let mut resolved = Vec::with_capacity(items.len());
                                 for item in &items {
                                     // The map parameter is bound for this item only.
@@ -810,7 +809,6 @@ impl Runtime {
                             captured_scope: prepared.captured_scope,
                         };
                         if asynchronous {
-                            ensure!(self.async_actions.len() + self.inflight_async.len() + usize::from(self.active_async_action.is_some()) + self.active_async_batch.len() < 64, "too many pending async host actions");
                             let promise = self.promises.create_heap_promise(&mut self.heap)?;
                             self.async_promises.push(promise);
                             self.store(destination, VmValue::Reference(promise))?;

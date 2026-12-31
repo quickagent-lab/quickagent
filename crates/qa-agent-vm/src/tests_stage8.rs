@@ -409,3 +409,109 @@ fn vm_stage8_snapshot_raw_template() {
         json!("axb")
     );
 }
+
+#[test]
+fn vm_unlimited_stackless_coroutines_and_async_host_fanout() {
+    // 1. 256 concurrent pure-JS stackless coroutines yielding across multiple await hops.
+    let pure_src = r#"
+        async function worker(i) {
+            await Promise.resolve();
+            const mid = i * 2 + 1;
+            await Promise.resolve();
+            return mid;
+        }
+        async function main() {
+            const jobs = [];
+            for (let i = 0; i < 256; i++) jobs.push(worker(i));
+            const out = await Promise.all(jobs);
+            let sum = 0;
+            for (const v of out) sum += v;
+            return { count: out.length, sum };
+        }
+    "#;
+    let pure_run = runtime(pure_src);
+    let t0 = std::time::Instant::now();
+    let pure_val = returned(pure_run);
+    let pure_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(pure_val, json!({"count": 256, "sum": 65536}));
+    eprintln!("256 stackless JS coroutines (512 await hops): {pure_ms:.2} ms");
+
+    // 2. 100 concurrent async host reads (> old 32/64 caps) coalesce & complete without cap error.
+    let io_src = r#"
+        import { read } from 'host:io/promises';
+        async function main() {
+            const paths = [];
+            for (let i = 0; i < 100; i++) paths.push(`f_${i}.txt`);
+            const files = await Promise.all(paths.map(path => read({ path })));
+            return { count: files.length, first: files[0].n, last: files[99].n };
+        }
+    "#;
+    let mut io_run = runtime(io_src);
+    let mut batches = 0usize;
+    let mut total_ops = 0usize;
+    let out = loop {
+        match io_run.next() {
+            State::Action(action) => match action.kind {
+                ActionKind::ParallelReads { operations } => {
+                    batches += 1;
+                    total_ops += operations.len();
+                    let reply: Vec<Value> = operations
+                        .into_iter()
+                        .map(|(_, args)| {
+                            let path = args["path"].as_str().unwrap_or("");
+                            let idx: usize = path
+                                .trim_start_matches("f_")
+                                .trim_end_matches(".txt")
+                                .parse()
+                                .unwrap_or(0);
+                            json!({"failed": false, "value": {"n": idx}})
+                        })
+                        .collect();
+                    io_run.resume_action(&action.id, Value::Array(reply), false).unwrap();
+                }
+                other => panic!("expected ParallelReads batch, got {other:?}"),
+            },
+            State::Returned(val) => break val,
+            State::Failed(err) => panic!("100-way async read fanout failed: {err}"),
+            State::Waiting => panic!("unexpected Waiting"),
+        }
+    };
+    assert_eq!(total_ops, 100);
+    assert!(batches >= 1 && batches <= 2, "expected 1..=2 coalesced batches, got {batches}");
+    assert_eq!(out, json!({"count": 100, "first": 0, "last": 99}));
+
+    // 3. 100 concurrent async @virtual coroutines (> old 64 cap) dispatch via next_concurrent.
+    let virt_src = r#"
+        /** @virtual Process item i and return an object `{ ok: boolean }`. */
+        async function work(i) {}
+        async function main() {
+            const jobs = [];
+            for (let i = 0; i < 100; i++) {
+                jobs.push(work(i));
+            }
+            const out = await Promise.all(jobs);
+            return out.length;
+        }
+    "#;
+    let mut vrun = runtime(virt_src);
+    let mut dispatched = 0usize;
+    let vout = loop {
+        match vrun.next_concurrent() {
+            crate::runtime::ConcurrentState::Actions(actions) => {
+                dispatched += actions.len();
+                for a in actions {
+                    vrun.resume_action(&a.id, json!({"ok": true}), false).unwrap();
+                }
+            }
+            crate::runtime::ConcurrentState::Returned(v) => break v,
+            crate::runtime::ConcurrentState::Failed(err) => {
+                panic!("100-way @virtual fanout failed: {err}")
+            }
+            crate::runtime::ConcurrentState::Waiting => {
+                panic!("unexpected Waiting after resuming all actions")
+            }
+        }
+    };
+    assert_eq!(dispatched, 100);
+    assert_eq!(vout, json!(100));
+}

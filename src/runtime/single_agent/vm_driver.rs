@@ -16,10 +16,26 @@ use crate::runtime::agent_program::{
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
-const MAX_INFLIGHT_JOBS: usize = 64;
+/// Sliding-window host backpressure pools. Logical VM coroutines are unbounded
+/// (bounded only by VM heap memory); these semaphores pace physical host I/O
+/// and LLM sub-frame concurrency so large `Promise.all` fan-outs never fail
+/// with artificial cap errors or overwhelm OS FDs / API rate limits.
+const DEFAULT_HOST_IO_CONCURRENCY: usize = 32;
+const DEFAULT_HOST_DELEGATE_CONCURRENCY: usize = 8;
+const DEFAULT_HOST_LIBRARY_CONCURRENCY: usize = 32;
 const MAX_SINGLE_TIMER_WAIT_MS: u64 = 60_000;
 const MAX_SEGMENT_TIMER_WAIT_MS: u64 = 120_000;
+
+fn configured_pool_limit(env_var: &str, default: usize, max: usize) -> usize {
+    std::env::var(env_var)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .map(|v| v.clamp(1, max))
+        .unwrap_or(default)
+}
 
 const MAX_EDIT_DRAFT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -306,6 +322,21 @@ pub(super) async fn drive_vm_segment(
     let mut hints = context_doc::SegmentContextHints::default();
     let mut completed_writes = Vec::<String>::new();
     let mut spawned_ids = BTreeSet::<String>::new();
+    let io_pool = Arc::new(Semaphore::new(configured_pool_limit(
+        "QA_MAX_CONCURRENT_IO",
+        DEFAULT_HOST_IO_CONCURRENCY,
+        256,
+    )));
+    let delegate_pool = Arc::new(Semaphore::new(configured_pool_limit(
+        "QA_MAX_CONCURRENT_DELEGATES",
+        DEFAULT_HOST_DELEGATE_CONCURRENCY,
+        64,
+    )));
+    let library_pool = Arc::new(Semaphore::new(configured_pool_limit(
+        "QA_MAX_CONCURRENT_LIBRARY",
+        DEFAULT_HOST_LIBRARY_CONCURRENCY,
+        128,
+    )));
     let mut inflight_jobs: tokio::task::JoinSet<
         Result<(String, Value, bool, Option<String>)>,
     > = tokio::task::JoinSet::new();
@@ -381,7 +412,12 @@ pub(super) async fn drive_vm_segment(
                                 .collect();
                             let futs = prepared.into_iter().enumerate().map(|(idx, (name, args))| {
                                 let call_id = format!("{base_id}-p{idx}");
+                                let pool = Arc::clone(&io_pool);
                                 async move {
+                                    let _permit = pool
+                                        .acquire_owned()
+                                        .await
+                                        .map_err(|_| anyhow::anyhow!("host I/O pool closed"))?;
                                     tools.proxy_vm_tool(
                                         libs,
                                         node,
@@ -455,7 +491,12 @@ pub(super) async fn drive_vm_segment(
                                 guard_spawn(&mut spawned_ids, &mut inflight_jobs, &action.id)?;
                                 let action_id = action.id.clone();
                                 let owned = OwnedSession::from_parent(s, libs);
+                                let pool = Arc::clone(&delegate_pool);
                                 inflight_jobs.spawn(async move {
+                                    let _permit = tokio::select! {
+                                        _ = owned.cancel.cancelled() => bail!("cancelled"),
+                                        p = pool.acquire_owned() => p.map_err(|_| anyhow::anyhow!("delegate pool closed"))?,
+                                    };
                                     let parent_s = owned.as_session();
                                     let (value, is_error, receipt) =
                                         virtual_frame::execute_virtual_call(
@@ -489,7 +530,12 @@ pub(super) async fn drive_vm_segment(
                             guard_spawn(&mut spawned_ids, &mut inflight_jobs, &action.id)?;
                             let action_id = action.id.clone();
                             let owned = OwnedSession::from_parent(s, libs);
+                            let pool = Arc::clone(&library_pool);
                             inflight_jobs.spawn(async move {
+                                let _permit = tokio::select! {
+                                    _ = owned.cancel.cancelled() => bail!("cancelled"),
+                                    p = pool.acquire_owned() => p.map_err(|_| anyhow::anyhow!("library pool closed"))?,
+                                };
                                 let parent_s = owned.as_session();
                                 let (val, is_err, receipt) = flow_runtime::execute_library_call(
                                     &parent_s,
@@ -544,7 +590,12 @@ pub(super) async fn drive_vm_segment(
                             guard_spawn(&mut spawned_ids, &mut inflight_jobs, &action.id)?;
                             let action_id = spec.action_id.clone();
                             let owned = OwnedSession::from_parent(s, libs);
+                            let pool = Arc::clone(&delegate_pool);
                             inflight_jobs.spawn(async move {
+                                let _permit = tokio::select! {
+                                    _ = owned.cancel.cancelled() => bail!("cancelled"),
+                                    p = pool.acquire_owned() => p.map_err(|_| anyhow::anyhow!("delegate pool closed"))?,
+                                };
                                 let parent_s = owned.as_session();
                                 let (val, is_err, receipt) = virtual_frame::execute_virtual_call(
                                     &parent_s,
@@ -603,7 +654,12 @@ pub(super) async fn drive_vm_segment(
                             guard_spawn(&mut spawned_ids, &mut inflight_jobs, &action.id)?;
                             let action_id = spec.action_id.clone();
                             let owned = OwnedSession::from_parent(s, libs);
+                            let pool = Arc::clone(&delegate_pool);
                             inflight_jobs.spawn(async move {
+                                let _permit = tokio::select! {
+                                    _ = owned.cancel.cancelled() => bail!("cancelled"),
+                                    p = pool.acquire_owned() => p.map_err(|_| anyhow::anyhow!("delegate pool closed"))?,
+                                };
                                 let parent_s = owned.as_session();
                                 let (val, is_err, receipt) = virtual_frame::execute_virtual_call(
                                     &parent_s,
@@ -733,10 +789,6 @@ fn guard_spawn(
     if !spawned_ids.insert(action_id.to_owned()) {
         inflight_jobs.abort_all();
         bail!("internal error: duplicate inflight action {action_id}");
-    }
-    if inflight_jobs.len() >= MAX_INFLIGHT_JOBS {
-        inflight_jobs.abort_all();
-        bail!("CONCURRENCY_LIMIT: exceeded {MAX_INFLIGHT_JOBS} concurrent inflight tasks");
     }
     Ok(())
 }
@@ -1167,5 +1219,40 @@ mod tests {
                 .unwrap()
                 .contains("lightrag_service/test_kg.py")
         );
+    }
+
+    #[tokio::test]
+    async fn host_pool_backpressure_allows_unlimited_logical_spawns_with_bounded_concurrency() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut spawned_ids = BTreeSet::new();
+        let mut inflight = tokio::task::JoinSet::new();
+        let pool = Arc::new(Semaphore::new(4));
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+
+        for i in 0..100usize {
+            let id = format!("job-{i}");
+            guard_spawn(&mut spawned_ids, &mut inflight, &id).unwrap();
+            let pool = Arc::clone(&pool);
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            inflight.spawn(async move {
+                let _permit = pool.acquire_owned().await.unwrap();
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok((id, json!(i), false, None))
+            });
+        }
+
+        let mut completed = 0usize;
+        while let Some(res) = inflight.join_next().await {
+            let (_id, _val, is_err, _) = res.unwrap().unwrap();
+            assert!(!is_err);
+            completed += 1;
+        }
+        assert_eq!(completed, 100);
+        assert!(peak.load(Ordering::SeqCst) <= 4);
     }
 }
