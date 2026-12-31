@@ -1113,7 +1113,11 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         history = history.push(msg_row);
     }
 
-    for up in h.drive_uploads.iter().filter(|u| u.room_id == room.id) {
+    for up in h
+        .drive_uploads
+        .iter()
+        .filter(|u| u.share_to_chat && u.room_id == room.id)
+    {
         empty = false;
         history = history.push(crate::views::hub_drive::view_drive_upload_row(h, up, p));
     }
@@ -1361,7 +1365,7 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             .width(Length::Fill)
             .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
         let mut composer_layers = stack![composer_box].width(Length::Fill);
-        if h.file_drag_hover {
+        if h.file_drag_hover && !h.drive.open {
             composer_layers = composer_layers.push(
                 crate::views::hub_msg_menu::view_composer_drop_overlay(room, p),
             );

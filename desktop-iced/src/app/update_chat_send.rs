@@ -92,7 +92,25 @@ impl QuickAgentApp {
                     if self.hub.drive.open {
                         let file_paths: Vec<std::path::PathBuf> = paths
                             .into_iter()
-                            .map(|raw| std::path::PathBuf::from(strip_verbatim_prefix(raw.trim())))
+                            .map(|raw| {
+                                let trimmed = raw.trim();
+                                let decoded = if let Some(rest) = trimmed.strip_prefix("file://") {
+                                    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+                                    let unescaped = urlencoding::decode(rest)
+                                        .map(|c| c.into_owned())
+                                        .unwrap_or_else(|_| rest.to_owned());
+                                    #[cfg(windows)]
+                                    let unescaped = unescaped
+                                        .strip_prefix('/')
+                                        .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+                                        .unwrap_or(&unescaped)
+                                        .to_owned();
+                                    unescaped
+                                } else {
+                                    trimmed.to_owned()
+                                };
+                                std::path::PathBuf::from(strip_verbatim_prefix(&decoded))
+                            })
                             .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0))
                             .collect();
                         if file_paths.is_empty() {

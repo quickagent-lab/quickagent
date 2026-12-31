@@ -652,7 +652,7 @@ impl QuickAgentApp {
             | A::DriveUploadRetry(_)
             | A::DriveUploadDone { .. }
             | A::DriveDownloadDone { .. }
-            | A::DriveListingLoaded(_)
+            | A::DriveListingLoaded { .. }
             | A::DriveOpDone(_)
             | A::DriveSyncFinished(_) => return self.update_hub_drive(action),
             A::FileDragHover(hover) => {
@@ -1705,6 +1705,51 @@ mod tests {
         // Cancelling the in-chat upload card removes it cleanly.
         let uid = app.hub.drive_uploads[0].id.clone();
         let _ = app.update_hub(A::DriveUploadCancel(uid));
+        assert!(app.hub.drive_uploads.is_empty());
+
+        // Regression test for Drive modal upload: uploading inside a subfolder must NOT lock `busy`
+        // (so `上传文件` stays clickable), and closing + reopening the modal preserves folder & progress!
+        let _ = app.update_hub(A::OpenRoomDrive);
+        assert!(app.hub.drive.open);
+        app.hub.drive.listing.room_id = "drv_abc123".into();
+        let _ = app.update_hub(A::DriveNavigate("dir_test".into()));
+        assert_eq!(app.hub.drive.current_parent, "dir_test");
+
+        let _ = app.update_hub(A::DriveUploadPaths(vec![big_file.clone()]));
+        assert!(
+            !app.hub.drive.busy,
+            "Drive modal uploads must never lock `busy` and freeze the Upload button"
+        );
+        assert_eq!(app.hub.drive_uploads.len(), 1);
+        assert_eq!(app.hub.drive_uploads[0].parent_id, "dir_test");
+        assert!(!app.hub.drive_uploads[0].share_to_chat);
+
+        // Close modal mid-upload and reopen it: folder & upload progress must still be intact!
+        let _ = app.update_hub(A::CloseRoomDrive);
+        assert!(!app.hub.drive.open);
+        let _ = app.update_hub(A::OpenRoomDrive);
+        assert!(app.hub.drive.open);
+        assert_eq!(app.hub.drive.current_parent, "dir_test");
+        assert_eq!(app.hub.drive_uploads.len(), 1);
+        assert!(!app.hub.drive.busy);
+
+        // Out-of-order stale `DriveListingLoaded` with wrong serial must be ignored.
+        let stale_serial = app.hub.drive.list_serial.wrapping_sub(1);
+        let _ = app.update_hub(A::DriveListingLoaded {
+            serial: stale_serial,
+            result: Ok(HubDriveListing {
+                room_id: "dm:u_a:u_b".into(),
+                ..Default::default()
+            }),
+        });
+        assert_eq!(app.hub.drive.listing.room_id, "drv_abc123");
+
+        // Pressing Escape closes the Drive modal.
+        let _ = app.update(Message::KeyShortcut(ShortcutKey::Escape));
+        assert!(!app.hub.drive.open);
+
+        let modal_uid = app.hub.drive_uploads[0].id.clone();
+        let _ = app.update_hub(A::DriveUploadCancel(modal_uid));
         assert!(app.hub.drive_uploads.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);

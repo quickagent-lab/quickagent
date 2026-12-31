@@ -18,6 +18,8 @@ pub(crate) struct HubDriveState {
     pub open: bool,
     pub loading: bool,
     pub busy: bool,
+    pub pending_ops: usize,
+    pub list_serial: u64,
     pub creating_private: bool,
     pub syncing: bool,
     pub sync_panel_open: bool,
@@ -56,6 +58,16 @@ impl QuickAgentApp {
         }
     }
 
+    fn begin_drive_op(&mut self) {
+        self.hub.drive.pending_ops = self.hub.drive.pending_ops.saturating_add(1);
+        self.hub.drive.busy = true;
+    }
+
+    fn end_drive_op(&mut self) {
+        self.hub.drive.pending_ops = self.hub.drive.pending_ops.saturating_sub(1);
+        self.hub.drive.busy = self.hub.drive.pending_ops > 0;
+    }
+
     fn spawn_drive_refresh(&mut self) -> Task<Message> {
         let Some(dev) = self.hub.device.clone() else {
             return Task::none();
@@ -67,6 +79,8 @@ impl QuickAgentApp {
         let parent_id = self.hub.drive.current_parent.clone();
         let search = self.hub.drive.search.clone();
         let include_trash = self.hub.drive.filter == HubDriveFilter::Trash;
+        self.hub.drive.list_serial = self.hub.drive.list_serial.wrapping_add(1);
+        let serial = self.hub.drive.list_serial;
         self.hub.drive.loading = true;
         Task::perform(
             async move {
@@ -83,7 +97,7 @@ impl QuickAgentApp {
                 .await
                 .unwrap_or_else(|e| Err(format!("读取群云盘失败：{e}")))
             },
-            |res| Message::Hub(A::DriveListingLoaded(res)),
+            move |result| Message::Hub(A::DriveListingLoaded { serial, result }),
         )
     }
 
@@ -148,6 +162,20 @@ impl QuickAgentApp {
         total_size: u64,
         phase: HubDriveUploadPhase,
     ) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.register_drive_upload(room_id, "", true, name, local_path, total_size, phase)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_drive_upload(
+        &mut self,
+        room_id: &str,
+        parent_id: &str,
+        share_to_chat: bool,
+        name: &str,
+        local_path: PathBuf,
+        total_size: u64,
+        phase: HubDriveUploadPhase,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -156,6 +184,8 @@ impl QuickAgentApp {
         let cancel = self.hub.drive_upload_store.insert(HubDriveUpload {
             id: id.clone(),
             room_id: room_id.to_owned(),
+            parent_id: parent_id.to_owned(),
+            share_to_chat,
             name: name.to_owned(),
             local_path,
             total_size,
@@ -169,6 +199,64 @@ impl QuickAgentApp {
         });
         self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
         (id, cancel)
+    }
+
+    fn spawn_drive_modal_upload(
+        &mut self,
+        room_id: String,
+        parent_id: String,
+        path: PathBuf,
+    ) -> Option<Task<Message>> {
+        let dev = self.hub.device.clone()?;
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("file.bin")
+            .to_owned();
+        let size = match std::fs::metadata(&path) {
+            Ok(m) if m.is_file() && m.len() > 0 => m.len(),
+            _ => return None,
+        };
+        let (upload_id, cancel) = self.register_drive_upload(
+            &room_id,
+            &parent_id,
+            false,
+            &fname,
+            path.clone(),
+            size,
+            HubDriveUploadPhase::Hashing,
+        );
+        let store = self.hub.drive_upload_store.clone();
+        let uid = upload_id.clone();
+        let rid = room_id.clone();
+        let name_ret = fname.clone();
+        Some(Task::perform(
+            async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    hub_drive::upload_file_chunked_meta(
+                        &dev.server,
+                        &dev.token,
+                        &rid,
+                        &parent_id,
+                        &path,
+                        Some((&store, &uid, &cancel)),
+                    )
+                    .map(|(_, msg, _)| msg)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("上传中断：{e}")));
+                (upload_id, room_id, name_ret, res)
+            },
+            |(upload_id, room_id, name, result)| {
+                Message::Hub(A::DriveUploadDone {
+                    upload_id,
+                    room_id,
+                    name,
+                    result,
+                })
+            },
+        ))
     }
 
     pub(super) fn update_hub_drive(&mut self, action: A) -> Task<Message> {
@@ -277,22 +365,29 @@ impl QuickAgentApp {
                 Task::none()
             }
             A::DriveUploadRetry(id) => {
-                if let Some((room_id, path)) = self.hub.drive_upload_store.take_for_retry(&id) {
+                if let Some((room_id, parent_id, path, share_to_chat)) =
+                    self.hub.drive_upload_store.take_for_retry(&id)
+                {
                     self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
-                    let force_image = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| {
-                            matches!(
-                                e.to_ascii_lowercase().as_str(),
-                                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
-                            )
+                    if share_to_chat {
+                        let force_image = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| {
+                                matches!(
+                                    e.to_ascii_lowercase().as_str(),
+                                    "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+                                )
+                            });
+                        return self.update_hub_media(A::SendLocalPath {
+                            room_id,
+                            path,
+                            force_image,
                         });
-                    return self.update_hub_media(A::SendLocalPath {
-                        room_id,
-                        path,
-                        force_image,
-                    });
+                    }
+                    if let Some(task) = self.spawn_drive_modal_upload(room_id, parent_id, path) {
+                        return task;
+                    }
                 }
                 Task::none()
             }
@@ -305,11 +400,17 @@ impl QuickAgentApp {
                 }
                 self.hub.close_all_modals();
                 self.hub.drive.open = true;
-                self.hub.drive.current_parent.clear();
-                self.hub.drive.filter = HubDriveFilter::All;
-                self.hub.drive.search.clear();
                 self.hub.drive.renaming_id = None;
-                self.hub.drive.status_note = None;
+                self.hub.drive.busy = self.hub.drive.pending_ops > 0;
+                // Only reset folder & cached listing when switching to a different room;
+                // reopening the same room preserves the folder the user was working in!
+                if self.hub.drive.listing.room_id != self.hub.selected {
+                    self.hub.drive.listing = HubDriveListing::default();
+                    self.hub.drive.current_parent.clear();
+                    self.hub.drive.filter = HubDriveFilter::All;
+                    self.hub.drive.search.clear();
+                    self.hub.drive.status_note = None;
+                }
                 self.spawn_drive_refresh()
             }
             A::CloseRoomDrive => {
@@ -325,6 +426,7 @@ impl QuickAgentApp {
                     self.hub.drive.filter = HubDriveFilter::All;
                 }
                 self.hub.drive.renaming_id = None;
+                self.hub.drive.listing.nodes.clear();
                 self.spawn_drive_refresh()
             }
             A::DriveSearch(q) => {
@@ -357,7 +459,7 @@ impl QuickAgentApp {
                 let room_id = self.hub.selected.clone();
                 let parent_id = self.hub.drive.current_parent.clone();
                 self.hub.drive.new_folder_name.clear();
-                self.hub.drive.busy = true;
+                self.begin_drive_op();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -396,7 +498,7 @@ impl QuickAgentApp {
                     return Task::none();
                 };
                 let room_id = self.hub.selected.clone();
-                self.hub.drive.busy = true;
+                self.begin_drive_op();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -420,7 +522,7 @@ impl QuickAgentApp {
                     return Task::none();
                 };
                 let room_id = self.hub.selected.clone();
-                self.hub.drive.busy = true;
+                self.begin_drive_op();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -450,7 +552,7 @@ impl QuickAgentApp {
                     return Task::none();
                 };
                 let room_id = self.hub.selected.clone();
-                self.hub.drive.busy = true;
+                self.begin_drive_op();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -485,53 +587,61 @@ impl QuickAgentApp {
                 },
             ),
             A::DriveUploadPaths(paths) => {
-                let Some(dev) = self.hub.device.clone() else {
+                if self.hub.device.is_none() || self.hub.selected.is_empty() {
                     return Task::none();
-                };
+                }
                 let room_id = self.hub.selected.clone();
                 let parent_id = self.hub.drive.current_parent.clone();
-                self.hub.drive.busy = true;
-                self.hub.drive.status_note = Some(format!(
-                    "正在上传 {} 个文件到群云盘（支持 SHA-256 秒传与 8 MiB 分片续传）…",
-                    paths.len()
-                ));
+                if self.hub.drive.filter == HubDriveFilter::Trash {
+                    self.hub.drive.filter = HubDriveFilter::All;
+                }
+                self.hub.drive.status_note = None;
                 let mut tasks = Vec::new();
+                let mut skipped_empty = 0usize;
                 for path in paths {
-                    let d = dev.clone();
-                    let rid = room_id.clone();
-                    let pid = parent_id.clone();
-                    let fname = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("file.bin")
-                        .to_owned();
-                    tasks.push(Task::perform(
-                        async move {
-                            let res = tokio::task::spawn_blocking(move || {
-                                hub_drive::upload_file_chunked(&d.server, &d.token, &rid, &pid, &path)
-                            })
-                            .await
-                            .unwrap_or_else(|e| Err(format!("上传中断：{e}")));
-                            (fname, res)
-                        },
-                        |(name, result)| Message::Hub(A::DriveUploadDone { name, result }),
-                    ));
+                    if let Some(t) =
+                        self.spawn_drive_modal_upload(room_id.clone(), parent_id.clone(), path)
+                    {
+                        tasks.push(t);
+                    } else {
+                        skipped_empty += 1;
+                    }
+                }
+                if tasks.is_empty() && skipped_empty > 0 {
+                    self.hub.drive.status_note = Some("跳过空文件或无法读取的文件".into());
+                    return Task::none();
                 }
                 Task::batch(tasks)
             }
-            A::DriveUploadDone { name, result } => {
-                self.hub.drive.busy = false;
-                match result {
-                    Ok(msg) => {
-                        self.hub.drive.status_note = Some(msg);
-                        self.spawn_drive_refresh()
+            A::DriveUploadDone {
+                upload_id,
+                room_id,
+                name: _,
+                result,
+            } => match result {
+                Ok(msg) => {
+                    self.hub.drive_upload_store.remove(&upload_id);
+                    self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                    self.hub.drive.status_note = Some(msg.clone());
+                    let mut tasks = vec![self.notify_toast(msg, false)];
+                    if self.hub.drive.open && self.hub.selected == room_id {
+                        tasks.push(self.spawn_drive_refresh());
                     }
-                    Err(e) => {
-                        self.hub.drive.status_note = Some(format!("{name} 上传失败：{e}"));
-                        Task::none()
-                    }
+                    Task::batch(tasks)
                 }
-            }
+                Err(e) => {
+                    if e.contains("已取消") {
+                        self.hub.drive_upload_store.remove(&upload_id);
+                    } else {
+                        self.hub.drive_upload_store.update(&upload_id, |u| {
+                            u.phase = HubDriveUploadPhase::Failed(e.clone());
+                            u.bytes_per_sec = 0;
+                        });
+                    }
+                    self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                    Task::none()
+                }
+            },
             A::DriveDownload {
                 node_id,
                 name,
@@ -593,7 +703,7 @@ impl QuickAgentApp {
                     return Task::none();
                 };
                 let room_id = self.hub.selected.clone();
-                self.hub.drive.busy = true;
+                self.begin_drive_op();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -646,11 +756,16 @@ impl QuickAgentApp {
                     |res| Message::Hub(A::DriveOpDone(res)),
                 )
             }
-            A::DriveListingLoaded(res) => {
+            A::DriveListingLoaded { serial, result } => {
+                if serial != self.hub.drive.list_serial {
+                    return Task::none();
+                }
                 self.hub.drive.loading = false;
-                match res {
+                match result {
                     Ok(listing) => {
-                        self.hub.drive.listing = listing;
+                        if listing.room_id == self.hub.selected {
+                            self.hub.drive.listing = listing;
+                        }
                         Task::none()
                     }
                     Err(e) => {
@@ -660,7 +775,7 @@ impl QuickAgentApp {
                 }
             }
             A::DriveOpDone(res) => {
-                self.hub.drive.busy = false;
+                self.end_drive_op();
                 match res {
                     Ok(msg) => {
                         self.hub.drive.status_note = Some(msg.clone());

@@ -91,17 +91,22 @@ impl DriveUploadStore {
         }
     }
 
-    pub fn take_for_retry(&self, id: &str) -> Option<(String, PathBuf)> {
+    pub fn take_for_retry(&self, id: &str) -> Option<(String, String, PathBuf, bool)> {
         let mut list = self.entries.lock().ok()?;
         let pos = list.iter().position(|e| e.info.id == id)?;
         let entry = list.remove(pos);
-        Some((entry.info.room_id, entry.info.local_path))
+        Some((
+            entry.info.room_id,
+            entry.info.parent_id,
+            entry.info.local_path,
+            entry.info.share_to_chat,
+        ))
     }
 
     pub fn prune_synced(&self, synced_attachment_ids: &HashSet<String>) {
         if let Ok(mut list) = self.entries.lock() {
             list.retain(|e| {
-                if !matches!(e.info.phase, HubDriveUploadPhase::Done) {
+                if !e.info.share_to_chat || !matches!(e.info.phase, HubDriveUploadPhase::Done) {
                     return true;
                 }
                 match &e.info.attachment_id {

@@ -480,6 +480,8 @@ pub enum HubDriveUploadPhase {
 pub struct HubDriveUpload {
     pub id: String,
     pub room_id: String,
+    pub parent_id: String,
+    pub share_to_chat: bool,
     pub name: String,
     pub local_path: std::path::PathBuf,
     pub total_size: u64,
@@ -841,6 +843,8 @@ pub enum HubAction {
     DrivePickUpload,
     DriveUploadPaths(Vec<std::path::PathBuf>),
     DriveUploadDone {
+        upload_id: String,
+        room_id: String,
         name: String,
         result: Result<String, String>,
     },
@@ -856,7 +860,10 @@ pub enum HubAction {
     },
     DriveShareToChat(String),
     DriveSaveAttachment(i64),
-    DriveListingLoaded(Result<HubDriveListing, String>),
+    DriveListingLoaded {
+        serial: u64,
+        result: Result<HubDriveListing, String>,
+    },
     DriveOpDone(Result<String, String>),
     DrivePrivateRoomCreated(Result<(String, String, bool), String>),
     DriveChatFileUploaded {

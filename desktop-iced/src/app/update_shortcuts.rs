@@ -242,6 +242,9 @@ impl QuickAgentApp {
             self.hub.nes_overlay_open = false;
             self.hub.nes_overlay_stickers = false;
             return iced::widget::operation::focus(iced::widget::Id::new("nes-stage-unfocus"));
+        } else if self.hub.drive.open {
+            self.hub.drive.open = false;
+            self.hub.drive.renaming_id = None;
         } else if self.hub.room_menu_open {
             self.hub.room_menu_open = false;
             self.hub.room_menu_confirm = None;

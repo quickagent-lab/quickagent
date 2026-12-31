@@ -247,7 +247,25 @@ impl QuickAgentApp {
         let task = match msg {
             Message::Hub(action) => self.update_hub(action),
             Message::EmbeddedPlugin(em) => self.update_embedded_plugin(em),
-            Message::KeyShortcut(ShortcutKey::Escape) if self.hub.open => self.update_hub(HubAction::Close),
+            Message::KeyShortcut(ShortcutKey::Escape) if self.hub.open => {
+                if self.hub.drive.open {
+                    self.update_hub(HubAction::CloseRoomDrive)
+                } else if self.hub.room_menu_open {
+                    self.update_hub(HubAction::CloseRoomMenu)
+                } else if self.hub.msg_menu.is_some() {
+                    self.update_hub(HubAction::CloseMsgMenu)
+                } else if self.hub.avatar_picker_open {
+                    self.update_hub(HubAction::CloseAvatarPicker)
+                } else if self.hub.picker_open {
+                    self.update_hub(HubAction::ClosePicker)
+                } else if self.hub.search_open {
+                    self.update_hub(HubAction::CloseSearch)
+                } else if self.hub.favorites_open {
+                    self.update_hub(HubAction::CloseFavorites)
+                } else {
+                    self.update_hub(HubAction::Close)
+                }
+            }
             Message::KeyShortcut(_) if self.hub.open => Task::none(),
             Message::EventTree(action) => self.update_event_tree(action),
             Message::Weather(action) => self.update_weather(action),

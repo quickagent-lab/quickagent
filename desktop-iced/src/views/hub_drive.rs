@@ -21,7 +21,10 @@ use crate::{
 };
 use iced::{
     Alignment, Border, Color, Element, Length, Shadow, Vector,
-    widget::{button, column, container, opaque, row, scrollable, space, text, text_input},
+    widget::{
+        button, column, container, mouse_area, opaque, row, scrollable, space, stack, text,
+        text_input,
+    },
 };
 use quickagent_bridge::hub_local_db::DriveSyncRule;
 
@@ -183,7 +186,7 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
         )
         .padding([6, 12])
         .style(flat_button(brand, brand_deep, p.brand_ink, 8.0.into()))
-        .on_press_maybe((!d.busy).then_some(Message::Hub(A::DrivePickUpload))),
+        .on_press(Message::Hub(A::DrivePickUpload)),
         button(
             text(if d.sync_panel_open { "收起同步设置" } else { "同步策略" })
                 .size(11.6)
@@ -209,7 +212,29 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
     .align_y(Alignment::Center);
 
     // Breadcrumb + New Folder + Search bar
-    let mut crumbs = row![
+    let mut crumbs = row![].spacing(2).align_y(Alignment::Center);
+    if !d.current_parent.is_empty() && d.filter != HubDriveFilter::Trash {
+        let up_target = if d.listing.breadcrumbs.len() >= 2 {
+            d.listing.breadcrumbs[d.listing.breadcrumbs.len() - 2]
+                .id
+                .clone()
+        } else {
+            String::new()
+        };
+        crumbs = crumbs.push(
+            button(
+                text("← 返回上一级")
+                    .size(11.4)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([3, 8])
+            .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 6.0.into()))
+            .on_press(Message::Hub(A::DriveNavigate(up_target))),
+        );
+    }
+    crumbs = crumbs.push(
         button(
             text("根目录")
                 .size(11.8)
@@ -220,9 +245,7 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
         .padding([3, 7])
         .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink2, 6.0.into()))
         .on_press(Message::Hub(A::DriveNavigate(String::new()))),
-    ]
-    .spacing(2)
-    .align_y(Alignment::Center);
+    );
 
     for b in &d.listing.breadcrumbs {
         crumbs = crumbs.push(text("/").size(11.2).color(ink3)).push(
@@ -240,7 +263,14 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
     }
 
     let search_box = container(
-        text_input("搜索本群云盘文件…", &d.search)
+        text_input(
+            if is_private_drive {
+                "搜索私密云盘文件…"
+            } else {
+                "搜索本群云盘文件…"
+            },
+            &d.search,
+        )
             .size(12.0)
             .padding([5, 9])
             .style(borderless_input(p))
@@ -249,6 +279,13 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
     .width(Length::Fixed(180.0))
     .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into()));
 
+    let can_mkdir = !d.busy && !d.new_folder_name.trim().is_empty();
+    let mkdir_fg = if can_mkdir { brand_deep } else { rgba(p.ink_4) };
+    let mkdir_bg = if can_mkdir {
+        p.brand_mist
+    } else {
+        p.bg_tint_solid
+    };
     let mkdir_box = row![
         container(
             text_input("新建文件夹名称…", &d.new_folder_name)
@@ -262,28 +299,30 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
         .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
         button(
             row![
-                ui_icon(UiIcon::Plus, 11.5, brand_deep),
+                ui_icon(UiIcon::Plus, 11.5, mkdir_fg),
                 text("新建")
                     .size(11.4)
                     .font(semibold_font())
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
+                    .color(mkdir_fg),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
         )
         .padding([5, 9])
-        .style(flat_button(p.brand_mist, p.bg_tint_solid, brand_deep, 8.0.into()))
-        .on_press_maybe(
-            (!d.busy && !d.new_folder_name.trim().is_empty())
-                .then_some(Message::Hub(A::DriveCreateFolder)),
-        ),
+        .style(flat_button(
+            mkdir_bg,
+            if can_mkdir { p.brand_soft } else { p.bg_tint_solid },
+            mkdir_fg,
+            8.0.into(),
+        ))
+        .on_press_maybe(can_mkdir.then_some(Message::Hub(A::DriveCreateFolder))),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
-    let filter_bar = row![
+    let mut filter_bar = row![
         filter_pill("全部", HubDriveFilter::All, d.filter, p),
         filter_pill("文件夹", HubDriveFilter::Folders, d.filter, p),
         filter_pill("文档代码", HubDriveFilter::Docs, d.filter, p),
@@ -291,11 +330,13 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
         filter_pill("音视频", HubDriveFilter::Media, d.filter, p),
         filter_pill("回收站", HubDriveFilter::Trash, d.filter, p),
         space::horizontal(),
-        mkdir_box,
-        search_box,
     ]
     .spacing(4)
     .align_y(Alignment::Center);
+    if d.filter != HubDriveFilter::Trash {
+        filter_bar = filter_bar.push(mkdir_box);
+    }
+    filter_bar = filter_bar.push(search_box);
 
     let mut body_col = column![
         row![
@@ -358,21 +399,38 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
             }
         }
 
+        let archive_row: Element<'a, Message> = if is_private_drive {
+            row![
+                ui_icon(UiIcon::Check, 12.0, brand_deep),
+                text("私密云盘默认自动归档所有聊天附件（零拷贝秒存，与聊天面板双向同步）")
+                    .size(11.6)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                text("自动归档本群聊天附件（零拷贝秒存）：")
+                    .size(11.8)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                toggle_chip("图片", rule.auto_images, 0, p),
+                toggle_chip("视频", rule.auto_videos, 1, p),
+                toggle_chip("音频", rule.auto_audios, 2, p),
+                toggle_chip("文档", rule.auto_files, 3, p),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
         let sync_box = container(
             column![
-                row![
-                    text("自动归档本群聊天附件（零拷贝秒存）：")
-                        .size(11.8)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                    toggle_chip("图片", rule.auto_images, 0, p),
-                    toggle_chip("视频", rule.auto_videos, 1, p),
-                    toggle_chip("音频", rule.auto_audios, 2, p),
-                    toggle_chip("文档", rule.auto_files, 3, p),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
+                archive_row,
                 hairline_h(p),
                 row![
                     text("绑定本机同步目录")
@@ -467,6 +525,63 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
         );
     }
 
+    // Active / failed Drive modal uploads for this room (persist across close/reopen!)
+    let current_uploads: Vec<&HubDriveUpload> = h
+        .drive_uploads
+        .iter()
+        .filter(|u| {
+            !u.share_to_chat
+                && u.room_id == room_id
+                && u.parent_id == d.current_parent
+                && d.filter != HubDriveFilter::Trash
+        })
+        .collect();
+    let other_folder_uploads: Vec<&HubDriveUpload> = h
+        .drive_uploads
+        .iter()
+        .filter(|u| {
+            !u.share_to_chat
+                && u.room_id == room_id
+                && (u.parent_id != d.current_parent || d.filter == HubDriveFilter::Trash)
+        })
+        .collect();
+
+    if let Some(first_other) = other_folder_uploads.first() {
+        let jump_parent = first_other.parent_id.clone();
+        body_col = body_col.push(
+            container(
+                row![
+                    leaf_dot(6.5, brand),
+                    text(format!(
+                        "其他目录有 {} 个文件正在上传或待重试（{}）",
+                        other_folder_uploads.len(),
+                        first_other.name
+                    ))
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+                    space::horizontal(),
+                    button(
+                        text("跳转查看")
+                            .size(11.2)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([3, 9])
+                    .style(flat_button(p.bg_paper, p.brand_soft, brand_deep, 6.0.into()))
+                    .on_press(Message::Hub(A::DriveNavigate(jump_parent))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 12])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.brand_mist, 8.0.into())),
+        );
+    }
+
     // File & Folder table rows using crisp Material icons
     let visible: Vec<&HubDriveNode> = d
         .listing
@@ -476,13 +591,155 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
         .collect();
 
     let mut list_col = column![].spacing(4);
-    if visible.is_empty() {
-        let empty_msg = if d.filter == HubDriveFilter::Trash {
+    for up in &current_uploads {
+        let pct = if up.total_size == 0 {
+            0.0
+        } else {
+            (up.transferred as f32 / up.total_size as f32).clamp(0.0, 1.0)
+        };
+        let pct_int = (pct * 100.0).round() as u32;
+        let is_failed = matches!(up.phase, HubDriveUploadPhase::Failed(_));
+        let status_txt = match &up.phase {
+            HubDriveUploadPhase::Hashing => format!(
+                "正在校验哈希 · {pct_int}% ({} / {})",
+                format_bytes(up.transferred),
+                format_bytes(up.total_size)
+            ),
+            HubDriveUploadPhase::Uploading => {
+                let prefix = if up.resumed { "断点续传中" } else { "正在上传" };
+                if up.bytes_per_sec > 0 {
+                    format!(
+                        "{prefix} · {pct_int}% · {} / {} · {}/s",
+                        format_bytes(up.transferred),
+                        format_bytes(up.total_size),
+                        format_bytes(up.bytes_per_sec),
+                    )
+                } else {
+                    format!(
+                        "{prefix} · {pct_int}% · {} / {}",
+                        format_bytes(up.transferred),
+                        format_bytes(up.total_size),
+                    )
+                }
+            }
+            HubDriveUploadPhase::Finalizing | HubDriveUploadPhase::Done => {
+                if up.instant {
+                    "秒传完成 · 正在刷新列表…".to_owned()
+                } else {
+                    "100% · 正在写入云盘…".to_owned()
+                }
+            }
+            HubDriveUploadPhase::Failed(err) => format!("上传失败：{err}"),
+        };
+
+        let mut mid_col = column![
+            row![
+                text(&up.name)
+                    .size(12.6)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                space::horizontal(),
+                text(format_bytes(up.total_size)).size(10.8).color(ink3),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(status_txt)
+                .size(11.0)
+                .shaping(text::Shaping::Advanced)
+                .color(if is_failed { coral } else { brand_deep }),
+        ]
+        .spacing(4)
+        .width(Length::Fill);
+
+        if !is_failed {
+            let filled_w = match up.phase {
+                HubDriveUploadPhase::Finalizing | HubDriveUploadPhase::Done => 380.0,
+                _ => (380.0 * pct).max(8.0),
+            };
+            mid_col = mid_col.push(
+                container(
+                    container(space())
+                        .width(Length::Fixed(filled_w))
+                        .height(Length::Fixed(5.0))
+                        .style(move |_| flat_surface(brand, 999.0.into())),
+                )
+                .width(Length::Fixed(380.0))
+                .height(Length::Fixed(5.0))
+                .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+            );
+        }
+
+        let mut up_actions = row![].spacing(6).align_y(Alignment::Center);
+        if is_failed {
+            up_actions = up_actions
+                .push(
+                    button(
+                        text("重试")
+                            .size(11.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([4, 9])
+                    .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 6.0.into()))
+                    .on_press(Message::Hub(A::DriveUploadRetry(up.id.clone()))),
+                )
+                .push(
+                    button(
+                        text("关闭")
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    )
+                    .padding([4, 8])
+                    .style(flat_button(Color::TRANSPARENT, p.bg_paper, ink3, 6.0.into()))
+                    .on_press(Message::Hub(A::DriveUploadCancel(up.id.clone()))),
+                );
+        } else if matches!(
+            up.phase,
+            HubDriveUploadPhase::Hashing | HubDriveUploadPhase::Uploading
+        ) {
+            up_actions = up_actions.push(
+                button(
+                    text("取消")
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(coral),
+                )
+                .padding([4, 9])
+                .style(flat_button(p.coral_soft, p.coral_soft, coral, 6.0.into()))
+                .on_press(Message::Hub(A::DriveUploadCancel(up.id.clone()))),
+            );
+        }
+
+        list_col = list_col.push(
+            container(
+                row![
+                    crate::views::hub_msg_menu::hub_file_type_icon(&up.name, 26.0),
+                    mid_col,
+                    up_actions,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([9, 12])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(if is_failed { p.coral_soft } else { p.brand_mist }, 9.0.into())),
+        );
+    }
+
+    if visible.is_empty() && current_uploads.is_empty() {
+        let empty_msg = if d.loading {
+            "正在加载云盘目录…"
+        } else if d.filter == HubDriveFilter::Trash {
             "回收站为空"
         } else if !d.search.trim().is_empty() {
             "未找到匹配的云盘文件"
         } else {
-            "当前目录暂无文件，点击右上角「上传文件」或在聊天右键「转存到云盘」即可秒存。"
+            "当前目录暂无文件，点击右上角「上传文件」或直接拖入文件即可上传。"
         };
         list_col = list_col.push(
             container(
@@ -605,7 +862,7 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
                     actions = actions
                         .push(
                             button(
-                                text("发到群聊")
+                                text(if is_private_drive { "发到聊天" } else { "发到群聊" })
                                     .size(11.0)
                                     .font(semibold_font())
                                     .shaping(text::Shaping::Advanced)
@@ -676,11 +933,59 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
         }
     }
 
+    let list_h = if d.sync_panel_open { 260.0 } else { 420.0 };
     let list_scroll = scrollable(list_col)
-        .height(Length::Fixed(if d.sync_panel_open { 260.0 } else { 420.0 }))
+        .height(Length::Fixed(list_h))
         .width(Length::Fill);
 
-    body_col = body_col.push(hairline_h(p)).push(list_scroll);
+    let mut list_layers = stack![list_scroll]
+        .width(Length::Fill)
+        .height(Length::Fixed(list_h));
+    if h.file_drag_hover {
+        let drop_bg = if dark {
+            Color::from_rgba(0.11, 0.19, 0.16, 0.90)
+        } else {
+            Color::from_rgba(0.92, 0.98, 0.95, 0.92)
+        };
+        list_layers = list_layers.push(
+            container(
+                container(
+                    column![
+                        ui_icon(UiIcon::CloudCheck, 28.0, brand),
+                        text("松开鼠标，立即上传到当前云盘目录")
+                            .size(13.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                        text("支持多文件并发上传、8 MiB 分片断点续传与秒传")
+                            .size(11.2)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(drop_bg.into()),
+                    border: Border {
+                        color: brand,
+                        width: 2.0,
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .height(Length::Fill),
+        );
+    }
+
+    body_col = body_col.push(hairline_h(p)).push(list_layers);
 
     let modal_card = opaque(
         container(
@@ -696,14 +1001,17 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
     );
 
     Some(
-        container(modal_card)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(24)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| flat_surface(scrim, 0.0.into()))
-            .into(),
+        mouse_area(
+            container(modal_card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| flat_surface(scrim, 0.0.into())),
+        )
+        .on_press(Message::Hub(A::CloseRoomDrive))
+        .into(),
     )
 }
 
