@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! TypeScript syntax support for the resumable JS/TS VM.
 //!
 //! Parses standard ES2023+ first (preserving 100% JS conformance) and falls back

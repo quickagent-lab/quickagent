@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Yield keeps its ordinary continuation plus an abrupt-return continuation.
 //! Return uses the same finally lowering as a source-level return statement.
 use super::*;

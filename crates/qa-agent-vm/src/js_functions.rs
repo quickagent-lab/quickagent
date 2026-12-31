@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Function intrinsics and receiver-aware method values. Prototype/descriptors
 //! are a later stage; these are the methods already implemented by the VM.
 use super::heap::{Heap, HeapNode, VmValue};

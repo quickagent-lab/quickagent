@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Pure path, URL, base64, YAML and read-only environment operations for the
 //! flow runtime; no process or filesystem access.
 use anyhow::{Context, Result, bail, ensure};

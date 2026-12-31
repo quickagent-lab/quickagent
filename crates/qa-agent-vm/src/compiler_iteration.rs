@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Iteration uses ordinary resumable calls and the existing finally machinery.
 use super::*;
 use swc_ecma_visit::{VisitMut, VisitMutWith};

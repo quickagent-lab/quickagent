@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! VM segment execution loop (`drive_vm_segment`) and `@virtual` call spec builder.
 //!
 //! Proxies host tool traps via `ToolExecutor`, resolves `require()`

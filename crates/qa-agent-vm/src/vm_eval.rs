@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Expression evaluation over identity-bearing VM values, following the
 //! ECMAScript operator and property-access semantics.
 use super::{

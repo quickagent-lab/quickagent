@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 impl Runtime {
     /// A frame for `name` with its own environment below `parent`: parameters,
     /// hoisted vars (undefined) and top-level let/const (in their dead zone).

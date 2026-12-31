@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Serializable identity-bearing values and lexical environments for the
 //! JavaScript-subset interpreter. Closures are not yet connected to execution.
 use anyhow::{Context, Result, bail, ensure};

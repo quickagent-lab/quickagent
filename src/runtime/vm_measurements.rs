@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Low-memory test entry: the real VM/compiler source, without the desktop,
 //! HTTP service or model providers. No host execution methods are installed.
 #![allow(dead_code,unused_imports)]

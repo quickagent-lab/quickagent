@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 #[test]
 fn older_runtime_snapshots_without_promise_state_remain_readable() {
     let mut r = runtime("function main(){io.read({path:'input'});return 42;}");

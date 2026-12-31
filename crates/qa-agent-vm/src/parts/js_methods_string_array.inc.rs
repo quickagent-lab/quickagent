@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 fn string_method(heap: &mut Heap, text: &str, name: &str, args: &[VmValue]) -> Result<VmValue> {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();

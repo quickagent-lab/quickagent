@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Lift property reads into durable calls, including reads introduced by
 //! destructuring and method-reference lowering. No getter runs in eval().
 use super::*;

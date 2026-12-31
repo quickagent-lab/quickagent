@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Built-in methods and global functions over VM values, following the
 //! ECMAScript algorithms. Strings are indexed by Unicode scalar values (a
 //! documented difference from UTF-16 code units); everything else matches the

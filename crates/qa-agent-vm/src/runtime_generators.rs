@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! A generator is a heap identity plus durable suspended VM frames. Resuming
 //! never replays its source or recreates parameter/closure environments.
 use super::*;

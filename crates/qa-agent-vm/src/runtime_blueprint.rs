@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Blueprint preload uses ordinary VM segments, but never dispatches host actions.
 use super::{Runtime, State};
 use crate::libraries::Libraries;

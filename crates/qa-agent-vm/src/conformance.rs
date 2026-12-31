@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Opt-in test262 and model-source measurements. No model or host effects run.
 //! Minimal assertion hooks exist only in the test binary, never production.
 use super::heap::{Heap, HeapId, HeapNode, VmValue};

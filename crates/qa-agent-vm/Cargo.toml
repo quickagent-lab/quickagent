@@ -4,6 +4,8 @@ version = "0.2.1"
 edition = "2024"
 authors = ["hahaliangchen"]
 license = "Apache-2.0"
+repository = "https://github.com/quickagent-lab/quickagent"
+homepage = "https://github.com/quickagent-lab/quickagent"
 description = "Resumable JavaScript/TypeScript execution VM for QuickAgent orchestration"
 
 [dependencies]

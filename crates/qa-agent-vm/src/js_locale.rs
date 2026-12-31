@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! ICU collation. Only normalized primitive options reach this module; getters
 //! and user coercions run in the prelude's durable VM frames.
 use super::heap::{Heap, VmValue};

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! ECMAScript value conversions over VM values: ToString, ToNumber,
 //! ToPrimitive and loose equality. Each follows the specification algorithm
 //! for the value kinds this runtime has; nothing is approximated through JSON.

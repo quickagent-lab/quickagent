@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Classes lower to ordinary durable closures. Home objects and constructor
 //! initialization live in the heap/runtime, never in a host closure.
 use super::*;

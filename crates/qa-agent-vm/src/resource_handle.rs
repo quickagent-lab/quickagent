@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Built-in zero-I/O paging methods for Lazy Resource Handle objects
 //! (`io.read` / `io.read_lines` / `io.read_chunk` / `process.run` outputs):
 //! - `.slice(startLine, endLine?)` or multi-range `.slice([[s1, e1], [s2, e2]])`

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Date values live in Heap's side map. UTC arithmetic covers all of TimeClip;
 //! chrono supplies the clock and the host's local timezone, without JS callbacks.
 use super::heap::{Heap, HeapId, JsNumber, VmValue};

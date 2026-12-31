@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Symbol identity and collision-free property storage keys. All user strings
 //! starting with NUL are escaped, so none can alias the Symbol namespace.
 use super::*;

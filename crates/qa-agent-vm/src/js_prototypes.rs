@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Serializable intrinsic objects and ordinary [[Prototype]] links. Public
 //! property descriptors/accessors live in js_descriptors and Runtime frames.
 use super::*;

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Durable ordinary property attributes. User code is invoked by Runtime,
 //! never by the heap's synchronous lookup/validation operations.
 use super::*;

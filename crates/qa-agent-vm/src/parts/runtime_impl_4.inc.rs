@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 impl Runtime {
     /// Dispatch virtual calls already issued by JS while preserving serial effects.
     pub fn next_concurrent(&mut self) -> ConcurrentState {

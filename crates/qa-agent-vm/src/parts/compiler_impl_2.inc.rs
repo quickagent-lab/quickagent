@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 impl Compiler {
     fn lower_inner(&mut self, e: &ast::Expr) -> Result<Expr> {
         self.reject_unawaited_operands(e)?;

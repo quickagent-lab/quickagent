@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! A resumable JavaScript runtime for executable orchestration.
 //! SWC compiles it to serializable control flow; effects use the normal host tools.
 mod builtins;

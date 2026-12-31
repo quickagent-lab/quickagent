@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 //! Static source libraries bind to real tools, never to guessed operations.
 use super::*;
 use std::collections::BTreeSet;

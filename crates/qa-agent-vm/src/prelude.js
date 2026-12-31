@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 // Internal resumable implementations. The receiver and callback are ordinary
 // VM values so calls and captured environments survive host suspension.
 function $$collectionForEach(collection, callback, thisArg) {

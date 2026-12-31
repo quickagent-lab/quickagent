@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 #[test]
 fn binary_chains_compile_and_run_on_a_runtime_worker_stack() {
     std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(|| {

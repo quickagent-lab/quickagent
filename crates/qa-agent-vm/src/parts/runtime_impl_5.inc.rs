@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hahaliangchen (QuickAgent)
+// SPDX-License-Identifier: Apache-2.0
+// Original repository: https://github.com/quickagent-lab/quickagent
+
 impl Runtime {
     fn collection_failed(&mut self, error: anyhow::Error) -> State {
         self.finished = true;
