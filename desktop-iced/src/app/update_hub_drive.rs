@@ -31,6 +31,11 @@ pub(crate) struct HubDriveState {
     pub rename_input: String,
     pub status_note: Option<String>,
     pub listing: HubDriveListing,
+    pub downloading: std::collections::HashSet<String>,
+}
+
+pub(crate) fn drive_download_key(node_id: &str) -> String {
+    format!("drv:{node_id}")
 }
 
 fn hub_drive_db_path() -> PathBuf {
@@ -55,6 +60,46 @@ impl QuickAgentApp {
         };
         if let Some(rule) = self.hub.drive_sync_rules.get(room_id) {
             save_drive_sync_rule(&hub_drive_db_path(), &dev.server, &dev.id, rule);
+        }
+    }
+
+    fn hub_drive_download_dir(&self) -> PathBuf {
+        if !self.state.download_dir.trim().is_empty() {
+            PathBuf::from(strip_verbatim_prefix(self.state.download_dir.trim()))
+        } else {
+            desktop_data_dir().join("hub-drive-downloads")
+        }
+    }
+
+    fn seed_partial_drive_downloads(&mut self) {
+        let base_dir = self.hub_drive_download_dir();
+        let mut changed = false;
+        for node in &self.hub.drive.listing.nodes {
+            if node.is_dir || self.hub.drive.downloading.contains(&node.id) {
+                continue;
+            }
+            let safe_name = node
+                .name
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("download.bin");
+            let part = base_dir.join(format!("{safe_name}.qapart"));
+            if let Ok(m) = std::fs::metadata(&part)
+                && m.is_file()
+                && m.len() > 0
+            {
+                let key = drive_download_key(&node.id);
+                if self
+                    .hub
+                    .download_store
+                    .seed_paused_if_absent(&key, &node.name, node.size, m.len())
+                {
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.hub.downloads = self.hub.download_store.snapshot();
         }
     }
 
@@ -650,29 +695,75 @@ impl QuickAgentApp {
                 let Some(dev) = self.hub.device.clone() else {
                     return Task::none();
                 };
-                let base_dir = if !self.state.download_dir.trim().is_empty() {
-                    PathBuf::from(strip_verbatim_prefix(self.state.download_dir.trim()))
-                } else {
-                    desktop_data_dir().join("hub-drive-downloads")
-                };
+                if self.hub.drive.downloading.contains(&node_id) {
+                    return Task::none();
+                }
+                let base_dir = self.hub_drive_download_dir();
                 let safe_name = name
                     .rsplit(['/', '\\'])
                     .next()
                     .unwrap_or("download.bin")
                     .to_owned();
                 let dest = base_dir.join(&safe_name);
-                self.hub.drive.status_note = Some(format!("正在下载「{safe_name}」…"));
+                let expected_size = self
+                    .hub
+                    .drive
+                    .listing
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == node_id)
+                    .map(|n| n.size)
+                    .unwrap_or(0);
+                let part_path = base_dir.join(format!("{safe_name}.qapart"));
+                let existing_part = std::fs::metadata(&part_path)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                if open_after
+                    && existing_part == 0
+                    && let Ok(m) = std::fs::metadata(&dest)
+                    && m.is_file()
+                    && (expected_size == 0 || m.len() == expected_size)
+                {
+                    return self.open_hub_downloaded_file(&dest);
+                }
+                let key = drive_download_key(&node_id);
+                let pause = self.hub.download_store.start(
+                    &key,
+                    &safe_name,
+                    expected_size,
+                    existing_part,
+                    existing_part > 0,
+                );
+                self.hub.downloads = self.hub.download_store.snapshot();
+                self.hub.drive.downloading.insert(node_id.clone());
+                self.hub.drive.status_note = Some(if existing_part > 0 {
+                    format!("正在断点续传「{safe_name}」…")
+                } else {
+                    format!("正在下载「{safe_name}」…")
+                });
+                let store = self.hub.download_store.clone();
+                let nid = node_id.clone();
                 Task::perform(
                     async move {
                         let res = tokio::task::spawn_blocking(move || {
-                            hub_drive::download_drive_file(&dev.server, &dev.token, &node_id, &dest)
+                            hub_drive::download_drive_file_tracked(
+                                &dev.server,
+                                &dev.token,
+                                &nid,
+                                &dest,
+                                expected_size,
+                                Some((&store, &key, &pause)),
+                            )
                         })
                         .await
                         .unwrap_or_else(|e| Err(format!("下载失败：{e}")));
-                        (safe_name, open_after, res)
+                        (node_id, safe_name, open_after, res)
                     },
-                    |(name, open_after, result)| {
+                    |(node_id, name, open_after, result)| {
                         Message::Hub(A::DriveDownloadDone {
+                            node_id,
                             name,
                             open_after,
                             result,
@@ -680,24 +771,51 @@ impl QuickAgentApp {
                     },
                 )
             }
+            A::PauseDriveDownload(node_id) => {
+                let key = drive_download_key(&node_id);
+                self.hub.download_store.request_pause(&key);
+                self.hub.downloads = self.hub.download_store.snapshot();
+                Task::none()
+            }
             A::DriveDownloadDone {
+                node_id,
                 name,
                 open_after,
                 result,
-            } => match result {
-                Ok(path) => {
-                    let clean = strip_verbatim_prefix(&path.to_string_lossy());
-                    self.hub.drive.status_note = Some(format!("已下载到：{clean}"));
-                    if open_after {
-                        let _ = open_path_in_os(&path);
+            } => {
+                self.hub.drive.downloading.remove(&node_id);
+                let key = drive_download_key(&node_id);
+                match result {
+                    Ok(Some(path)) => {
+                        self.hub.download_store.remove(&key);
+                        self.hub.downloads = self.hub.download_store.snapshot();
+                        let clean = strip_verbatim_prefix(&path.to_string_lossy());
+                        self.hub.drive.status_note = Some(format!("已下载到：{clean}"));
+                        if open_after {
+                            let open_task = self.open_hub_downloaded_file(&path);
+                            return Task::batch([
+                                open_task,
+                                self.notify_toast(format!("已下载并打开：{name}"), false),
+                            ]);
+                        }
+                        self.notify_toast(format!("已下载：{name}"), false)
                     }
-                    self.notify_toast(format!("已下载：{name}"), false)
+                    Ok(None) => {
+                        self.hub.download_store.mark_paused(&key, None);
+                        self.hub.downloads = self.hub.download_store.snapshot();
+                        self.hub.drive.status_note = Some(format!(
+                            "已暂停下载「{name}」（已保留断点，点击继续可续传）"
+                        ));
+                        Task::none()
+                    }
+                    Err(e) => {
+                        self.hub.download_store.mark_failed(&key, e.clone());
+                        self.hub.downloads = self.hub.download_store.snapshot();
+                        self.hub.drive.status_note = Some(format!("下载失败：{e}"));
+                        self.notify_toast(e, true)
+                    }
                 }
-                Err(e) => {
-                    self.hub.drive.status_note = Some(format!("下载失败：{e}"));
-                    self.notify_toast(e, true)
-                }
-            },
+            }
             A::DriveShareToChat(node_id) => {
                 let Some(dev) = self.hub.device.clone() else {
                     return Task::none();
@@ -765,6 +883,7 @@ impl QuickAgentApp {
                     Ok(listing) => {
                         if listing.room_id == self.hub.selected {
                             self.hub.drive.listing = listing;
+                            self.seed_partial_drive_downloads();
                         }
                         Task::none()
                     }

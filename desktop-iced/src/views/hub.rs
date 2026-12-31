@@ -22,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
-enum BtnKind {
+pub(crate) enum BtnKind {
     Primary,
     Soft,
     Danger,
@@ -55,7 +55,7 @@ pub(crate) fn paper_shadow_style(p: Palette, radius: f32, y: f32, blur: f32) -> 
     }
 }
 
-fn btn<'a>(
+pub(crate) fn btn<'a>(
     label: impl Into<String>,
     icon: Option<UiIcon>,
     event: A,
@@ -185,7 +185,7 @@ fn avatar<'a>(name: &str, size: f32, active: bool, p: Palette) -> Element<'a, Me
 }
 
 /// Borderless elevated card — used sparingly only for actionable items (invitations, active code).
-fn elevated_card<'a>(
+pub(crate) fn elevated_card<'a>(
     content: impl Into<Element<'a, Message>>,
     p: Palette,
 ) -> Element<'a, Message> {
@@ -217,7 +217,7 @@ fn input_field<'a>(
         .into()
 }
 
-fn labeled_input<'a>(
+pub(crate) fn labeled_input<'a>(
     label: &'static str,
     hint: &'a str,
     value: &'a str,
@@ -259,170 +259,7 @@ fn format_mail_time(ms: i64) -> String {
     }
 }
 
-fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
-    let ready = !h.busy;
-    let ink1 = rgba(p.ink_1);
-    let ink2 = rgba(p.ink_2);
-    let ink3 = rgba(p.ink_3);
-    let brand = rgba(p.brand);
-
-    let header = row![
-        dock_icon(DockIcon::Hub, 34.0, brand),
-        column![
-            text("登录 QuickAgent Hub")
-                .size(17.0)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-            text("团队私聊、项目群协作与会议语音")
-                .size(12.0)
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
-        ]
-        .spacing(2),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-
-    let mut password_input = text_input("8–128 个字符", &h.password)
-        .secure(true)
-        .size(12.8)
-        .padding([8, 11])
-        .style(borderless_input(p));
-    if ready {
-        password_input = password_input
-            .on_input(|v| Message::Hub(A::Password(v)))
-            .on_submit(Message::Hub(A::Login));
-    }
-    let password_box = column![
-        text("密码")
-            .size(12.0)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink2),
-        container(password_input)
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
-    ]
-    .spacing(5)
-    .width(Length::Fill);
-
-    let enabled = ready
-        && !h.server.trim().is_empty()
-        && !h.name.trim().is_empty()
-        && !h.password.is_empty();
-
-    let login_btn = button(
-        container(
-            text("登录")
-                .size(13.2)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(if enabled { p.brand_ink } else { rgba(p.ink_4) }),
-        )
-        .width(Length::Fill)
-        .align_x(Alignment::Center),
-    )
-    .width(Length::FillPortion(2))
-    .padding([9, 14])
-    .style(flat_button(
-        if enabled { rgba(p.brand) } else { p.bg_tint_solid },
-        if enabled { rgba(p.brand_deep) } else { p.bg_tint_solid },
-        if enabled { p.brand_ink } else { rgba(p.ink_4) },
-        9.0.into(),
-    ))
-    .on_press_maybe(enabled.then_some(Message::Hub(A::Login)));
-
-    let register_btn = button(
-        container(
-            text("注册账号")
-                .size(12.8)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(if enabled { ink2 } else { rgba(p.ink_4) }),
-        )
-        .width(Length::Fill)
-        .align_x(Alignment::Center),
-    )
-    .width(Length::FillPortion(1))
-    .padding([9, 12])
-    .style(flat_button(
-        Color::TRANSPARENT,
-        if enabled { p.bg_tint_solid } else { Color::TRANSPARENT },
-        if enabled { ink1 } else { rgba(p.ink_4) },
-        9.0.into(),
-    ))
-    .on_press_maybe(enabled.then_some(Message::Hub(A::Register)));
-
-    let mut form = column![
-        header,
-        hairline_h(p),
-        text("公网地址必须使用 https:// 加密连接（仅内网或 VPN 允许 http://）。")
-            .size(11.8)
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
-        labeled_input(
-            "服务器地址",
-            "例如 https://hub.example.com 或内网 http://10.8.0.1:41201",
-            &h.server,
-            A::Server,
-            ready,
-            p,
-        ),
-        labeled_input(
-            "账号",
-            "1–32 个汉字、字母、数字或 ._-",
-            &h.name,
-            A::Name,
-            ready,
-            p,
-        ),
-        password_box,
-        labeled_input(
-            "邀请码（公网注册必填，登录留空）",
-            "由 Hub 管理员提供的邀请码",
-            &h.invite_code,
-            A::InviteCode,
-            ready,
-            p,
-        ),
-        row![login_btn, register_btn]
-            .spacing(10)
-            .align_y(Alignment::Center),
-    ]
-    .spacing(13);
-
-    if let Some(server) = h.legacy_server() {
-        form = form.push(elevated_card(
-            column![
-                text(format!(
-                    "检测到旧版记录，在原服务器 {server} 设置新账号和密码即可升级保留历史。"
-                ))
-                .size(12.0)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-                btn(
-                    "升级旧账号",
-                    Some(UiIcon::ArrowUp),
-                    A::Upgrade,
-                    enabled && h.can_upgrade(),
-                    BtnKind::Soft,
-                    p,
-                ),
-            ]
-            .spacing(8),
-            p,
-        ));
-    }
-
-    if let Some(banner) = status_banner(h, p) {
-        form = form.push(banner);
-    }
-
-    form.into()
-}
-
-fn status_banner(h: &Hub, p: Palette) -> Option<Element<'_, Message>> {
+pub(crate) fn status_banner(h: &Hub, p: Palette) -> Option<Element<'_, Message>> {
     if h.busy {
         Some(
             row![
@@ -1957,7 +1794,7 @@ pub(crate) fn page(h: &Hub, p: Palette) -> Element<'_, Message> {
         }
         layers.into()
     } else {
-        let login_card = container(view_login(h, p))
+        let login_card = container(crate::views::hub_login::view_login(h, p))
             .padding(28)
             .max_width(440.0)
             .width(Length::Fill)

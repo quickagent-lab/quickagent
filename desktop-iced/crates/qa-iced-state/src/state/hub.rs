@@ -8,6 +8,14 @@ pub struct HubDevice {
     pub token: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct HubSavedProfile {
+    pub server: String,
+    pub name: String,
+    #[serde(default)]
+    pub password: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HubShareMode {
@@ -495,6 +503,24 @@ pub struct HubDriveUpload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubDownloadPhase {
+    Downloading,
+    Paused,
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct HubDownload {
+    pub key: String,
+    pub name: String,
+    pub total_size: u64,
+    pub downloaded: u64,
+    pub bytes_per_sec: u64,
+    pub resumed: bool,
+    pub phase: HubDownloadPhase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubLiveTransferStatus {
     Waiting,
     Transferring,
@@ -615,6 +641,9 @@ pub enum HubAction {
     Name(String),
     Password(String),
     InviteCode(String),
+    ToggleRememberLogin,
+    SelectSavedProfile(usize),
+    RemoveSavedProfile(usize),
     Login,
     Register,
     Upgrade,
@@ -853,10 +882,12 @@ pub enum HubAction {
         name: String,
         open_after: bool,
     },
+    PauseDriveDownload(String),
     DriveDownloadDone {
+        node_id: String,
         name: String,
         open_after: bool,
-        result: Result<std::path::PathBuf, String>,
+        result: Result<Option<std::path::PathBuf>, String>,
     },
     DriveShareToChat(String),
     DriveSaveAttachment(i64),
@@ -937,10 +968,14 @@ pub enum HubAction {
         name: String,
         open_after: bool,
     },
+    PauseAttachmentDownload(String),
+    DownloadPoll,
+    OpenAttachmentExternal(i64),
+    RevealAttachmentInOs(i64),
     AttachmentFetched {
         id: String,
         name: String,
-        result: Result<std::path::PathBuf, String>,
+        result: Result<Option<std::path::PathBuf>, String>,
         open_after: bool,
     },
     PreviewImage {

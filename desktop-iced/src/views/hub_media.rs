@@ -8,8 +8,8 @@ use crate::{
     app::Hub,
     icons::{UiIcon, ui_icon},
     state::{
-        HubAction as A, HubAttachmentMeta, HubLiveFileMeta, HubLiveTransferStatus, HubMail,
-        HubPickerTab, Message,
+        HubAction as A, HubAttachmentMeta, HubDownloadPhase, HubLiveFileMeta,
+        HubLiveTransferStatus, HubMail, HubPickerTab, Message,
     },
     theme::*,
     views::{
@@ -333,71 +333,243 @@ pub fn view_media_message<'a>(
         );
     }
 
-    // 3. TIM Pure-Paper file card (borderless soft shadow + one-click download/open)
+    // 3. TIM Pure-Paper file card (borderless soft shadow + progress bar + pause/resume + in-app open)
     if mail.kind == "file"
         && let Some(meta) = parse_attachment_meta(mail)
     {
         let downloaded = h.media_cache.contains_key(&meta.id);
         let fetching = h.media_fetching.contains(&meta.id);
-        let action_label = if fetching {
-            "下载中…"
-        } else if downloaded {
-            "打开文件"
-        } else {
-            "下载并打开"
-        };
+        let dl = (!downloaded).then(|| h.downloads.get(&meta.id)).flatten();
+        let coral = rgba(p.coral);
         let badge = crate::views::hub_msg_menu::hub_file_type_icon(&meta.name, 34.0);
 
-        let card = container(
-            row![
-                badge,
-                column![
-                    text(meta.name.clone())
-                        .size(13.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                    text(format_bytes(meta.size))
-                        .size(11.0)
-                        .color(ink3),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
+        let action_btn: Element<'a, Message> = if fetching {
+            let pausing = dl.is_some_and(|d| matches!(d.phase, HubDownloadPhase::Paused));
+            if pausing {
                 button(
-                    text(action_label)
+                    text("暂停中…")
                         .size(11.5)
                         .font(semibold_font())
                         .wrapping(text::Wrapping::None)
                         .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
+                        .color(ink3),
                 )
                 .padding([6, 11])
-                .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 8.0.into()))
-                .on_press_maybe((!fetching).then_some(Message::Hub(A::FetchAttachment {
-                    id: meta.id.clone(),
-                    name: meta.name.clone(),
-                    open_after: true,
-                }))),
+                .style(flat_button(p.bg_tint_solid, p.bg_tint_solid, ink3, 8.0.into()))
+                .into()
+            } else {
+                button(
+                    text("暂停")
+                        .size(11.5)
+                        .font(semibold_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(coral),
+                )
+                .padding([6, 11])
+                .style(flat_button(p.coral_soft, p.coral_soft, coral, 8.0.into()))
+                .on_press(Message::Hub(A::PauseAttachmentDownload(meta.id.clone())))
+                .into()
+            }
+        } else if downloaded {
+            button(
+                text("打开文件")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([6, 11])
+            .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 8.0.into()))
+            .on_press(Message::Hub(A::FetchAttachment {
+                id: meta.id.clone(),
+                name: meta.name.clone(),
+                open_after: true,
+            }))
+            .into()
+        } else if let Some(d) = dl {
+            let (lbl, primary) = match &d.phase {
+                HubDownloadPhase::Paused => ("继续下载", true),
+                HubDownloadPhase::Failed(_) if d.downloaded > 0 => ("继续下载", true),
+                HubDownloadPhase::Failed(_) => ("重试下载", false),
+                HubDownloadPhase::Downloading => ("暂停", false),
+            };
+            button(
+                text(lbl)
+                    .size(11.5)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if primary { p.brand_ink } else { brand_deep }),
+            )
+            .padding([6, 11])
+            .style(if primary {
+                flat_button(brand, brand_deep, p.brand_ink, 8.0.into())
+            } else {
+                flat_button(p.brand_mist, p.brand_soft, brand_deep, 8.0.into())
+            })
+            .on_press(Message::Hub(A::FetchAttachment {
+                id: meta.id.clone(),
+                name: meta.name.clone(),
+                open_after: true,
+            }))
+            .into()
+        } else {
+            button(
+                text("下载并打开")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([6, 11])
+            .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 8.0.into()))
+            .on_press(Message::Hub(A::FetchAttachment {
+                id: meta.id.clone(),
+                name: meta.name.clone(),
+                open_after: true,
+            }))
+            .into()
+        };
+
+        let subtitle = if downloaded {
+            format!("{} · 已下载", format_bytes(meta.size))
+        } else {
+            format_bytes(meta.size)
+        };
+
+        let top_row = row![
+            badge,
+            column![
+                text(meta.name.clone())
+                    .size(13.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                text(subtitle)
+                    .size(11.0)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
             ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        )
-        .padding([11, 14])
-        .width(Length::Fixed(336.0))
-        .style(move |_| container::Style {
-            background: Some((if own { p.bg_user } else if dark { p.bg_tint_solid } else { p.bg_paper }).into()),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 12.0.into(),
-            },
-            shadow: Shadow {
-                color: Color::from_rgba(0.05, 0.09, 0.14, if dark { 0.30 } else { 0.075 }),
-                offset: Vector::new(0.0, 2.0),
-                blur_radius: 10.0,
-            },
-            ..Default::default()
-        });
+            .spacing(2)
+            .width(Length::Fill),
+            action_btn,
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+
+        let mut card_col = column![top_row].spacing(8);
+
+        if let Some(d) = dl {
+            let total = if d.total_size > 0 {
+                d.total_size
+            } else {
+                meta.size
+            };
+            let pct = if total > 0 {
+                (d.downloaded as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let pct_int = (pct * 100.0).round() as u32;
+            let bar_w = 334.0;
+            let show_bar = matches!(d.phase, HubDownloadPhase::Downloading | HubDownloadPhase::Paused)
+                || d.downloaded > 0;
+            if show_bar {
+                let min_fill = if matches!(d.phase, HubDownloadPhase::Downloading) || d.downloaded > 0 {
+                    6.0
+                } else {
+                    0.0
+                };
+                let filled_w = (bar_w * pct).max(min_fill);
+                let fill_color = match &d.phase {
+                    HubDownloadPhase::Downloading => brand,
+                    HubDownloadPhase::Paused => rgba(p.brand_deep),
+                    HubDownloadPhase::Failed(_) => coral,
+                };
+                let track_color = if own && !dark {
+                    p.bg_paper
+                } else {
+                    p.bg_tint_solid
+                };
+                card_col = card_col.push(
+                    container(
+                        container(space())
+                            .width(Length::Fixed(filled_w))
+                            .height(Length::Fixed(5.5))
+                            .style(move |_| flat_surface(fill_color, 999.0.into())),
+                    )
+                    .width(Length::Fixed(bar_w))
+                    .height(Length::Fixed(5.5))
+                    .style(move |_| flat_surface(track_color, 999.0.into())),
+                );
+            }
+
+            let (status_txt, status_color) = match &d.phase {
+                HubDownloadPhase::Downloading => {
+                    let prefix = if d.resumed { "断点续传" } else { "下载中" };
+                    let txt = if total > 0 && d.bytes_per_sec > 0 {
+                        format!(
+                            "{prefix} · {pct_int}% · {} / {} · {}/s",
+                            format_bytes(d.downloaded),
+                            format_bytes(total),
+                            format_bytes(d.bytes_per_sec),
+                        )
+                    } else if total > 0 && d.downloaded > 0 {
+                        format!(
+                            "{prefix} · {pct_int}% · {} / {}",
+                            format_bytes(d.downloaded),
+                            format_bytes(total),
+                        )
+                    } else if d.downloaded > 0 {
+                        format!("{prefix} · 已下载 {}", format_bytes(d.downloaded))
+                    } else {
+                        "正在连接服务器…".to_owned()
+                    };
+                    (txt, brand_deep)
+                }
+                HubDownloadPhase::Paused => {
+                    let txt = if total > 0 {
+                        format!(
+                            "已暂停 · {pct_int}%（{} / {}）· 支持断点续传",
+                            format_bytes(d.downloaded),
+                            format_bytes(total),
+                        )
+                    } else {
+                        format!("已暂停 · 已下载 {} · 支持断点续传", format_bytes(d.downloaded))
+                    };
+                    (txt, ink2)
+                }
+                HubDownloadPhase::Failed(err) => (err.clone(), coral),
+            };
+
+            card_col = card_col.push(
+                text(status_txt)
+                    .size(11.0)
+                    .shaping(text::Shaping::Advanced)
+                    .color(status_color),
+            );
+        }
+
+        let card = container(card_col)
+            .padding([11, 14])
+            .width(Length::Fixed(362.0))
+            .style(move |_| container::Style {
+                background: Some((if own { p.bg_user } else if dark { p.bg_tint_solid } else { p.bg_paper }).into()),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 12.0.into(),
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.05, 0.09, 0.14, if dark { 0.30 } else { 0.075 }),
+                    offset: Vector::new(0.0, 2.0),
+                    blur_radius: 10.0,
+                },
+                ..Default::default()
+            });
 
         return Some(
             mouse_area(card)

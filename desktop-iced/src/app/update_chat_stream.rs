@@ -344,8 +344,11 @@ impl QuickAgentApp {
                             title: attachment.name, subtitle: "消息附件图片".into(), path, task_id: Some(task_id),
                         }] });
                     }
+                    if let Some(task) = self.try_open_in_builtin_studio(&path) {
+                        return task;
+                    }
                     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
-                    let displayable = matches!(extension.as_str(), "txt" | "md" | "csv" | "json" | "pdf" | "docx" | "xlsx" | "pptx");
+                    let displayable = matches!(extension.as_str(), "txt" | "csv" | "json");
                     let target = if displayable { path.as_path() } else { path.parent().unwrap_or(path.as_path()) };
                     if let Err(error) = open_path_in_os(target) {
                         return self.notify_toast(format!("无法打开附件：{error}"), true);

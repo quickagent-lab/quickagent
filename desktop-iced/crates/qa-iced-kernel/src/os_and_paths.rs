@@ -1082,6 +1082,23 @@ pub fn reveal_workspace_entry(workspace: &str, raw_path: &str) -> Result<()> {
     open_path_in_os(parent)
 }
 
+/// Reveal an arbitrary local file in the OS file manager (Explorer `/select,` on Windows,
+/// Finder `-R` on macOS, `FileManager1.ShowItems` on Linux), falling back to opening its parent folder.
+pub fn reveal_local_file_in_os(path: &std::path::Path) -> Result<()> {
+    let clean = PathBuf::from(strip_verbatim_prefix(&path.to_string_lossy()));
+    if clean.is_dir() {
+        return open_path_in_os(&clean);
+    }
+    let parent = clean
+        .parent()
+        .filter(|dir| dir.is_dir())
+        .context("文件所在目录不存在")?;
+    if clean.is_file() && select_in_file_manager(&clean).is_ok() {
+        return Ok(());
+    }
+    open_path_in_os(parent)
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 fn select_in_file_manager(path: &std::path::Path) -> Result<()> {
     let uri = reqwest::Url::from_file_path(path).map_err(|_| anyhow::anyhow!("无效的文件路径"))?;

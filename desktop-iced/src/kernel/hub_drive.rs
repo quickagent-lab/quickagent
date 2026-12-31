@@ -178,11 +178,15 @@ impl Read for ChunkProgressReader {
     }
 }
 
-fn drive_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+fn drive_client(server: &str, timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+    let mut b = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
+        .timeout(Duration::from_secs(timeout_secs));
+    if crate::kernel::hub::should_bypass_proxy(server) {
+        b = b.no_proxy();
+    }
+    b.build()
         .map_err(|e| format!("初始化云盘网络客户端失败：{e}"))
 }
 
@@ -202,7 +206,7 @@ fn parse_error(resp: reqwest::blocking::Response) -> String {
 }
 
 fn post_json(server: &str, token: &str, path: &str, body: Value) -> Result<Value, String> {
-    let resp = drive_client(30)?
+    let resp = drive_client(server, 30)?
         .post(format!("{}/{path}", api_base(server)))
         .bearer_auth(token)
         .json(&body)
@@ -243,7 +247,7 @@ pub(crate) fn list_nodes(
         api_base(server),
         urlencoding::encode(room_id)
     );
-    let resp = drive_client(25)?
+    let resp = drive_client(server, 25)?
         .get(url)
         .bearer_auth(token)
         .query(&[
@@ -531,7 +535,7 @@ pub(crate) fn upload_file_chunked_meta(
     let chunk_size = (init["chunk_size"].as_u64().unwrap_or(CHUNK_SIZE as u64) as usize)
         .clamp(256 * 1024, CHUNK_SIZE);
 
-    let client = drive_client(180)?;
+    let client = drive_client(server, 180)?;
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("打开上传文件失败：{e}"))?;
     let mut offset: u64 = init["uploaded_bytes"].as_u64().unwrap_or(0);
@@ -706,12 +710,14 @@ pub(crate) fn upload_file_chunked_and_share_tracked(
     Ok((att_id, full_msg, instant))
 }
 
-pub(crate) fn download_drive_file(
+pub(crate) fn download_drive_file_tracked(
     server: &str,
     token: &str,
     node_id: &str,
     dest: &Path,
-) -> Result<PathBuf, String> {
+    expected_size: u64,
+    tracker: Option<(&crate::kernel::hub::HubDownloadStore, &str, &crate::kernel::hub::HubDownloadPause)>,
+) -> Result<Option<PathBuf>, String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("无法创建下载目录：{e}"))?;
     }
@@ -727,9 +733,23 @@ pub(crate) fn download_drive_file(
             .unwrap_or("download.bin")
     );
     let tmp = dest.with_file_name(part_name);
-    let client = drive_client(600)?;
+    let mut b = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(None);
+    if crate::kernel::hub::should_bypass_proxy(server) {
+        b = b.no_proxy();
+    }
+    let client = b
+        .build()
+        .map_err(|e| format!("初始化云盘下载客户端失败：{e}"))?;
 
     for attempt in 0..2 {
+        if let Some((_, _, pause)) = tracker
+            && pause.is_paused()
+        {
+            return Ok(None);
+        }
         let existing_len = std::fs::metadata(&tmp)
             .ok()
             .filter(|m| m.is_file())
@@ -752,6 +772,28 @@ pub(crate) fn download_drive_file(
             return Err(parse_error(resp));
         }
         let resuming = status.as_u16() == 206 && existing_len > 0;
+        let content_range_total = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(crate::kernel::hub::parse_content_range_total);
+        let total_size = if resuming {
+            content_range_total
+                .or_else(|| resp.content_length().map(|cl| existing_len.saturating_add(cl)))
+                .unwrap_or(expected_size)
+        } else {
+            resp.content_length().unwrap_or(expected_size)
+        };
+        let mut downloaded = if resuming { existing_len } else { 0 };
+        if let Some((store, key, _)) = tracker {
+            store.update(key, |d| {
+                d.total_size = total_size.max(d.total_size);
+                d.downloaded = downloaded;
+                d.resumed = resuming;
+                d.phase = crate::state::HubDownloadPhase::Downloading;
+            });
+        }
+
         let mut out = if resuming {
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
@@ -765,17 +807,94 @@ pub(crate) fn download_drive_file(
         } else {
             std::fs::File::create(&tmp).map_err(|e| format!("创建目标文件失败：{e}"))?
         };
-        // Keep `.qapart` intact on mid-stream interruption so the next download resumes via HTTP Range.
-        std::io::copy(&mut resp, &mut out).map_err(|e| format!("下载中断（已保留断点，重试可续传）：{e}"))?;
+
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut last_report_at = Instant::now();
+        let mut last_report_bytes = downloaded;
+
+        // Keep `.qapart` intact on pause or mid-stream interruption so the next download resumes via HTTP Range.
+        loop {
+            if let Some((store, key, pause)) = tracker
+                && pause.is_paused()
+            {
+                let _ = out.flush();
+                store.mark_paused(key, Some(downloaded));
+                return Ok(None);
+            }
+            let n = match resp.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = out.flush();
+                    if let Some((store, key, pause)) = tracker {
+                        if pause.is_paused() {
+                            store.mark_paused(key, Some(downloaded));
+                            return Ok(None);
+                        }
+                        store.update(key, |d| {
+                            d.downloaded = downloaded;
+                            d.bytes_per_sec = 0;
+                        });
+                    }
+                    return Err(format!("下载中断（已保留断点，点击继续可续传）：{e}"));
+                }
+            };
+            if let Err(e) = out.write_all(&buf[..n]) {
+                let _ = out.flush();
+                return Err(format!("写入下载文件失败：{e}"));
+            }
+            downloaded = downloaded.saturating_add(n as u64);
+            if let Some((store, key, _)) = tracker {
+                let now = Instant::now();
+                let elapsed = now.duration_since(last_report_at);
+                let delta = downloaded.saturating_sub(last_report_bytes);
+                if elapsed >= Duration::from_millis(120) || delta >= 256 * 1024 {
+                    let bps = if elapsed.as_secs_f64() > 0.001 {
+                        (delta as f64 / elapsed.as_secs_f64()) as u64
+                    } else {
+                        0
+                    };
+                    last_report_at = now;
+                    last_report_bytes = downloaded;
+                    store.update(key, |d| {
+                        d.downloaded = downloaded;
+                        if total_size > 0 {
+                            d.total_size = total_size;
+                        }
+                        if bps > 0 {
+                            d.bytes_per_sec = if d.bytes_per_sec == 0 {
+                                bps
+                            } else {
+                                (d.bytes_per_sec * 3 + bps) / 4
+                            };
+                        }
+                    });
+                }
+            }
+        }
         out.flush().ok();
         drop(out);
         if dest.exists() {
             let _ = std::fs::remove_file(dest);
         }
         std::fs::rename(&tmp, dest).map_err(|e| format!("保存文件失败：{e}"))?;
-        return Ok(dest.to_path_buf());
+        if let Some((store, key, _)) = tracker {
+            store.remove(key);
+        }
+        return Ok(Some(dest.to_path_buf()));
     }
     Err("下载云盘文件失败：断点校验重试次数已用尽".to_owned())
+}
+
+#[allow(dead_code)]
+pub(crate) fn download_drive_file(
+    server: &str,
+    token: &str,
+    node_id: &str,
+    dest: &Path,
+) -> Result<PathBuf, String> {
+    download_drive_file_tracked(server, token, node_id, dest, 0, None)?
+        .ok_or_else(|| "下载已暂停".to_owned())
 }
 
 fn ensure_remote_folder_path(

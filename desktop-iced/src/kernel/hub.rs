@@ -1,9 +1,215 @@
 //! Outbound only. Never reuse the Agent kernel's credentials or follow redirects.
-use crate::state::{HubDevice, HubReply};
+use crate::state::{HubDevice, HubDownload, HubDownloadPhase, HubReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::IpAddr;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::Notify;
+
+#[derive(Clone, Default)]
+pub(crate) struct HubDownloadPause {
+    flag: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl HubDownloadPause {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn trigger(&self) {
+        self.flag.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    pub async fn wait_paused(&self) {
+        if self.is_paused() {
+            return;
+        }
+        let notified = self.notify.notified();
+        if self.is_paused() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+struct HubDownloadEntry {
+    info: HubDownload,
+    pause: HubDownloadPause,
+}
+
+/// Thread-safe tracker for Hub attachment & Room Drive streaming downloads
+/// (live progress bar, speed, immediate pause, and HTTP Range resumable download).
+#[derive(Clone, Default)]
+pub(crate) struct HubDownloadStore {
+    entries: Arc<Mutex<HashMap<String, HubDownloadEntry>>>,
+}
+
+impl HubDownloadStore {
+    pub fn start(
+        &self,
+        key: &str,
+        name: &str,
+        total_size: u64,
+        initial_downloaded: u64,
+        resumed: bool,
+    ) -> HubDownloadPause {
+        let pause = HubDownloadPause::new();
+        if let Ok(mut map) = self.entries.lock() {
+            if let Some(prev) = map.get(key) {
+                prev.pause.trigger();
+            }
+            map.insert(
+                key.to_owned(),
+                HubDownloadEntry {
+                    info: HubDownload {
+                        key: key.to_owned(),
+                        name: name.to_owned(),
+                        total_size,
+                        downloaded: initial_downloaded,
+                        bytes_per_sec: 0,
+                        resumed,
+                        phase: HubDownloadPhase::Downloading,
+                    },
+                    pause: pause.clone(),
+                },
+            );
+        }
+        pause
+    }
+
+    pub fn seed_paused_if_absent(
+        &self,
+        key: &str,
+        name: &str,
+        total_size: u64,
+        downloaded: u64,
+    ) -> bool {
+        if downloaded == 0 {
+            return false;
+        }
+        if let Ok(mut map) = self.entries.lock()
+            && !map.contains_key(key)
+        {
+            map.insert(
+                key.to_owned(),
+                HubDownloadEntry {
+                    info: HubDownload {
+                        key: key.to_owned(),
+                        name: name.to_owned(),
+                        total_size,
+                        downloaded,
+                        bytes_per_sec: 0,
+                        resumed: true,
+                        phase: HubDownloadPhase::Paused,
+                    },
+                    pause: HubDownloadPause::new(),
+                },
+            );
+            return true;
+        }
+        false
+    }
+
+    pub fn update(&self, key: &str, f: impl FnOnce(&mut HubDownload)) {
+        if let Ok(mut map) = self.entries.lock()
+            && let Some(entry) = map.get_mut(key)
+        {
+            f(&mut entry.info);
+        }
+    }
+
+    pub fn request_pause(&self, key: &str) {
+        if let Ok(mut map) = self.entries.lock()
+            && let Some(entry) = map.get_mut(key)
+        {
+            entry.pause.trigger();
+            entry.info.phase = HubDownloadPhase::Paused;
+            entry.info.bytes_per_sec = 0;
+        }
+    }
+
+    pub fn mark_paused(&self, key: &str, downloaded: Option<u64>) {
+        if let Ok(mut map) = self.entries.lock()
+            && let Some(entry) = map.get_mut(key)
+        {
+            if let Some(d) = downloaded {
+                entry.info.downloaded = d;
+            }
+            entry.info.phase = HubDownloadPhase::Paused;
+            entry.info.bytes_per_sec = 0;
+            entry.info.resumed = entry.info.downloaded > 0;
+        }
+    }
+
+    pub fn mark_failed(&self, key: &str, err: String) {
+        if let Ok(mut map) = self.entries.lock()
+            && let Some(entry) = map.get_mut(key)
+        {
+            entry.info.phase = HubDownloadPhase::Failed(err);
+            entry.info.bytes_per_sec = 0;
+        }
+    }
+
+    pub fn remove(&self, key: &str) {
+        if let Ok(mut map) = self.entries.lock() {
+            if let Some(entry) = map.remove(key) {
+                entry.pause.trigger();
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> HashMap<String, HubDownload> {
+        self.entries
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .map(|(k, e)| (k.clone(), e.info.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.entries
+            .lock()
+            .map(|map| {
+                map.values()
+                    .any(|e| matches!(e.info.phase, HubDownloadPhase::Downloading))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn cancel_all(&self) {
+        if let Ok(mut map) = self.entries.lock() {
+            for entry in map.values() {
+                entry.pause.trigger();
+            }
+            map.clear();
+        }
+    }
+}
+
+pub(crate) fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let (_, total_part) = header_val.rsplit_once('/')?;
+    let trimmed = total_part.trim();
+    if trimmed == "*" {
+        return None;
+    }
+    trimmed.parse::<u64>().ok()
+}
 
 fn is_private_or_local_host(host: &str) -> bool {
     let lower = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
@@ -42,6 +248,17 @@ pub(crate) fn hub_async_client(server: &str, timeout: Duration) -> Result<reqwes
     let mut b = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout);
+    if should_bypass_proxy(server) {
+        b = b.no_proxy();
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+pub(crate) fn hub_download_async_client(server: &str) -> Result<reqwest::Client, String> {
+    let mut b = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60));
     if should_bypass_proxy(server) {
         b = b.no_proxy();
     }
@@ -301,13 +518,15 @@ pub async fn upload_attachment(
     serde_json::from_slice(&body).map_err(|_| "附件回执格式无效".into())
 }
 
-pub async fn download_attachment(
+pub(crate) async fn download_attachment_tracked(
     server: String,
     token: String,
     id: String,
     name: String,
     cache_dir: std::path::PathBuf,
-) -> Result<std::path::PathBuf, String> {
+    expected_size: u64,
+    tracker: Option<(HubDownloadStore, HubDownloadPause)>,
+) -> Result<Option<std::path::PathBuf>, String> {
     let server = server_origin(&server)?;
     let safe_name: String = name
         .chars()
@@ -328,7 +547,10 @@ pub async fn download_attachment(
     };
     let dest = cache_dir.join(&dest_name);
     if tokio::fs::metadata(&dest).await.is_ok() {
-        return Ok(dest);
+        if let Some((store, _)) = &tracker {
+            store.remove(&id);
+        }
+        return Ok(Some(dest));
     }
     tokio::fs::create_dir_all(&cache_dir)
         .await
@@ -339,10 +561,15 @@ pub async fn download_attachment(
         "{server}/agent/hub/v2/attachments/{}",
         urlencoding::encode(&id)
     );
-    let client = hub_async_client(&server, Duration::from_secs(600))?;
+    let client = hub_download_async_client(&server)?;
     use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
     for attempt in 0..2 {
+        if let Some((_, pause)) = &tracker
+            && pause.is_paused()
+        {
+            return Ok(None);
+        }
         let existing_len = tokio::fs::metadata(&tmp)
             .await
             .ok()
@@ -353,10 +580,18 @@ pub async fn download_attachment(
         if existing_len > 0 {
             req = req.header("Range", format!("bytes={existing_len}-"));
         }
-        let mut resp = req
-            .send()
-            .await
-            .map_err(|_| "附件下载失败，请检查网络连接")?;
+        let mut resp = if let Some((_, pause)) = &tracker {
+            tokio::select! {
+                _ = pause.wait_paused() => {
+                    return Ok(None);
+                }
+                res = req.send() => res.map_err(|_| "附件下载失败，请检查网络连接")?,
+            }
+        } else {
+            req.send()
+                .await
+                .map_err(|_| "附件下载失败，请检查网络连接")?
+        };
         let status = resp.status();
         if status.as_u16() == 416 && existing_len > 0 && attempt == 0 {
             let _ = tokio::fs::remove_file(&tmp).await;
@@ -366,6 +601,28 @@ pub async fn download_attachment(
             return Err(format!("附件下载失败 (HTTP {status})"));
         }
         let resuming = status.as_u16() == 206 && existing_len > 0;
+        let content_range_total = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_total);
+        let total_size = if resuming {
+            content_range_total
+                .or_else(|| resp.content_length().map(|cl| existing_len.saturating_add(cl)))
+                .unwrap_or(expected_size)
+        } else {
+            resp.content_length().unwrap_or(expected_size)
+        };
+        let mut downloaded = if resuming { existing_len } else { 0 };
+        if let Some((store, _)) = &tracker {
+            store.update(&id, |d| {
+                d.total_size = total_size.max(d.total_size);
+                d.downloaded = downloaded;
+                d.resumed = resuming;
+                d.phase = HubDownloadPhase::Downloading;
+            });
+        }
+
         let mut out = if resuming {
             let mut f = tokio::fs::OpenOptions::new()
                 .write(true)
@@ -384,15 +641,81 @@ pub async fn download_attachment(
                 .await
                 .map_err(|e| format!("创建本地缓存文件失败：{e}"))?
         };
-        // Preserve `.part` on mid-stream disconnect so the next click resumes from `existing_len`.
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|_| "下载连接中断（已保留断点，再次点击可继续下载）")?
-        {
+
+        let mut last_report_at = Instant::now();
+        let mut last_report_bytes = downloaded;
+
+        // Preserve `.part` on pause or mid-stream disconnect so the next click resumes from `downloaded`.
+        loop {
+            if let Some((store, pause)) = &tracker
+                && pause.is_paused()
+            {
+                let _ = out.flush().await;
+                store.mark_paused(&id, Some(downloaded));
+                return Ok(None);
+            }
+            let next_chunk = if let Some((store, pause)) = &tracker {
+                tokio::select! {
+                    biased;
+                    _ = pause.wait_paused() => {
+                        let _ = out.flush().await;
+                        store.mark_paused(&id, Some(downloaded));
+                        return Ok(None);
+                    }
+                    c = resp.chunk() => c,
+                }
+            } else {
+                resp.chunk().await
+            };
+            let chunk = match next_chunk {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(_) => {
+                    let _ = out.flush().await;
+                    if let Some((store, pause)) = &tracker {
+                        if pause.is_paused() {
+                            store.mark_paused(&id, Some(downloaded));
+                            return Ok(None);
+                        }
+                        store.update(&id, |d| {
+                            d.downloaded = downloaded;
+                            d.bytes_per_sec = 0;
+                        });
+                    }
+                    return Err("下载连接中断（已保留断点，点击继续可续传）".into());
+                }
+            };
             if let Err(e) = out.write_all(&chunk).await {
                 let _ = out.flush().await;
                 return Err(format!("写入本地缓存失败：{e}"));
+            }
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            if let Some((store, _)) = &tracker {
+                let now = Instant::now();
+                let elapsed = now.duration_since(last_report_at);
+                let delta = downloaded.saturating_sub(last_report_bytes);
+                if elapsed >= Duration::from_millis(120) || delta >= 256 * 1024 {
+                    let bps = if elapsed.as_secs_f64() > 0.001 {
+                        (delta as f64 / elapsed.as_secs_f64()) as u64
+                    } else {
+                        0
+                    };
+                    last_report_at = now;
+                    last_report_bytes = downloaded;
+                    store.update(&id, |d| {
+                        d.downloaded = downloaded;
+                        if total_size > 0 {
+                            d.total_size = total_size;
+                        }
+                        if bps > 0 {
+                            d.bytes_per_sec = if d.bytes_per_sec == 0 {
+                                bps
+                            } else {
+                                (d.bytes_per_sec * 3 + bps) / 4
+                            };
+                        }
+                    });
+                }
             }
         }
         let _ = out.flush().await;
@@ -404,9 +727,24 @@ pub async fn download_attachment(
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err(format!("保存附件失败：{e}"));
         }
-        return Ok(dest);
+        if let Some((store, _)) = &tracker {
+            store.remove(&id);
+        }
+        return Ok(Some(dest));
     }
     Err("附件下载失败：断点校验重试次数已用尽".into())
+}
+
+pub async fn download_attachment(
+    server: String,
+    token: String,
+    id: String,
+    name: String,
+    cache_dir: std::path::PathBuf,
+) -> Result<std::path::PathBuf, String> {
+    download_attachment_tracked(server, token, id, name, cache_dir, 0, None)
+        .await?
+        .ok_or_else(|| "下载已暂停".to_owned())
 }
 
 /// Center-crop, resize to 192×192, apply an anti-aliased circular alpha mask, and encode PNG.
@@ -646,5 +984,195 @@ mod tests {
         ] {
             assert!(meeting_code(server, raw).is_err());
         }
+    }
+
+    #[test]
+    fn parse_content_range_total_handles_valid_and_wildcard() {
+        assert_eq!(parse_content_range_total("bytes 0-99/1000"), Some(1000));
+        assert_eq!(
+            parse_content_range_total("bytes 1048576-87765810/87765811"),
+            Some(87765811)
+        );
+        assert_eq!(parse_content_range_total("bytes 0-99/*"), None);
+        assert_eq!(parse_content_range_total("invalid"), None);
+    }
+
+    #[test]
+    fn hub_download_store_tracks_progress_pause_and_resume() {
+        let store = HubDownloadStore::default();
+        assert!(!store.has_active());
+
+        let pause1 = store.start("att_pdf", "story.pdf", 83_700_000, 0, false);
+        assert!(store.has_active());
+        assert!(!pause1.is_paused());
+
+        store.update("att_pdf", |d| {
+            d.downloaded = 20_000_000;
+            d.bytes_per_sec = 5_000_000;
+        });
+        let snap = store.snapshot();
+        assert_eq!(snap["att_pdf"].downloaded, 20_000_000);
+        assert_eq!(snap["att_pdf"].bytes_per_sec, 5_000_000);
+        assert_eq!(snap["att_pdf"].phase, HubDownloadPhase::Downloading);
+
+        store.request_pause("att_pdf");
+        assert!(pause1.is_paused());
+        assert!(!store.has_active());
+        let snap = store.snapshot();
+        assert_eq!(snap["att_pdf"].phase, HubDownloadPhase::Paused);
+        assert_eq!(snap["att_pdf"].bytes_per_sec, 0);
+        assert_eq!(snap["att_pdf"].downloaded, 20_000_000);
+
+        // Resume with a new pause token while keeping existing bytes
+        let pause2 = store.start("att_pdf", "story.pdf", 83_700_000, 20_000_000, true);
+        assert!(!pause2.is_paused());
+        assert!(store.has_active());
+        let snap = store.snapshot();
+        assert!(snap["att_pdf"].resumed);
+        assert_eq!(snap["att_pdf"].downloaded, 20_000_000);
+
+        // Seeding must not overwrite an existing tracked entry
+        assert!(!store.seed_paused_if_absent("att_pdf", "story.pdf", 83_700_000, 100));
+        assert!(store.seed_paused_if_absent("att_other", "other.pdf", 1000, 400));
+        let snap = store.snapshot();
+        assert_eq!(snap["att_other"].phase, HubDownloadPhase::Paused);
+        assert_eq!(snap["att_other"].downloaded, 400);
+
+        store.remove("att_pdf");
+        assert!(pause2.is_paused());
+        assert!(!store.has_active());
+    }
+
+    #[test]
+    fn download_attachment_tracked_pauses_and_resumes_over_http_range() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let payload: Vec<u8> = (0u8..=255u8).cycle().take(512 * 1024).collect();
+        let payload_srv = payload.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (sent_first_tx, sent_first_rx) = std::sync::mpsc::channel::<()>();
+        let (release_first_tx, release_first_rx) = std::sync::mpsc::channel::<()>();
+
+        let srv = std::thread::spawn(move || {
+            // Connection 1: send first 128 KiB, then stall so client pauses cleanly mid-stream.
+            {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_srv.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&payload_srv[..128 * 1024]);
+                let _ = stream.flush();
+                let _ = sent_first_tx.send(());
+                let _ = release_first_rx.recv_timeout(Duration::from_secs(5));
+            }
+            // Connection 2: verify Range header & send remaining bytes as 206 Partial Content.
+            {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut range_start: Option<usize> = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(rest) = lower.strip_prefix("range: bytes=")
+                        && let Some(s) = rest.trim().strip_suffix('-')
+                    {
+                        range_start = s.parse::<usize>().ok();
+                    }
+                }
+                let start = range_start.expect("resumed attachment download must send Range header");
+                assert!(start > 0 && start < payload_srv.len());
+                let slice = &payload_srv[start..];
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                    slice.len(),
+                    start,
+                    payload_srv.len() - 1,
+                    payload_srv.len()
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(slice).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = HubDownloadStore::default();
+        let server = format!("http://{addr}");
+
+        // Attempt 1: start download, wait until first 128 KiB received, then pause.
+        let pause1 = store.start("att_range", "book.pdf", payload.len() as u64, 0, false);
+        let store_bg = store.clone();
+        let store_watch = store.clone();
+        let server_bg = server.clone();
+        let dir_bg = dir.path().to_path_buf();
+        let total = payload.len() as u64;
+        let res1 = rt.block_on(async move {
+            let handle = tokio::spawn(async move {
+                download_attachment_tracked(
+                    server_bg,
+                    "tok".into(),
+                    "att_range".into(),
+                    "book.pdf".into(),
+                    dir_bg,
+                    total,
+                    Some((store_bg, pause1)),
+                )
+                .await
+            });
+            sent_first_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            // Poll briefly until client has written the first chunk to disk/store.
+            for _ in 0..50 {
+                if store_watch
+                    .snapshot()
+                    .get("att_range")
+                    .is_some_and(|d| d.downloaded >= 64 * 1024)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            store_watch.request_pause("att_range");
+            let paused_res = handle.await.unwrap();
+            let _ = release_first_tx.send(());
+            paused_res
+        });
+        assert_eq!(res1.unwrap(), None, "paused download must return Ok(None)");
+        let part_file = dir.path().join("att_range_book.pdf.part");
+        let part_len = std::fs::metadata(&part_file).unwrap().len();
+        assert!(part_len > 0 && part_len < payload.len() as u64);
+
+        // Attempt 2: resume from preserved `.part` via HTTP Range 206.
+        let pause2 = store.start("att_range", "book.pdf", total, part_len, true);
+        let res2 = rt.block_on(download_attachment_tracked(
+            server,
+            "tok".into(),
+            "att_range".into(),
+            "book.pdf".into(),
+            dir.path().to_path_buf(),
+            total,
+            Some((store.clone(), pause2)),
+        ));
+        let final_path = res2.unwrap().expect("resumed download must finish");
+        assert_eq!(std::fs::read(&final_path).unwrap(), payload);
+        assert!(!part_file.exists());
+        assert!(!store.snapshot().contains_key("att_range"));
+
+        srv.join().unwrap();
     }
 }

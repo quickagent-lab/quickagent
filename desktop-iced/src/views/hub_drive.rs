@@ -8,7 +8,8 @@ use crate::{
     app::Hub,
     icons::{UiIcon, material_folder_icon, ui_icon},
     state::{
-        HubAction as A, HubDriveFilter, HubDriveNode, HubDriveUpload, HubDriveUploadPhase, Message,
+        HubAction as A, HubDownloadPhase, HubDriveFilter, HubDriveNode, HubDriveUpload,
+        HubDriveUploadPhase, Message,
     },
     theme::*,
     views::{
@@ -826,6 +827,10 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
                 .into()
             };
 
+            let dl_key = format!("drv:{}", node.id);
+            let dl_info = (!node.is_dir).then(|| h.downloads.get(&dl_key)).flatten();
+            let dl_active = !node.is_dir && d.downloading.contains(&node.id);
+
             let mut actions = row![].spacing(4).align_y(Alignment::Center);
             if d.filter == HubDriveFilter::Trash {
                 if node.can_modify {
@@ -859,6 +864,76 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
                 }
             } else {
                 if !node.is_dir {
+                    let dl_btn: Element<'a, Message> = if dl_active {
+                        let pausing =
+                            dl_info.is_some_and(|x| matches!(x.phase, HubDownloadPhase::Paused));
+                        if pausing {
+                            button(
+                                text("暂停中…")
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                            )
+                            .padding([4, 8])
+                            .style(flat_button(p.bg_tint_solid, p.bg_tint_solid, ink3, 6.0.into()))
+                            .into()
+                        } else {
+                            button(
+                                text("暂停")
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(coral),
+                            )
+                            .padding([4, 9])
+                            .style(flat_button(p.coral_soft, p.coral_soft, coral, 6.0.into()))
+                            .on_press(Message::Hub(A::PauseDriveDownload(node.id.clone())))
+                            .into()
+                        }
+                    } else if let Some(info) = dl_info {
+                        let lbl = match &info.phase {
+                            HubDownloadPhase::Paused => "继续下载",
+                            HubDownloadPhase::Failed(_) if info.downloaded > 0 => "继续下载",
+                            HubDownloadPhase::Failed(_) => "重试",
+                            HubDownloadPhase::Downloading => "暂停",
+                        };
+                        button(
+                            text(lbl)
+                                .size(11.0)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(p.brand_ink),
+                        )
+                        .padding([4, 9])
+                        .style(flat_button(brand, brand_deep, p.brand_ink, 6.0.into()))
+                        .on_press(Message::Hub(A::DriveDownload {
+                            node_id: node.id.clone(),
+                            name: node.name.clone(),
+                            open_after: false,
+                        }))
+                        .into()
+                    } else {
+                        button(
+                            row![
+                                ui_icon(UiIcon::Download, 11.5, ink2),
+                                text("下载")
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink2),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([4, 8])
+                        .style(flat_button(p.bg_tint_solid, p.brand_mist, ink2, 6.0.into()))
+                        .on_press(Message::Hub(A::DriveDownload {
+                            node_id: node.id.clone(),
+                            name: node.name.clone(),
+                            open_after: false,
+                        }))
+                        .into()
+                    };
+
                     actions = actions
                         .push(
                             button(
@@ -872,26 +947,7 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
                             .style(flat_button(p.brand_mist, p.bg_tint_solid, brand_deep, 6.0.into()))
                             .on_press(Message::Hub(A::DriveShareToChat(node.id.clone()))),
                         )
-                        .push(
-                            button(
-                                row![
-                                    ui_icon(UiIcon::Download, 11.5, ink2),
-                                    text("下载")
-                                        .size(11.0)
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(ink2),
-                                ]
-                                .spacing(4)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([4, 8])
-                            .style(flat_button(p.bg_tint_solid, p.brand_mist, ink2, 6.0.into()))
-                            .on_press(Message::Hub(A::DriveDownload {
-                                node_id: node.id.clone(),
-                                name: node.name.clone(),
-                                open_after: false,
-                            })),
-                        );
+                        .push(dl_btn);
                 }
                 if node.can_modify && !renaming_this {
                     actions = actions
@@ -916,7 +972,7 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
                 }
             }
 
-            let row_card = container(
+            let mut row_col = column![
                 row![
                     icon_el,
                     container(name_el).width(Length::Fill).clip(true),
@@ -924,10 +980,98 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
-            )
-            .padding([8, 12])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(if dark { p.bg_tint_solid } else { p.bg_paper }, 9.0.into()));
+            ]
+            .spacing(6);
+
+            if let Some(info) = dl_info {
+                let total = if info.total_size > 0 {
+                    info.total_size
+                } else {
+                    node.size
+                };
+                let pct = if total > 0 {
+                    (info.downloaded as f32 / total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pct_int = (pct * 100.0).round() as u32;
+                let bar_w = 260.0;
+                let filled_w = (bar_w * pct).max(
+                    if matches!(info.phase, HubDownloadPhase::Downloading) || info.downloaded > 0 {
+                        6.0
+                    } else {
+                        0.0
+                    },
+                );
+                let fill_color = match &info.phase {
+                    HubDownloadPhase::Downloading => brand,
+                    HubDownloadPhase::Paused => brand_deep,
+                    HubDownloadPhase::Failed(_) => coral,
+                };
+                let (dl_txt, dl_color) = match &info.phase {
+                    HubDownloadPhase::Downloading => {
+                        let prefix = if info.resumed { "断点续传" } else { "下载中" };
+                        let s = if total > 0 && info.bytes_per_sec > 0 {
+                            format!(
+                                "{prefix} · {pct_int}% · {} / {} · {}/s",
+                                format_bytes(info.downloaded),
+                                format_bytes(total),
+                                format_bytes(info.bytes_per_sec),
+                            )
+                        } else if total > 0 && info.downloaded > 0 {
+                            format!(
+                                "{prefix} · {pct_int}% · {} / {}",
+                                format_bytes(info.downloaded),
+                                format_bytes(total),
+                            )
+                        } else {
+                            "正在连接云盘下载…".to_owned()
+                        };
+                        (s, brand_deep)
+                    }
+                    HubDownloadPhase::Paused => (
+                        if total > 0 {
+                            format!(
+                                "已暂停 · {pct_int}%（{} / {}）· 支持断点续传",
+                                format_bytes(info.downloaded),
+                                format_bytes(total),
+                            )
+                        } else {
+                            format!(
+                                "已暂停 · 已下载 {} · 支持断点续传",
+                                format_bytes(info.downloaded),
+                            )
+                        },
+                        ink2,
+                    ),
+                    HubDownloadPhase::Failed(err) => (err.clone(), coral),
+                };
+
+                row_col = row_col.push(
+                    row![
+                        container(
+                            container(space())
+                                .width(Length::Fixed(filled_w))
+                                .height(Length::Fixed(5.0))
+                                .style(move |_| flat_surface(fill_color, 999.0.into())),
+                        )
+                        .width(Length::Fixed(bar_w))
+                        .height(Length::Fixed(5.0))
+                        .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
+                        text(dl_txt)
+                            .size(10.8)
+                            .shaping(text::Shaping::Advanced)
+                            .color(dl_color),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            }
+
+            let row_card = container(row_col)
+                .padding([8, 12])
+                .width(Length::Fill)
+                .style(move |_| flat_surface(if dark { p.bg_tint_solid } else { p.bg_paper }, 9.0.into()));
 
             list_col = list_col.push(row_card);
         }

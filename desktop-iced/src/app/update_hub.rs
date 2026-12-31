@@ -13,6 +13,9 @@ pub(crate) struct Hub {
     pub name: String,
     pub password: String,
     pub invite_code: String,
+    pub remember_login: bool,
+    pub saved_profiles: Vec<HubSavedProfile>,
+    pending_login_password: Option<String>,
     pub rooms: Vec<HubRoom>,
     pub invitations: Vec<HubMeeting>,
     pub active: Option<HubMeeting>,
@@ -56,6 +59,8 @@ pub(crate) struct Hub {
     pub uploading: bool,
     pub media_cache: HashMap<String, std::path::PathBuf>,
     pub media_fetching: std::collections::HashSet<String>,
+    pub download_store: crate::kernel::hub::HubDownloadStore,
+    pub downloads: HashMap<String, HubDownload>,
     pub live_relay: crate::kernel::hub_file_relay::LiveRelayStore,
     pub live_transfers: HashMap<String, HubLiveTransfer>,
     pub room_filter: String,
@@ -181,6 +186,79 @@ fn credentials_mirror() -> std::path::PathBuf {
     desktop_config_dir().join("hub-session-v2.json")
 }
 
+fn login_profiles_path() -> std::path::PathBuf {
+    desktop_data_dir().join("hub-login-profiles.json")
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+struct SavedHubLoginFile {
+    #[serde(default = "default_remember_true")]
+    remember_login: bool,
+    #[serde(default)]
+    profiles: Vec<HubSavedProfile>,
+}
+
+fn default_remember_true() -> bool {
+    true
+}
+
+fn load_saved_logins() -> (bool, Vec<HubSavedProfile>) {
+    fs::read(login_profiles_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<SavedHubLoginFile>(&b).ok())
+        .map(|f| (f.remember_login, f.profiles))
+        .unwrap_or((true, Vec::new()))
+}
+
+fn save_saved_logins(remember_login: bool, profiles: &[HubSavedProfile]) {
+    let Ok(payload) = serde_json::to_vec(&SavedHubLoginFile {
+        remember_login,
+        profiles: profiles.to_vec(),
+    }) else {
+        return;
+    };
+    let path = login_profiles_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut f) = opts.open(&path) {
+        let _ = f.write_all(&payload);
+        let _ = f.sync_all();
+    }
+}
+
+fn upsert_saved_profile(
+    profiles: &mut Vec<HubSavedProfile>,
+    server: String,
+    name: String,
+    password: String,
+) {
+    let srv = server.trim().to_owned();
+    let nm = name.trim().to_owned();
+    if srv.is_empty() || nm.is_empty() {
+        return;
+    }
+    profiles.retain(|p| {
+        !(p.server.trim().eq_ignore_ascii_case(&srv) && p.name.trim().eq_ignore_ascii_case(&nm))
+    });
+    profiles.insert(
+        0,
+        HubSavedProfile {
+            server: srv,
+            name: nm,
+            password,
+        },
+    );
+    profiles.truncate(12);
+}
+
 fn save_device(device: &HubDevice) -> std::io::Result<()> {
     fs::create_dir_all(desktop_data_dir())?;
     let payload = serde_json::to_vec(device)?;
@@ -213,8 +291,14 @@ fn valid_name(name: &str) -> bool {
 
 impl Hub {
     pub fn load(persist: bool) -> Self {
-        let mut hub = Self::default();
+        let mut hub = Self {
+            remember_login: true,
+            ..Self::default()
+        };
         if persist {
+            let (remember, profiles) = load_saved_logins();
+            hub.remember_login = remember;
+            hub.saved_profiles = profiles;
             hub.device = fs::read(credentials())
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok());
@@ -230,6 +314,12 @@ impl Hub {
             if let Some(d) = hub.device.as_ref().or(hub.legacy.as_ref()) {
                 hub.server = d.server.clone();
                 hub.name = d.name.clone();
+            } else if let Some(first) = hub.saved_profiles.first().cloned() {
+                hub.server = first.server;
+                hub.name = first.name;
+                if hub.remember_login {
+                    hub.password = first.password;
+                }
             }
             if let Some(d) = hub.device.as_ref() {
                 let _ = save_device(d);
@@ -451,14 +541,33 @@ impl Hub {
         self.live_relay.cancel_all();
         self.drive_upload_store.cancel_all();
         self.drive_uploads.clear();
+        self.download_store.cancel_all();
+        self.downloads.clear();
         let Some(d) = self.device.take() else { return };
         self.select(String::new());
+        let remember_login = self.remember_login;
+        let saved_profiles = std::mem::take(&mut self.saved_profiles);
+        let restored_pwd = if remember_login {
+            saved_profiles
+                .iter()
+                .find(|p| {
+                    p.server.trim().eq_ignore_ascii_case(d.server.trim())
+                        && p.name.trim().eq_ignore_ascii_case(d.name.trim())
+                })
+                .map(|p| p.password.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let mut next = Self {
             open: self.open,
             serial: self.serial,
             legacy: self.legacy.take(),
             server: d.server.clone(),
             name: d.name,
+            password: restored_pwd,
+            remember_login,
+            saved_profiles,
             seen: std::mem::take(&mut self.seen),
             ..Self::default()
         };
@@ -600,6 +709,7 @@ impl QuickAgentApp {
                     h.inbox = super::update_hub_inbox::load_desktop_inbox();
                 }
                 self.load_hub_drive_sync_rules();
+                self.scan_hub_file_download_states();
                 return self.hub.sync();
             }
             A::Close => {
@@ -641,7 +751,11 @@ impl QuickAgentApp {
             | A::NesJoinInvite { .. } => return self.update_hub_nes(action),
             A::AttachmentFetched { .. }
             | A::AttachmentUploaded { .. }
-            | A::AvatarFetched { .. } => return self.update_hub_media(action),
+            | A::AvatarFetched { .. }
+            | A::DownloadPoll
+            | A::PauseAttachmentDownload(_)
+            | A::OpenAttachmentExternal(_)
+            | A::RevealAttachmentInOs(_) => return self.update_hub_media(action),
             A::VideoUploaded { .. } | A::AudioUploaded { .. } => {
                 return self.update_hub_phase4(action);
             }
@@ -652,6 +766,7 @@ impl QuickAgentApp {
             | A::DriveUploadRetry(_)
             | A::DriveUploadDone { .. }
             | A::DriveDownloadDone { .. }
+            | A::PauseDriveDownload(_)
             | A::DriveListingLoaded { .. }
             | A::DriveOpDone(_)
             | A::DriveSyncFinished(_) => return self.update_hub_drive(action),
@@ -738,7 +853,14 @@ impl QuickAgentApp {
                             room.online = false;
                         }
                     }
-                    Err(e) => h.error = e,
+                    Err(e) => {
+                        if matches!(op, "login" | "register" | "upgrade")
+                            && let Some(pwd) = h.pending_login_password.take()
+                        {
+                            h.password = pwd;
+                        }
+                        h.error = e;
+                    }
                     Ok(HubReply::Expired) => h.sign_out(persist, op != "logout"),
                     Ok(HubReply::Synced(page)) => {
                         let new_mails = page.messages.clone();
@@ -782,13 +904,28 @@ impl QuickAgentApp {
                         }
                         match reply {
                             HubReply::Session(device) => {
+                                let pending_pwd = h.pending_login_password.take().unwrap_or_default();
                                 if h.resume.take()
                                     != Some((device.server.clone(), device.id.clone()))
                                 {
                                     h.drafts.clear();
                                 }
-                                if persist && let Err(e) = save_device(&device) {
-                                    h.error = format!("凭据未保存，仅本次有效：{e}");
+                                let saved_pwd = if h.remember_login {
+                                    pending_pwd
+                                } else {
+                                    String::new()
+                                };
+                                upsert_saved_profile(
+                                    &mut h.saved_profiles,
+                                    device.server.clone(),
+                                    device.name.clone(),
+                                    saved_pwd,
+                                );
+                                if persist {
+                                    save_saved_logins(h.remember_login, &h.saved_profiles);
+                                    if let Err(e) = save_device(&device) {
+                                        h.error = format!("凭据未保存，仅本次有效：{e}");
+                                    }
                                 }
                                 if op == "upgrade" {
                                     h.legacy = None;
@@ -928,13 +1065,77 @@ impl QuickAgentApp {
             _ if h.busy || (!h.open && !h.nes_overlay_open) => {}
             A::Server(v) => {
                 if v != h.server {
-                    h.password.clear();
+                    if let Some(matched) = h
+                        .saved_profiles
+                        .iter()
+                        .find(|p| p.server.trim().eq_ignore_ascii_case(v.trim()))
+                        .cloned()
+                    {
+                        if h.name.trim().is_empty() {
+                            h.name = matched.name.clone();
+                        }
+                        if h.remember_login
+                            && h.name.trim().eq_ignore_ascii_case(matched.name.trim())
+                        {
+                            h.password = matched.password;
+                        } else {
+                            h.password.clear();
+                        }
+                    } else {
+                        h.password.clear();
+                    }
                 }
                 h.server = v;
             }
-            A::Name(v) => h.name = v,
+            A::Name(v) => {
+                if let Some(matched) = h
+                    .saved_profiles
+                    .iter()
+                    .find(|p| {
+                        p.server.trim().eq_ignore_ascii_case(h.server.trim())
+                            && p.name.trim().eq_ignore_ascii_case(v.trim())
+                    })
+                    .cloned()
+                    && h.remember_login
+                    && !matched.password.is_empty()
+                {
+                    h.password = matched.password;
+                }
+                h.name = v;
+            }
             A::Password(v) => h.password = v,
             A::InviteCode(v) => h.invite_code = v,
+            A::ToggleRememberLogin => {
+                h.remember_login = !h.remember_login;
+                if !h.remember_login {
+                    for p in &mut h.saved_profiles {
+                        p.password.clear();
+                    }
+                }
+                if persist {
+                    save_saved_logins(h.remember_login, &h.saved_profiles);
+                }
+            }
+            A::SelectSavedProfile(idx) => {
+                if let Some(prof) = h.saved_profiles.get(idx).cloned() {
+                    h.server = prof.server;
+                    h.name = prof.name;
+                    h.password = if h.remember_login {
+                        prof.password
+                    } else {
+                        String::new()
+                    };
+                    h.error.clear();
+                }
+            }
+            A::RemoveSavedProfile(idx) => {
+                if idx < h.saved_profiles.len() {
+                    h.saved_profiles.remove(idx);
+                    if persist {
+                        save_saved_logins(h.remember_login, &h.saved_profiles);
+                    }
+                }
+            }
             A::Login | A::Register | A::Upgrade if h.device.is_none() => {
                 if !valid_name(h.name.trim()) || !(8..=128).contains(&h.password.chars().count()) {
                     h.error = "账号限 1–32 个字母、汉字、数字或 ._-，密码限 8–128 个字符".into();
@@ -946,6 +1147,7 @@ impl QuickAgentApp {
                     _ => "register",
                 };
                 let password = std::mem::take(&mut h.password);
+                h.pending_login_password = Some(password.clone());
                 let mut payload = json!({
                     "name": h.name.trim(),
                     "password": password,

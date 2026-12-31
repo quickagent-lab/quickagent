@@ -191,8 +191,20 @@ pub(crate) fn view_msg_context_menu(h: &Hub, p: Palette) -> Option<Element<'_, M
     } else if is_file {
         items = items
             .push(menu_item(
-                "另存为…",
+                "打开文件所在位置",
                 UiIcon::Folder,
+                ink1,
+                A::RevealAttachmentInOs(seq),
+            ))
+            .push(menu_item(
+                "用系统应用打开",
+                UiIcon::ArrowRight,
+                ink1,
+                A::OpenAttachmentExternal(seq),
+            ))
+            .push(menu_item(
+                "另存为…",
+                UiIcon::Download,
                 ink1,
                 A::SaveAttachmentAs(seq),
             ))
@@ -202,6 +214,18 @@ pub(crate) fn view_msg_context_menu(h: &Hub, p: Palette) -> Option<Element<'_, M
                 brand_deep,
                 A::DriveSaveAttachment(seq),
             ));
+    } else if let Some(live) = parse_live_file_meta(mail)
+        && h.live_transfers
+            .get(&live.offer_id)
+            .and_then(|t| t.saved_path.as_ref())
+            .is_some()
+    {
+        items = items.push(menu_item(
+            "打开文件所在位置",
+            UiIcon::Folder,
+            ink1,
+            A::RevealAttachmentInOs(seq),
+        ));
     } else if is_voice_or_audio {
         items = items
             .push(menu_item(
