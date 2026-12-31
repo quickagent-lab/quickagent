@@ -105,10 +105,7 @@ fn node_bytes(node: &HeapNode) -> usize {
     match node {
         HeapNode::Array(values) => items_bytes(values),
         HeapNode::Object(properties) => kv_bytes(properties),
-        HeapNode::Environment { bindings, .. } => bindings
-            .iter()
-            .map(|(k, v)| k.len() + std::mem::size_of::<(String, VmValue)>() + value_bytes(v))
-            .sum(),
+        HeapNode::Environment { env, .. } => env.byte_size(),
         HeapNode::Collection(c) => {
             c.entries.len() * std::mem::size_of::<Option<(VmValue, VmValue)>>()
                 + c.entries
@@ -122,6 +119,410 @@ fn node_bytes(node: &HeapNode) -> usize {
     }
 }
 
+/// Compact cache-friendly indexed slot table for lexical environments.
+/// Small scopes (2–24 bindings) scan linearly in L1 cache with zero BTreeMap overhead;
+/// larger scopes lazily build a HashMap index for O(1) lookups. TDZ flags for the first
+/// 64 slots live in a zero-allocation `u64` bitmask.
+#[derive(Clone, Debug, Default)]
+pub(super) struct EnvBindings {
+    slots: Vec<(String, VmValue)>,
+    index: Option<HashMap<String, usize>>,
+    tdz_mask: u64,
+    tdz_extra: Option<BTreeSet<String>>,
+}
+
+impl PartialEq for EnvBindings {
+    fn eq(&self, other: &Self) -> bool {
+        if self.slots.len() != other.slots.len() {
+            return false;
+        }
+        for (i, (k, v)) in self.slots.iter().enumerate() {
+            let Some(j) = other.find_slot(k) else {
+                return false;
+            };
+            if other.slots[j].1 != *v || self.is_uninitialized_at(i, k) != other.is_uninitialized_at(j, k) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl EnvBindings {
+    const INDEX_THRESHOLD: usize = 24;
+
+    pub(super) fn from_slots(
+        mut slots: Vec<(String, VmValue)>,
+        uninitialized: &[String],
+    ) -> Self {
+        let mut env = Self {
+            slots: Vec::new(),
+            index: None,
+            tdz_mask: 0,
+            tdz_extra: None,
+        };
+        if slots.len() <= Self::INDEX_THRESHOLD && uninitialized.is_empty() {
+            env.slots = slots;
+            return env;
+        }
+        env.slots = Vec::with_capacity(slots.len() + uninitialized.len());
+        for (k, v) in slots.drain(..) {
+            env.insert(k, v);
+        }
+        for name in uninitialized {
+            let idx = if let Some(idx) = env.find_slot(name) {
+                idx
+            } else {
+                let idx = env.slots.len();
+                if let Some(map) = env.index.as_mut() {
+                    map.insert(name.clone(), idx);
+                }
+                env.slots.push((name.clone(), VmValue::Undefined));
+                env.maybe_build_index();
+                idx
+            };
+            env.mark_uninitialized(idx, name);
+        }
+        env
+    }
+
+    pub(super) fn from_map(
+        bindings: BTreeMap<String, VmValue>,
+        uninitialized: BTreeSet<String>,
+    ) -> Self {
+        let mut slots = Vec::with_capacity(bindings.len() + uninitialized.len());
+        for (k, v) in bindings {
+            slots.push((k, v));
+        }
+        let mut env = Self {
+            slots,
+            index: None,
+            tdz_mask: 0,
+            tdz_extra: None,
+        };
+        env.maybe_build_index();
+        for name in uninitialized {
+            let idx = if let Some(idx) = env.find_slot(&name) {
+                idx
+            } else {
+                let idx = env.slots.len();
+                if let Some(map) = env.index.as_mut() {
+                    map.insert(name.clone(), idx);
+                }
+                env.slots.push((name.clone(), VmValue::Undefined));
+                env.maybe_build_index();
+                idx
+            };
+            env.mark_uninitialized(idx, &name);
+        }
+        env
+    }
+
+    #[inline]
+    fn maybe_build_index(&mut self) {
+        if self.index.is_none() && self.slots.len() > Self::INDEX_THRESHOLD {
+            let mut map = HashMap::with_capacity(self.slots.len());
+            for (i, (k, _)) in self.slots.iter().enumerate() {
+                map.insert(k.clone(), i);
+            }
+            self.index = Some(map);
+        }
+    }
+
+    #[inline]
+    fn mark_uninitialized(&mut self, idx: usize, name: &str) {
+        if idx < 64 {
+            self.tdz_mask |= 1u64 << idx;
+        } else {
+            self.tdz_extra
+                .get_or_insert_with(BTreeSet::new)
+                .insert(name.to_owned());
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear_uninitialized(&mut self, idx: usize, name: &str) {
+        if idx < 64 {
+            self.tdz_mask &= !(1u64 << idx);
+        } else if let Some(extra) = self.tdz_extra.as_mut() {
+            extra.remove(name);
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_uninitialized_at(&self, idx: usize, name: &str) -> bool {
+        if idx < 64 {
+            (self.tdz_mask & (1u64 << idx)) != 0
+        } else {
+            self.tdz_extra
+                .as_ref()
+                .is_some_and(|extra| extra.contains(name))
+        }
+    }
+
+    #[inline]
+    pub(super) fn find_slot(&self, name: &str) -> Option<usize> {
+        if let Some(map) = &self.index {
+            map.get(name).copied()
+        } else {
+            self.slots.iter().position(|(k, _)| k == name)
+        }
+    }
+
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[inline]
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, (String, VmValue)> {
+        self.slots.iter()
+    }
+
+    #[inline]
+    pub(super) fn slot_value(&self, idx: usize) -> &VmValue {
+        &self.slots[idx].1
+    }
+
+    #[inline]
+    pub(super) fn set_slot_value(&mut self, idx: usize, value: VmValue) {
+        self.slots[idx].1 = value;
+    }
+
+    pub(super) fn ensure_slot(&mut self, name: &str, default_val: VmValue) -> usize {
+        if let Some(idx) = self.find_slot(name) {
+            idx
+        } else {
+            let idx = self.slots.len();
+            if let Some(map) = self.index.as_mut() {
+                map.insert(name.to_owned(), idx);
+            }
+            self.slots.push((name.to_owned(), default_val));
+            self.maybe_build_index();
+            idx
+        }
+    }
+
+    pub(super) fn remove_by_name(&mut self, name: &str) {
+        let Some(idx) = self.find_slot(name) else {
+            return;
+        };
+        self.clear_uninitialized(idx, name);
+        let old_tdz_names: Vec<String> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(i, (k, _))| *i != idx && self.is_uninitialized_at(*i, k))
+            .map(|(_, (k, _))| k.clone())
+            .collect();
+        self.slots.remove(idx);
+        self.tdz_mask = 0;
+        self.tdz_extra = None;
+        self.index = None;
+        self.maybe_build_index();
+        for k in old_tdz_names {
+            if let Some(new_idx) = self.find_slot(&k) {
+                self.mark_uninitialized(new_idx, &k);
+            }
+        }
+    }
+
+    pub(super) fn insert(&mut self, name: String, value: VmValue) {
+        if let Some(idx) = self.find_slot(&name) {
+            self.slots[idx].1 = value;
+        } else {
+            let idx = self.slots.len();
+            if let Some(map) = self.index.as_mut() {
+                map.insert(name.clone(), idx);
+            }
+            self.slots.push((name, value));
+            self.maybe_build_index();
+        }
+    }
+
+    pub(super) fn byte_size(&self) -> usize {
+        self.slots
+            .iter()
+            .map(|(k, v)| k.len() + std::mem::size_of::<(String, VmValue)>() + value_bytes(v))
+            .sum()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct EnvBindingsWire {
+    bindings: BTreeMap<String, VmValue>,
+    #[serde(default)]
+    uninitialized: BTreeSet<String>,
+}
+
+impl Serialize for EnvBindings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut bindings = BTreeMap::new();
+        let mut uninitialized = BTreeSet::new();
+        for (idx, (k, v)) in self.slots.iter().enumerate() {
+            bindings.insert(k.clone(), v.clone());
+            if self.is_uninitialized_at(idx, k) {
+                uninitialized.insert(k.clone());
+            }
+        }
+        EnvBindingsWire {
+            bindings,
+            uninitialized,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EnvBindings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let wire = EnvBindingsWire::deserialize(deserializer)?;
+        Ok(Self::from_map(wire.bindings, wire.uninitialized))
+    }
+}
+
+/// Direct-indexed O(1) heap node slab (`slots[id.0]`), falling back to a `BTreeMap`
+/// only for sparse restored snapshots with IDs >= `MAX_DIRECT_SLOTS`.
+/// Preserves 100% JSON wire compatibility with `BTreeMap<HeapId, HeapNode>`.
+#[derive(Clone, Debug, Default)]
+pub(super) struct HeapNodes {
+    slots: Vec<Option<HeapNode>>,
+    len: usize,
+    overflow: BTreeMap<HeapId, HeapNode>,
+}
+
+impl HeapNodes {
+    const MAX_DIRECT_SLOTS: usize = 1_048_576;
+
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub(super) fn get(&self, id: &HeapId) -> Option<&HeapNode> {
+        let raw = id.0 as usize;
+        if raw < self.slots.len() {
+            self.slots[raw].as_ref()
+        } else if raw < Self::MAX_DIRECT_SLOTS {
+            None
+        } else {
+            self.overflow.get(id)
+        }
+    }
+
+    #[inline]
+    pub(super) fn get_mut(&mut self, id: &HeapId) -> Option<&mut HeapNode> {
+        let raw = id.0 as usize;
+        if raw < self.slots.len() {
+            self.slots[raw].as_mut()
+        } else if raw < Self::MAX_DIRECT_SLOTS {
+            None
+        } else {
+            self.overflow.get_mut(id)
+        }
+    }
+
+    #[inline]
+    pub(super) fn insert(&mut self, id: HeapId, node: HeapNode) {
+        let raw = id.0 as usize;
+        if raw < Self::MAX_DIRECT_SLOTS {
+            if raw >= self.slots.len() {
+                self.slots.resize_with(raw + 1, || None);
+            }
+            if self.slots[raw].replace(node).is_none() {
+                self.len += 1;
+            }
+        } else if self.overflow.insert(id, node).is_none() {
+            self.len += 1;
+        }
+    }
+
+    pub(super) fn retain<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&HeapId, &mut HeapNode) -> bool,
+    {
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(node) = slot {
+                let id = HeapId(idx as u64);
+                if !keep(&id, node) {
+                    *slot = None;
+                    self.len = self.len.saturating_sub(1);
+                }
+            }
+        }
+        if !self.overflow.is_empty() {
+            let before = self.overflow.len();
+            self.overflow.retain(|id, node| keep(id, node));
+            self.len = self.len.saturating_sub(before - self.overflow.len());
+        }
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &HeapNode> {
+        self.slots
+            .iter()
+            .filter_map(Option::as_ref)
+            .chain(self.overflow.values())
+    }
+
+    pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut HeapNode> {
+        self.slots
+            .iter_mut()
+            .filter_map(Option::as_mut)
+            .chain(self.overflow.values_mut())
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (HeapId, &HeapNode)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| slot.as_ref().map(|n| (HeapId(idx as u64), n)))
+            .chain(self.overflow.iter().map(|(&id, n)| (id, n)))
+    }
+
+    pub(super) fn keys(&self) -> Vec<HeapId> {
+        let mut out = Vec::with_capacity(self.len);
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if slot.is_some() {
+                out.push(HeapId(idx as u64));
+            }
+        }
+        out.extend(self.overflow.keys().copied());
+        out
+    }
+}
+
+impl Serialize for HeapNodes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.len))?;
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if let Some(node) = slot {
+                map.serialize_entry(&HeapId(idx as u64), node)?;
+            }
+        }
+        for (id, node) in &self.overflow {
+            map.serialize_entry(id, node)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for HeapNodes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = BTreeMap::<HeapId, HeapNode>::deserialize(deserializer)?;
+        let mut out = Self::default();
+        if let Some((max_id, _)) = raw.last_key_value()
+            && (max_id.0 as usize) < Self::MAX_DIRECT_SLOTS
+        {
+            out.slots.reserve((max_id.0 as usize) + 1);
+        }
+        for (id, node) in raw {
+            out.insert(id, node);
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) enum HeapNode {
     Object(#[serde(deserialize_with = "deserialize_properties")] Vec<(String, VmValue)>),
@@ -130,10 +531,8 @@ pub(super) enum HeapNode {
     Iterator(super::js_collections::IteratorState),
     Environment {
         parent: Option<HeapId>,
-        bindings: BTreeMap<String, VmValue>,
-        /// let/const names still in their temporal dead zone.
-        #[serde(default)]
-        uninitialized: BTreeSet<String>,
+        #[serde(flatten)]
+        env: EnvBindings,
     },
     Closure {
         function: String,
@@ -192,7 +591,7 @@ pub(super) struct Heap {
     #[serde(default)]
     method_homes: BTreeMap<HeapId,HeapId>,
     next_id: u64,
-    nodes: BTreeMap<HeapId, HeapNode>,
+    nodes: HeapNodes,
     /// Collection schedule. Derived after the first collection, so it is
     /// never persisted and a restored heap simply collects once.
     #[serde(skip)]
@@ -543,9 +942,10 @@ impl Heap {
     /// Add an initialized binding to one environment, such as a hoisted function.
     pub(super) fn define_binding(&mut self, environment: HeapId, name: &str, value: VmValue) -> Result<()> {
         self.add_pressure(value_bytes(&value));
-        let (bindings, uninitialized) = self.environment_mut(environment)?;
-        uninitialized.remove(name);
-        bindings.insert(name.to_owned(), value);
+        let env = self.environment_mut(environment)?;
+        let idx = env.ensure_slot(name, VmValue::Undefined);
+        env.clear_uninitialized(idx, name);
+        env.set_slot_value(idx, value);
         Ok(())
     }
 
@@ -563,15 +963,16 @@ impl Heap {
             .readonly_bindings
             .get_mut(&environment)
             .is_some_and(|set| set.remove(name));
-        let (bindings, dead) = self.environment_mut(environment)?;
-        let previous = (!dead.contains(name))
-            .then(|| bindings.get(name).cloned().map(|v| (v, was_readonly)))
-            .flatten();
-        bindings.entry(name.to_owned()).or_insert(VmValue::Undefined);
+        let env = self.environment_mut(environment)?;
+        let previous = env.find_slot(name).and_then(|idx| {
+            (!env.is_uninitialized_at(idx, name))
+                .then(|| (env.slot_value(idx).clone(), was_readonly))
+        });
+        let idx = env.ensure_slot(name, VmValue::Undefined);
         if uninitialized {
-            dead.insert(name.to_owned());
+            env.mark_uninitialized(idx, name);
         } else {
-            dead.remove(name);
+            env.clear_uninitialized(idx, name);
         }
         Ok(previous)
     }
@@ -586,14 +987,17 @@ impl Heap {
         previous: Option<(VmValue, bool)>,
     ) -> Result<()> {
         let removed_tdz = {
-            let (bindings, dead) = self.environment_mut(environment)?;
-            if dead.remove(name) {
+            let env = self.environment_mut(environment)?;
+            if let Some(idx) = env.find_slot(name)
+                && env.is_uninitialized_at(idx, name)
+            {
+                env.clear_uninitialized(idx, name);
                 match &previous {
                     Some((prev_value, _)) => {
-                        bindings.insert(name.to_owned(), prev_value.clone());
+                        env.set_slot_value(idx, prev_value.clone());
                     }
                     None => {
-                        bindings.remove(name);
+                        env.remove_by_name(name);
                     }
                 }
                 true
@@ -876,13 +1280,11 @@ impl Heap {
                             visit(source);
                         }
                     }
-                    HeapNode::Environment {
-                        parent, bindings, ..
-                    } => {
+                    HeapNode::Environment { parent, env } => {
                         if let Some(parent) = parent {
                             pending.push(*parent);
                         }
-                        for value in bindings.values() {
+                        for (_, value) in env.iter() {
                             if let VmValue::Reference(child) = value {
                                 pending.push(*child);
                             }
@@ -972,7 +1374,7 @@ impl Heap {
         self.deleted_properties.retain(|id, _| live.contains(id));
         self.non_extensible.retain(|id| live.contains(id));
         self.object_indices.retain(|id, _| live.contains(id));
-        for (&id, node) in &self.nodes {
+        for (id, node) in self.nodes.iter() {
             if let HeapNode::Object(props) = node
                 && props.len() > OBJECT_INDEX_THRESHOLD
                 && !self.object_indices.contains_key(&id)
@@ -1316,15 +1718,89 @@ impl Heap {
         bindings: BTreeMap<String, VmValue>,
         uninitialized: BTreeSet<String>,
     ) -> Result<HeapId> {
-        let mut bindings = bindings;
-        for name in &uninitialized {
-            bindings.entry(name.clone()).or_insert(VmValue::Undefined);
-        }
         self.allocate(HeapNode::Environment {
             parent,
-            bindings,
-            uninitialized,
+            env: EnvBindings::from_map(bindings, uninitialized),
         })
+    }
+
+    /// Fast indexed-slot environment allocation avoiding intermediate `BTreeMap` / `BTreeSet`.
+    pub(super) fn new_environment_slots(
+        &mut self,
+        parent: Option<HeapId>,
+        slots: Vec<(String, VmValue)>,
+        uninitialized: &[String],
+    ) -> Result<HeapId> {
+        self.allocate(HeapNode::Environment {
+            parent,
+            env: EnvBindings::from_slots(slots, uninitialized),
+        })
+    }
+
+    pub(super) fn is_plain_iterable_array(&self, id: HeapId) -> bool {
+        if !matches!(self.get(id), Ok(HeapNode::Array(_))) {
+            return false;
+        }
+        if self.array_holes.get(&id).is_some_and(|h| !h.is_empty()) {
+            return false;
+        }
+        if self
+            .descriptors
+            .get(&id)
+            .is_some_and(|m| m.values().any(|d| d.accessor.is_some()))
+        {
+            return false;
+        }
+        let Some(&array_proto) = self.intrinsics.get("Array.prototype") else {
+            return false;
+        };
+        if self.prototype_of(id) != Some(array_proto) {
+            return false;
+        }
+        let Some(&iter_sym) = self.well_known_symbols.get("iterator") else {
+            return false;
+        };
+        let iter_key = Self::symbol_storage_key(iter_sym);
+        if self.own_property(id, &iter_key).ok().flatten().is_some() {
+            return false;
+        }
+        let Some(&native_values) = self.natives.get("method:Array.values") else {
+            return false;
+        };
+        self.own_property(array_proto, &iter_key)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == VmValue::Reference(native_values))
+    }
+
+    pub(super) fn is_native_promise_then_intact(&self, id: HeapId) -> bool {
+        if !matches!(self.get(id), Ok(HeapNode::Promise { .. })) {
+            return false;
+        }
+        if self.own_property(id, "then").ok().flatten().is_some() {
+            return false;
+        }
+        let Some(&proto) = self.intrinsics.get("Promise.prototype") else {
+            return false;
+        };
+        if self.prototype_of(id) != Some(proto) {
+            return false;
+        }
+        if self
+            .own_descriptor(proto, "then")
+            .ok()
+            .flatten()
+            .is_some_and(|d| d.accessor.is_some())
+        {
+            return false;
+        }
+        let Some(&native_then) = self.natives.get("method:Promise.then") else {
+            return false;
+        };
+        self.own_property(proto, "then")
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == VmValue::Reference(native_then))
     }
 
     pub(super) fn environment_parent(&self, environment: HeapId) -> Result<Option<HeapId>> {
@@ -1347,14 +1823,11 @@ impl Heap {
     /// Bindings of one environment that have been initialized, without its parents.
     pub(super) fn initialized_bindings(&self, environment: HeapId) -> Result<Vec<(String, VmValue)>> {
         match self.get(environment)? {
-            HeapNode::Environment {
-                bindings,
-                uninitialized,
-                ..
-            } => Ok(bindings
+            HeapNode::Environment { env, .. } => Ok(env
                 .iter()
-                .filter(|(name, _)| !uninitialized.contains(*name))
-                .map(|(name, value)| (name.clone(), value.clone()))
+                .enumerate()
+                .filter(|(idx, (name, _))| !env.is_uninitialized_at(*idx, name))
+                .map(|(_, (name, value))| (name.clone(), value.clone()))
                 .collect()),
             _ => bail!("reference is not a lexical environment"),
         }
@@ -1364,25 +1837,35 @@ impl Heap {
     /// in their temporal dead zone.
     pub(super) fn binding_names(&self, environment: HeapId) -> Result<Vec<String>> {
         match self.get(environment)? {
-            HeapNode::Environment { bindings, .. } => Ok(bindings.keys().cloned().collect()),
+            HeapNode::Environment { env, .. } => {
+                Ok(env.iter().map(|(name, _)| name.clone()).collect())
+            }
             _ => bail!("reference is not a lexical environment"),
         }
     }
 
-    /// The environment that binds `name`, innermost first.
-    fn binding_owner(&self, mut environment: HeapId, name: &str) -> Result<HeapId> {
-        // A cycle can only arise from an invalid or corrupted snapshot.
-        let mut visited = BTreeSet::new();
+    fn binding_owner(&self, environment: HeapId, name: &str) -> Result<HeapId> {
+        Ok(self.binding_owner_slot(environment, name)?.0)
+    }
+
+    /// The environment that binds `name` along with its slot index, innermost first.
+    /// Zero-allocation fast path for normal scope depths (<= 64); falls back to
+    /// cycle tracking only if a corrupted snapshot creates deep/cyclic links.
+    fn binding_owner_slot(&self, mut environment: HeapId, name: &str) -> Result<(HeapId, usize)> {
+        let mut depth = 0usize;
+        let mut visited: Option<BTreeSet<HeapId>> = None;
         loop {
-            if !visited.insert(environment) {
-                bail!("cyclic lexical environment");
+            depth += 1;
+            if depth > 64 {
+                let set = visited.get_or_insert_with(BTreeSet::new);
+                if !set.insert(environment) {
+                    bail!("cyclic lexical environment");
+                }
             }
             match self.get(environment)? {
-                HeapNode::Environment {
-                    parent, bindings, ..
-                } => {
-                    if bindings.contains_key(name) {
-                        return Ok(environment);
+                HeapNode::Environment { parent, env } => {
+                    if let Some(slot) = env.find_slot(name) {
+                        return Ok((environment, slot));
                     }
                     environment = match parent {
                         Some(parent) => *parent,
@@ -1399,38 +1882,26 @@ impl Heap {
         }
     }
 
-    fn environment_mut(
-        &mut self,
-        environment: HeapId,
-    ) -> Result<(&mut BTreeMap<String, VmValue>, &mut BTreeSet<String>)> {
+    fn environment_mut(&mut self, environment: HeapId) -> Result<&mut EnvBindings> {
         match self
             .nodes
             .get_mut(&environment)
             .context("unknown heap reference")?
         {
-            HeapNode::Environment {
-                bindings,
-                uninitialized,
-                ..
-            } => Ok((bindings, uninitialized)),
+            HeapNode::Environment { env, .. } => Ok(env),
             _ => bail!("reference is not a lexical environment"),
         }
     }
 
     pub(super) fn lookup_binding(&self, environment: HeapId, name: &str) -> Result<VmValue> {
-        let owner = self.binding_owner(environment, name)?;
-        let HeapNode::Environment {
-            bindings,
-            uninitialized,
-            ..
-        } = self.get(owner)?
-        else {
+        let (owner, slot) = self.binding_owner_slot(environment, name)?;
+        let HeapNode::Environment { env, .. } = self.get(owner)? else {
             bail!("reference is not a lexical environment")
         };
-        if uninitialized.contains(name) {
+        if env.is_uninitialized_at(slot, name) {
             bail!("ReferenceError: Cannot access '{name}' before initialization");
         }
-        Ok(bindings.get(name).cloned().unwrap_or(VmValue::Undefined))
+        Ok(env.slot_value(slot).clone())
     }
 
     /// Assignment to an existing binding; a let/const in its dead zone throws.
@@ -1440,15 +1911,16 @@ impl Heap {
         name: &str,
         value: VmValue,
     ) -> Result<()> {
-        let owner = self.binding_owner(environment, name)?;
-        let (_, uninitialized) = self.environment_mut(owner)?;
-        if uninitialized.contains(name) {
+        let (owner, slot) = self.binding_owner_slot(environment, name)?;
+        if self.readonly_bindings.get(&owner).is_some_and(|names| names.contains(name)) {
+            bail!("TypeError: Assignment to constant class binding {name}");
+        }
+        self.add_pressure(value_bytes(&value));
+        let env = self.environment_mut(owner)?;
+        if env.is_uninitialized_at(slot, name) {
             bail!("ReferenceError: Cannot access '{name}' before initialization");
         }
-        if self.readonly_bindings.get(&owner).is_some_and(|names|names.contains(name)){bail!("TypeError: Assignment to constant class binding {name}");}
-        self.add_pressure(value_bytes(&value));
-        let (bindings,_)=self.environment_mut(owner)?;
-        bindings.insert(name.to_owned(), value);
+        env.set_slot_value(slot, value);
         Ok(())
     }
 
@@ -1460,10 +1932,10 @@ impl Heap {
         value: VmValue,
     ) -> Result<()> {
         self.add_pressure(value_bytes(&value));
-        let owner = self.binding_owner(environment, name)?;
-        let (bindings, uninitialized) = self.environment_mut(owner)?;
-        uninitialized.remove(name);
-        bindings.insert(name.to_owned(), value);
+        let (owner, slot) = self.binding_owner_slot(environment, name)?;
+        let env = self.environment_mut(owner)?;
+        env.clear_uninitialized(slot, name);
+        env.set_slot_value(slot, value);
         Ok(())
     }
 }

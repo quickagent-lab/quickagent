@@ -18,7 +18,11 @@ impl Runtime {
             .get(name)
             .with_context(|| format!("unknown function {name}"))?;
         // As in JavaScript: missing arguments are undefined, extra ones ignored.
-        let actual_args = args.clone();
+        let actual_args = if function.arguments_object {
+            Some(args.clone())
+        } else {
+            None
+        };
         let mut args = args;
         if let Some(index) = function.rest_parameter {
             ensure!(index + 1 == function.params.len(), "invalid rest parameter index");
@@ -28,19 +32,39 @@ impl Runtime {
             args.push(rest);
         }
         args.resize(function.params.len(), VmValue::Undefined);
-        let mut bindings: BTreeMap<String, VmValue> = if function.parameter_scope {
-            BTreeMap::new()
-        } else {
-            function.vars.iter().map(|name| (name.clone(), VmValue::Undefined)).collect()
-        };
-        bindings.extend(function.params.iter().cloned().zip(args));
-        if function.arguments_object {
-            let arguments = heap.allocate(HeapNode::Array(actual_args))?;
-            bindings.insert("arguments".into(), VmValue::Reference(arguments));
-        }
-        if !function.lexical_this {bindings.insert("\0this".into(),VmValue::Undefined);bindings.insert("\0newTarget".into(),VmValue::Undefined);bindings.insert("\0home".into(),VmValue::Undefined);bindings.insert("\0activeConstructor".into(),VmValue::Undefined);}
         let lexical = if function.parameter_scope { &function.parameter_lexical } else { &function.lexical };
-        let env = heap.new_environment(parent, bindings, lexical.iter().cloned().collect())?;
+        let cap = function.params.len()
+            + if function.parameter_scope { 0 } else { function.vars.len() }
+            + usize::from(function.arguments_object)
+            + if function.lexical_this { 0 } else { 4 };
+        let mut slots = Vec::with_capacity(cap);
+        if !function.parameter_scope {
+            for var_name in &function.vars {
+                slots.push((var_name.clone(), VmValue::Undefined));
+            }
+        }
+        for (param_name, val) in function.params.iter().zip(args) {
+            if let Some((_, existing)) = slots.iter_mut().find(|(k, _)| k == param_name) {
+                *existing = val;
+            } else {
+                slots.push((param_name.clone(), val));
+            }
+        }
+        if let Some(actual_args) = actual_args {
+            let arguments = heap.allocate(HeapNode::Array(actual_args))?;
+            if let Some((_, existing)) = slots.iter_mut().find(|(k, _)| k == "arguments") {
+                *existing = VmValue::Reference(arguments);
+            } else {
+                slots.push(("arguments".into(), VmValue::Reference(arguments)));
+            }
+        }
+        if !function.lexical_this {
+            slots.push(("\0this".into(), VmValue::Undefined));
+            slots.push(("\0newTarget".into(), VmValue::Undefined));
+            slots.push(("\0home".into(), VmValue::Undefined));
+            slots.push(("\0activeConstructor".into(), VmValue::Undefined));
+        }
+        let env = heap.new_environment_slots(parent, slots, lexical)?;
         Ok(Frame {
             function: name.into(),
             pc: 0,
@@ -502,6 +526,11 @@ impl Runtime {
                         let promise=self.promises.create_heap_promise(&mut self.heap)?;self.async_promises.push(promise);
                         self.store(destination,VmValue::Reference(promise))?;
                         if method=="reject" {self.promises.settle_heap_promise(&mut self.heap,promise,super::promise::Outcome::Rejected(value))?;}else{self.resolve_async(Some(promise),value)?;}
+                        return Ok(None);
+                    }
+                    if matches!(method, "all" | "allSettled")
+                        && self.try_fast_promise_combinator(&args, method == "allSettled", &destination)?
+                    {
                         return Ok(None);
                     }
                     let helper=match method {"all"=>"$$promiseAll","allSettled"=>"$$promiseAllSettled","race"=>"$$promiseRace","any"=>"$$promiseAny",_=>bail!("TypeError: unsupported Promise static method")};

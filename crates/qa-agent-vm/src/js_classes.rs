@@ -49,15 +49,16 @@ impl Heap {
         self.method_homes.get(&id).copied()
     }
     pub(crate) fn uninitialize_this(&mut self, env: HeapId) -> Result<()> {
-        let (_, tdz) = self.environment_mut(env)?;
-        tdz.insert("\0this".into());
+        let bindings = self.environment_mut(env)?;
+        let idx = bindings.ensure_slot("\0this", VmValue::Undefined);
+        bindings.mark_uninitialized(idx, "\0this");
         Ok(())
     }
     pub(crate) fn initialize_this(&mut self, env: HeapId, value: VmValue) -> Result<()> {
-        let owner = self.binding_owner(env, "\0this")?;
-        let (_, tdz) = self.environment_mut(owner)?;
+        let (owner, slot) = self.binding_owner_slot(env, "\0this")?;
+        let bindings = self.environment_mut(owner)?;
         ensure!(
-            tdz.contains("\0this"),
+            bindings.is_uninitialized_at(slot, "\0this"),
             "ReferenceError: Super constructor may only initialize this once"
         );
         self.initialize_binding(owner, "\0this", value)

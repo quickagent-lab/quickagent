@@ -429,12 +429,18 @@ fn vm_unlimited_stackless_coroutines_and_async_host_fanout() {
             return { count: out.length, sum };
         }
     "#;
-    let pure_run = runtime(pure_src);
+    let mut pure_run = runtime(pure_src);
     let t0 = std::time::Instant::now();
-    let pure_val = returned(pure_run);
+    let pure_val = match pure_run.next() {
+        State::Returned(v) => v,
+        other => panic!("expected Returned, got {other:?}"),
+    };
     let pure_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(pure_val, json!({"count": 256, "sum": 65536}));
-    eprintln!("256 stackless JS coroutines (512 await hops): {pure_ms:.2} ms");
+    eprintln!(
+        "256 stackless JS coroutines (512 await hops): {pure_ms:.2} ms | {}",
+        pure_run.perf_summary()
+    );
 
     // 2. 100 concurrent async host reads (> old 32/64 caps) coalesce & complete without cap error.
     let io_src = r#"
@@ -514,4 +520,42 @@ fn vm_unlimited_stackless_coroutines_and_async_host_fanout() {
     };
     assert_eq!(dispatched, 100);
     assert_eq!(vout, json!(100));
+
+    // 4. Verify native Promise.all combinator survives full JSON snapshot/restore mid-flight!
+    let snap_src = r#"
+        /** @virtual Double value x and return { v: number }. */
+        async function dbl(x) {}
+        async function main() {
+            const out = await Promise.all([dbl(10), dbl(20), 30]);
+            const settled = await Promise.allSettled([dbl(5), Promise.reject("boom")]);
+            return {
+                vals: [out[0].v, out[1].v, out[2]],
+                settled: [settled[0].status, settled[0].value.v, settled[1].status, settled[1].reason],
+            };
+        }
+    "#;
+    let mut srun = runtime(snap_src);
+    let snap_out = loop {
+        match srun.next_concurrent() {
+            crate::runtime::ConcurrentState::Actions(actions) => {
+                // Freeze & restore Runtime to JSON mid-combinator!
+                let frozen = serde_json::to_value(&srun).unwrap();
+                srun = serde_json::from_value(frozen).unwrap();
+                for a in actions {
+                    let n = match &a.kind {
+                        ActionKind::Call { args, .. } => args[0].as_i64().unwrap_or(0),
+                        _ => 0,
+                    };
+                    srun.resume_action(&a.id, json!({"v": n * 2}), false).unwrap();
+                }
+            }
+            crate::runtime::ConcurrentState::Returned(v) => break v,
+            crate::runtime::ConcurrentState::Failed(err) => panic!("snapshot combinator failed: {err}"),
+            crate::runtime::ConcurrentState::Waiting => panic!("unexpected Waiting"),
+        }
+    };
+    assert_eq!(
+        snap_out,
+        json!({"vals": [20, 40, 30], "settled": ["fulfilled", 10, "rejected", "boom"]})
+    );
 }

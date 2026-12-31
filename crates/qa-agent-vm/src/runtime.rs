@@ -150,6 +150,20 @@ struct SuspendedCoroutine {
     at: Location,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+struct PromiseCombinator {
+    target: HeapId,
+    results: HeapId,
+    remaining: usize,
+    settled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CombinatorSlot {
+    combinator_id: u64,
+    index: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct PromiseReaction {
     #[serde(default)]
     at: Option<Location>,
@@ -205,6 +219,12 @@ pub struct Runtime {
     adopting: BTreeMap<super::promise::ContinuationId, Option<HeapId>>,
     #[serde(default)]
     reactions:BTreeMap<super::promise::ContinuationId, PromiseReaction>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    combinators: BTreeMap<u64, PromiseCombinator>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    combinator_slots: BTreeMap<super::promise::ContinuationId, CombinatorSlot>,
+    #[serde(default)]
+    next_combinator_id: u64,
     #[serde(default)]
     async_promises: Vec<HeapId>,
     #[serde(default)]

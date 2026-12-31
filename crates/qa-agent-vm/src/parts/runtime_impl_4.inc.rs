@@ -151,9 +151,9 @@ impl Runtime {
                     break;
                 }
                 hops += 1;
-                if let Ok(HeapNode::Environment { parent, bindings, .. }) = self.heap.get(env_id) {
-                    bindings.len().hash(&mut h);
-                    for (k, v) in bindings {
+                if let Ok(HeapNode::Environment { parent, env }) = self.heap.get(env_id) {
+                    env.len().hash(&mut h);
+                    for (k, v) in env.iter() {
                         if k.starts_with('\0') {
                             continue;
                         }
@@ -199,6 +199,24 @@ impl Runtime {
     }
     #[cfg(test)]
     pub(super) fn gc_collections(&self) -> usize { self.heap.gc_collections }
+    #[cfg(test)]
+    pub(super) fn perf_summary(&self) -> String {
+        let mut hot: Vec<(&str, usize, u64)> = self
+            .line_instructions
+            .iter()
+            .flat_map(|(f, lines)| lines.iter().map(move |(l, c)| (f.as_str(), *l, *c)))
+            .collect();
+        hot.sort_by(|a, b| b.2.cmp(&a.2));
+        hot.truncate(6);
+        format!(
+            "steps={} instr={} gcs={} nodes={} hot={:?}",
+            self.total_vm_steps,
+            self.total_instructions,
+            self.heap.gc_collections,
+            self.heap.node_count(),
+            hot
+        )
+    }
     /// Must run between instructions: temporaries live only in frames and roots.
     fn collect_garbage(&mut self) -> Result<()> {
         self.async_promises.retain(|id| match self.heap.get(*id) {
@@ -232,6 +250,10 @@ impl Runtime {
         for reaction in self.reactions.values() {
             roots.extend([reaction.fulfilled.clone(), reaction.rejected.clone(), VmValue::Reference(reaction.target)]);
             roots.extend(reaction.origin.iter().copied().map(VmValue::Reference));
+        }
+        for comb in self.combinators.values() {
+            roots.push(VmValue::Reference(comb.target));
+            roots.push(VmValue::Reference(comb.results));
         }
         for frame in self.frames.iter().chain(self.continuations.values().flat_map(|c| c.frames.iter())) {
             roots.extend(frame.generator.map(VmValue::Reference));

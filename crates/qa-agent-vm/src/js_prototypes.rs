@@ -460,7 +460,7 @@ impl Heap {
         let getters=self.builtin_getters.clone();
         for (id,props) in getters {for (key,kind) in props {let g=self.native(&format!("getter:{kind}.{key}"))?;self.descriptors.entry(id).or_default().insert(key,PropertyMeta{writable:false,enumerable:false,configurable:true,accessor:Some((VmValue::Reference(g),VmValue::Undefined))});}}
         self.realm_ready = true;
-        for id in self.nodes.keys().copied().collect::<Vec<_>>() {
+        for id in self.nodes.keys() {
             self.initialize_node(id)?;
         }
         Ok(())

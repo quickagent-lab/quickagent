@@ -58,6 +58,13 @@ impl Runtime {
                         }
                         continue;
                     }
+                    if let Some(slot) = self.combinator_slots.remove(&job.continuation) {
+                        if let Err(error) = self.settle_combinator_slot(slot, job.outcome) {
+                            self.finished = true;
+                            self.error = Some(json!({"message": format!("{error:#}")}));
+                        }
+                        continue;
+                    }
                     if let Some(reaction) = self.reactions.remove(&job.continuation) {
                         let at=reaction.at.clone().unwrap_or(Location{line:0,column:0});
                         let (callback, value, rejected) = match job.outcome {
@@ -343,14 +350,28 @@ impl Runtime {
                 }
             }
             let at = instruction.at.clone();
-            let work_site = self.work_site();
             if charge {
                 if !self.unbounded_instructions {
                     self.fuel -= 1;
                 }
                 self.total_instructions = self.total_instructions.saturating_add(1);
-                if let Some((function, location)) = &work_site {
-                    *self.line_instructions.entry(function.clone()).or_default().entry(location.line).or_default() += 1;
+                let top_fn = &self.frames.last().unwrap().function;
+                if !top_fn.starts_with("$$") {
+                    if let Some(lines) = self.line_instructions.get_mut(top_fn.as_str()) {
+                        *lines.entry(at.line).or_default() += 1;
+                    } else {
+                        let mut lines = BTreeMap::new();
+                        lines.insert(at.line, 1);
+                        self.line_instructions.insert(top_fn.clone(), lines);
+                    }
+                } else if let Some((function, location)) = self.work_site() {
+                    if let Some(lines) = self.line_instructions.get_mut(function.as_str()) {
+                        *lines.entry(location.line).or_default() += 1;
+                    } else {
+                        let mut lines = BTreeMap::new();
+                        lines.insert(location.line, 1);
+                        self.line_instructions.insert(function, lines);
+                    }
                 }
             }
             let outcome = (|| -> Result<Option<Action>> {
@@ -373,10 +394,10 @@ impl Runtime {
                     }
                     Op::EnterScope(names) => {
                         let frame = self.frames.last_mut().unwrap();
-                        frame.env = Some(self.heap.new_environment(
+                        frame.env = Some(self.heap.new_environment_slots(
                             frame.env,
-                            BTreeMap::new(),
-                            names.into_iter().collect(),
+                            Vec::new(),
+                            &names,
                         )?);
                     }
                     Op::EnterFunctionBody => {
@@ -563,6 +584,11 @@ impl Runtime {
                                     && self.is_fast_await_value(&args[0])
                                 {
                                     self.store(destination, args[0].clone())?;
+                                    return Ok(None);
+                                }
+                                if name == "$$iteratorStep"
+                                    && self.try_fast_iterator_step(&args, &destination)?
+                                {
                                     return Ok(None);
                                 }
                                 let function = self
@@ -836,6 +862,7 @@ impl Runtime {
                 }
                 Ok(None) => {}
                 Err(e) => {
+                    let work_site = self.work_site();
                     if self.error.as_ref().is_some_and(is_resource_error) {
                         if let Some(error) = self.error.as_mut() { error["location"] = json!(work_site.as_ref().map(|(_,at)|at).unwrap_or(&at)); }
                         return State::Failed(self.error.clone().unwrap());
@@ -862,6 +889,293 @@ impl Runtime {
             .as_ref()
             .map(|e| State::Failed(e.clone()))
             .unwrap_or_else(|| State::Returned(self.result.clone()))
+    }
+
+    /// Zero-frame Rust fast path for `$$iteratorStep(record, readValue)` on built-in
+    /// dense Array / Map / Set / String iterators, avoiding pushing `$$iteratorStep` and
+    /// `$$iteratorNext` prelude JS frames on every `for...of` iteration.
+    fn try_fast_iterator_step(
+        &mut self,
+        args: &[VmValue],
+        destination: &Option<String>,
+    ) -> Result<bool> {
+        let Some(VmValue::Reference(rec_id)) = args.first() else {
+            return Ok(false);
+        };
+        let read_value = args
+            .get(1)
+            .map(super::vm_eval::truthy)
+            .unwrap_or(true);
+        let (done_flag, iter_id, next_id) = match self.heap.get(*rec_id)? {
+            HeapNode::Object(props) => {
+                let mut done_v = None;
+                let mut iter_v = None;
+                let mut next_v = None;
+                for (k, v) in props {
+                    match k.as_str() {
+                        "done" => done_v = Some(v),
+                        "iterator" => iter_v = Some(v),
+                        "next" => next_v = Some(v),
+                        _ => {}
+                    }
+                }
+                let done_flag = match done_v {
+                    Some(VmValue::Boolean(b)) => *b,
+                    _ => return Ok(false),
+                };
+                if done_flag {
+                    let out = self.heap.allocate(HeapNode::Object(vec![
+                        ("done".into(), VmValue::Boolean(true)),
+                        ("value".into(), VmValue::Undefined),
+                    ]))?;
+                    self.store(destination.clone(), VmValue::Reference(out))?;
+                    return Ok(true);
+                }
+                let (Some(VmValue::Reference(iter_id)), Some(VmValue::Reference(next_id))) =
+                    (iter_v, next_v)
+                else {
+                    return Ok(false);
+                };
+                (done_flag, *iter_id, *next_id)
+            }
+            _ => return Ok(false),
+        };
+        let _ = done_flag;
+        if !matches!(
+            self.heap.get(next_id),
+            Ok(HeapNode::Native(n)) if n.ends_with(".prototype.next")
+        ) {
+            return Ok(false);
+        }
+        let (source_opt, cursor, kind, limit) = match self.heap.get(iter_id)? {
+            HeapNode::Iterator(st) => (st.source.clone(), st.cursor, st.kind, st.limit),
+            _ => return Ok(false),
+        };
+        if limit.is_some() {
+            return Ok(false);
+        }
+        let next_val: Option<VmValue> = match &source_opt {
+            None => None,
+            Some(VmValue::Reference(src_id)) if matches!(self.heap.get(*src_id), Ok(HeapNode::Array(_))) => {
+                if !self.heap.is_plain_iterable_array(*src_id) {
+                    return Ok(false);
+                }
+                let (len, elem_opt) = match self.heap.get(*src_id)? {
+                    HeapNode::Array(items) => (items.len(), items.get(cursor).cloned()),
+                    _ => unreachable!(),
+                };
+                if cursor >= len {
+                    if let HeapNode::Iterator(it) = self.heap.get_mut(iter_id)? {
+                        it.source = None;
+                    }
+                    None
+                } else {
+                    if let HeapNode::Iterator(it) = self.heap.get_mut(iter_id)? {
+                        it.cursor = cursor + 1;
+                    }
+                    let val = if !read_value {
+                        VmValue::Undefined
+                    } else {
+                        match kind {
+                            super::js_collections::Iteration::Keys => {
+                                VmValue::Number(JsNumber::new(cursor as f64))
+                            }
+                            super::js_collections::Iteration::Entries => {
+                                let pair = self.heap.allocate(HeapNode::Array(vec![
+                                    VmValue::Number(JsNumber::new(cursor as f64)),
+                                    elem_opt.unwrap_or(VmValue::Undefined),
+                                ]))?;
+                                VmValue::Reference(pair)
+                            }
+                            super::js_collections::Iteration::Values => {
+                                elem_opt.unwrap_or(VmValue::Undefined)
+                            }
+                        }
+                    };
+                    Some(val)
+                }
+            }
+            Some(_) => {
+                let step = super::js_collections::next(&mut self.heap, iter_id)?;
+                step.map(|v| if read_value { v } else { VmValue::Undefined })
+            }
+        };
+        let out = match next_val {
+            Some(value) => self.heap.allocate(HeapNode::Object(vec![
+                ("done".into(), VmValue::Boolean(false)),
+                ("value".into(), value),
+            ]))?,
+            None => {
+                if let HeapNode::Object(props) = self.heap.get_mut(*rec_id)?
+                    && let Some((_, v)) = props.iter_mut().find(|(k, _)| k == "done")
+                {
+                    *v = VmValue::Boolean(true);
+                }
+                self.heap.allocate(HeapNode::Object(vec![
+                    ("done".into(), VmValue::Boolean(true)),
+                    ("value".into(), VmValue::Undefined),
+                ]))?
+            }
+        };
+        self.store(destination.clone(), VmValue::Reference(out))?;
+        Ok(true)
+    }
+
+    /// Zero-frame Rust fast path for `Promise.all(array)` and `Promise.allSettled(array)`
+    /// when given a plain dense `Array` of primitives and unmodified native `Promise`s.
+    /// Preserves full JSON snapshot serializability and ECMAScript microtask ordering.
+    fn try_fast_promise_combinator(
+        &mut self,
+        args: &[VmValue],
+        settled: bool,
+        destination: &Option<String>,
+    ) -> Result<bool> {
+        let Some(VmValue::Reference(arr_id)) = args.first() else {
+            return Ok(false);
+        };
+        if !self.heap.is_plain_iterable_array(*arr_id) {
+            return Ok(false);
+        }
+        let items = match self.heap.get(*arr_id)? {
+            HeapNode::Array(items) => items.clone(),
+            _ => return Ok(false),
+        };
+        for item in &items {
+            match item {
+                VmValue::Reference(pid) => {
+                    if !self.is_fast_await_value(item)
+                        || !self.heap.is_native_promise_then_intact(*pid)
+                    {
+                        return Ok(false);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let target = self.promises.create_heap_promise(&mut self.heap)?;
+        self.async_promises.push(target);
+        self.store(destination.clone(), VmValue::Reference(target))?;
+        if items.is_empty() {
+            let empty = self.heap.allocate(HeapNode::Array(Vec::new()))?;
+            self.promises.settle_heap_promise(
+                &mut self.heap,
+                target,
+                super::promise::Outcome::Fulfilled(VmValue::Reference(empty)),
+            )?;
+            return Ok(true);
+        }
+        let results = self
+            .heap
+            .allocate(HeapNode::Array(vec![VmValue::Undefined; items.len()]))?;
+        let combinator_id = self.next_combinator_id;
+        self.next_combinator_id = self
+            .next_combinator_id
+            .checked_add(1)
+            .context("combinator id exhausted")?;
+        self.combinators.insert(
+            combinator_id,
+            PromiseCombinator {
+                target,
+                results,
+                remaining: items.len(),
+                settled,
+            },
+        );
+        for (index, item) in items.into_iter().enumerate() {
+            let cid = super::promise::ContinuationId(self.next_continuation);
+            self.next_continuation = self
+                .next_continuation
+                .checked_add(1)
+                .context("continuation id exhausted")?;
+            self.combinator_slots
+                .insert(cid, CombinatorSlot { combinator_id, index });
+            match item {
+                VmValue::Reference(pid) => {
+                    self.promises
+                        .subscribe_heap_promise(&mut self.heap, pid, cid)?;
+                }
+                primitive => {
+                    self.promises
+                        .enqueue(cid, super::promise::Outcome::Fulfilled(primitive));
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn settle_combinator_slot(
+        &mut self,
+        slot: CombinatorSlot,
+        outcome: super::promise::Outcome,
+    ) -> Result<()> {
+        let Some(comb) = self.combinators.get(&slot.combinator_id) else {
+            return Ok(());
+        };
+        let target = comb.target;
+        let results = comb.results;
+        let settled = comb.settled;
+        if !settled {
+            match outcome {
+                super::promise::Outcome::Fulfilled(val) => {
+                    if let HeapNode::Array(items) = self.heap.get_mut(results)?
+                        && slot.index < items.len()
+                    {
+                        items[slot.index] = val;
+                    }
+                    let done = {
+                        let c = self.combinators.get_mut(&slot.combinator_id).unwrap();
+                        c.remaining = c.remaining.saturating_sub(1);
+                        c.remaining == 0
+                    };
+                    if done {
+                        self.combinators.remove(&slot.combinator_id);
+                        self.promises.settle_heap_promise(
+                            &mut self.heap,
+                            target,
+                            super::promise::Outcome::Fulfilled(VmValue::Reference(results)),
+                        )?;
+                    }
+                }
+                super::promise::Outcome::Rejected(reason) => {
+                    self.combinators.remove(&slot.combinator_id);
+                    self.promises.settle_heap_promise(
+                        &mut self.heap,
+                        target,
+                        super::promise::Outcome::Rejected(reason),
+                    )?;
+                }
+            }
+        } else {
+            let entry = match outcome {
+                super::promise::Outcome::Fulfilled(val) => self.heap.allocate(HeapNode::Object(vec![
+                    ("status".into(), VmValue::String("fulfilled".into())),
+                    ("value".into(), val),
+                ]))?,
+                super::promise::Outcome::Rejected(reason) => self.heap.allocate(HeapNode::Object(vec![
+                    ("status".into(), VmValue::String("rejected".into())),
+                    ("reason".into(), reason),
+                ]))?,
+            };
+            if let HeapNode::Array(items) = self.heap.get_mut(results)?
+                && slot.index < items.len()
+            {
+                items[slot.index] = VmValue::Reference(entry);
+            }
+            let done = {
+                let c = self.combinators.get_mut(&slot.combinator_id).unwrap();
+                c.remaining = c.remaining.saturating_sub(1);
+                c.remaining == 0
+            };
+            if done {
+                self.combinators.remove(&slot.combinator_id);
+                self.promises.settle_heap_promise(
+                    &mut self.heap,
+                    target,
+                    super::promise::Outcome::Fulfilled(VmValue::Reference(results)),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Zero-frame Rust fast path for `$$awaitPromise(value)`:
@@ -895,13 +1209,11 @@ impl Runtime {
         let Ok(Some(proto_ctor)) = self.heap.own_property(proto, "constructor") else {
             return false;
         };
-        let Some(module_env) = self.module_env else {
-            return false;
-        };
-        self.heap
-            .lookup_binding(module_env, "Promise")
-            .ok()
-            .is_some_and(|binding| binding == proto_ctor)
+        let expected_promise = self
+            .module_env
+            .and_then(|env| self.heap.lookup_binding(env, "Promise").ok())
+            .or_else(|| self.heap.intrinsic("Promise"));
+        expected_promise.is_some_and(|binding| binding == proto_ctor)
     }
 }
 
