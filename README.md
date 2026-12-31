@@ -9,8 +9,8 @@
 <h1 align="center">QuickAgent</h1>
 
 <p align="center">
-  <strong>Fast, Local-First Pure-Rust AI Coding &amp; Studio Desktop — Zero Electron, Zero Python.</strong><br/>
-  A lightweight native alternative to Electron AI IDEs: orchestrates multi-file edits &amp; zero-polling builds inside a resumable Rust JS/TS VM (<strong>99.6%+ KV-Cache hit rate</strong>), with built-in Code Editor/LSP/Terminal, Office, DB, SSH, LAN Team Hub &amp; 3D Studios.
+  <strong>Fast, Local-First Pure-Rust AI Agent Desktop &amp; Embeddable Agent SDK — Zero Electron, Zero Python.</strong><br/>
+  Use it as a lightweight native AI coding &amp; Office/3D/DB/SSH desktop, <strong>or embed the QuickAgent kernel directly inside your own Web/Native app with role-scoped permissions</strong> (like AI PPT &amp; medical workstations). Powered by a resumable Rust JS/TS VM (<strong>99.6%+ KV-Cache hit rate</strong>).
 </p>
 
 <p align="center">
@@ -38,6 +38,31 @@ https://github.com/user-attachments/assets/84df99ef-478b-4878-b971-283a52ba0b6a
 
 <p align="center">
   <img src="docs/assets/showcase/hero-overview.png" alt="QuickAgent Native Rust Desktop Overview — Dual-Brain Observer, Task Plan & Atomic Diffs" width="100%">
+</p>
+
+---
+
+## Bidirectional Architecture: Mount Plugins in QuickAgent — or Embed QuickAgent Inside Your Own App
+
+Unlike traditional AI IDEs that force every workflow into their own monolith, **QuickAgent is designed for bidirectional hosting**: you never have to move your product into QuickAgent just to gain an autonomous AI agent.
+
+| Mode | Direction | How It Works | Ideal For |
+| --- | --- | --- | --- |
+| **1. Plugins inside QuickAgent** | `Your Plugin ──▶ QuickAgent` | Mount native Studios, MCP servers, or CLI/HTTP tools directly into the QuickAgent desktop workbench (`iced 0.14`). | Engineering teams &amp; power users wanting an all-in-one Code / Office / DB / SSH / 3D / Team Hub desktop. |
+| **2. QuickAgent inside YOUR App** *(Agent-as-a-Plugin / Embeddable SDK)* | `QuickAgent Kernel ──▶ Your Web / Native App` | Keep your own brand, UI, and user system. Mount QuickAgent's headless Rust kernel (HTTP/SSE/MCP) or reusable side AI dock (`qa-iced-ai-dock`) inside your product, and **selectively grant Agent capabilities &amp; tool permissions per user role**. | **Enterprise &amp; vertical SaaS apps** (AI PPT, Office automation, CAD, Medical DICOM) that need a controllable, sandboxed Agent engine without giving end users raw Shell or filesystem access. |
+
+### Featured Showcase: AI PPT Workstation (*Lingxi AI Workstation*) — Role-Scoped Embedded Agent
+
+Below is a real production **AI PPT &amp; Word Workstation** powered by QuickAgent embedded *inside* an independent Web application (combined with QuickAgent's zero-dependency Rust Office engine [`quickoffice`](https://github.com/quickagent-lab/quickoffice)):
+
+- **Zero UI Lock-In**: Users stay inside the clean AI PPT creation &amp; template studio — never leaving the host product.
+- **Role-Based Capability &amp; Permission Scoping (bottom-left role switcher)**:
+  - **Standard User (`普通用户角色`)**: Scoped strictly to **PPT / Word generation, document parsing (PDF / DOCX / TXT / Image), and template authoring** — zero Shell execution, zero local filesystem escape.
+  - **Super Admin (`超级管理员`)**: Unlocks full template engineering, model center routing, and advanced Agent capabilities on the exact same kernel.
+- **Works for Both Web &amp; Native Apps**: The exact same embeddable kernel powers Web apps like **AI PPT** and native Rust desktop apps like [**QuickDICOM**](https://github.com/quickagent-lab/quickdicom) (via `qa-iced-ai-dock`).
+
+<p align="center">
+  <img src="docs/assets/showcase/embed-ai-ppt.jpg" alt="Lingxi AI PPT Workstation — QuickAgent Embedded Inside a Business App with Role-Scoped Permissions (Super Admin vs Standard User)" width="100%">
 </p>
 
 ---

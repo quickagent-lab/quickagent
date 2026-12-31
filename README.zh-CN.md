@@ -9,8 +9,8 @@
 <h1 align="center">QuickAgent</h1>
 
 <p align="center">
-  <strong>纯 Rust 零 Electron 本地 AI Agent 桌面工作台 —— 快、省 Token、开箱即用。</strong><br/>
-  告别 1GB+ 内存的 Electron 套壳：用自研可挂起 Rust JS/TS 虚拟机一口气编排并发读写与事件驱动零轮询编译（<strong>实测 99.6%+ KV-Cache 命中率</strong>），原生集成代码编辑器 / LSP / 终端 / Office / 数据库 / SSH / 内网协作 Hub 与 3D 创作台。
+  <strong>纯 Rust 零 Electron 本地 AI Agent 桌面工作台 &amp; 可嵌入 Agent 底座 —— 快、省 Token、支持按角色裁剪权限。</strong><br/>
+  既可作为轻量原生全能 AI 工作台使用，也可<strong>反向将 QuickAgent 内核直接嵌入你自己的 Web / 桌面业务软件</strong>（如 AI PPT、医疗影像工作站），按用户角色精细控制 Agent 功能与工具权限。底层搭载可挂起 Rust JS/TS 虚拟机（<strong>实测 99.6%+ KV-Cache 命中率</strong>）。
 </p>
 
 <p align="center">
@@ -38,6 +38,31 @@ https://github.com/user-attachments/assets/84df99ef-478b-4878-b971-283a52ba0b6a
 
 <p align="center">
   <img src="docs/assets/showcase/hero-overview.png" alt="QuickAgent 纯 Rust 原生桌面工作台 — 双脑观察者、任务计划与原子级 Diff" width="100%">
+</p>
+
+---
+
+## 双向挂载：不止把插件装进 Agent，更能把 Agent 挂进你的业务软件
+
+市面上绝大多数 AI 工具都是单向的——逼着用户迁进它的客户端，且权限一刀切。**QuickAgent 从架构底层支持「双向挂载」**：插件不一定非要挂在 QuickAgent 里，**QuickAgent 也可以反过来作为可裁剪的 AI 引擎，直接挂载到你自己的业务应用中**。
+
+| 挂载方向 | 架构模式 | 工作方式 | 适用场景 |
+| --- | --- | --- | --- |
+| **正向挂载（插件 → Agent）** | `你的插件 ──▶ QuickAgent` | 把自研 Studio、MCP 服务或 CLI/HTTP 工具接入 QuickAgent 原生桌面工作台（`iced 0.14`）。 | 研发团队与效率用户：一站式使用代码 / Office / 数据库 / SSH / 3D / 内网协作 Hub。 |
+| **反向嵌入（Agent → 业务应用）** | `QuickAgent 内核 ──▶ 你的 Web / 桌面软件` | 完整保留你自己的产品品牌、前端界面与用户体系，通过 HTTP/SSE/MCP 内核或共享侧边 AI 组件（`qa-iced-ai-dock`）接入，并**按角色按需勾选开放的 Agent 功能与工具权限**。 | **B 端业务系统与垂直 AI 产品**（AI PPT、公文写作、CAD、医疗影像等）：零门槛获得强编排 Agent，同时彻底隔离 Shell 与文件系统越权风险。 |
+
+### 标杆示例：灵犀 AI 工作站（AI PPT）—— 把 Agent 嵌进业务系统并按角色裁剪权限
+
+下图是已落地的 **AI PPT 与 Word 创作平台（灵犀 AI 工作站）**，直接将 QuickAgent 内核与零外部依赖原生 Office 引擎 [`quickoffice`](https://github.com/quickagent-lab/quickoffice) 反向挂载到独立 Web 应用中：
+
+- **保留原生业务体验**：用户全程在自己的「创建 PPT / 模板制作 / 历史会话 / Word 管理」界面内创作，无需跳转或暴露开发工具。
+- **精细化角色权限裁剪（见左下角红框角色切换）**：
+  - **普通用户角色**：仅开放 **PPT / Word 生成、多格式文档解析（图片 / PDF / DOCX / TXT / MD）与模板套用**等安全能力，默认禁用 Shell 命令、代码读写与本地文件访问。
+  - **超级管理员**：在同一内核上按需解锁模板研发、模型中心配置与高级编排权限。
+- **Web 与原生桌面双端通用**：同一套嵌入式 Agent 底座既支撑了 **灵犀 AI 工作站（Web AI PPT）**，也支撑了纯 Rust 原生医学影像客户端 [**QuickDICOM**](https://github.com/quickagent-lab/quickdicom)（直接复用 `qa-iced-ai-dock` 侧边 AI 面板）。
+
+<p align="center">
+  <img src="docs/assets/showcase/embed-ai-ppt.jpg" alt="灵犀AI工作站（AI PPT）— 将 QuickAgent 反向嵌入业务软件并按角色裁剪 Agent 权限（超级管理员 / 普通用户角色）" width="100%">
 </p>
 
 ---
