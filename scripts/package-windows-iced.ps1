@@ -83,7 +83,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
   if ($verMatch) {
     $Version = $verMatch.Matches[0].Groups[1].Value
   } else {
-    $Version = "0.2.7"
+    $Version = "0.2.8"
   }
 }
 $IsSlowShare = $ScriptRepoRoot.StartsWith("\\") -or ($ScriptRepoRoot -match '^[A-Za-z]:' -and (Get-PSDrive $ScriptRepoRoot.Substring(0,1)).DisplayRoot)

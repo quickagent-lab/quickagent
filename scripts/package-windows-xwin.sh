@@ -13,7 +13,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${VERSION:-$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$REPO_ROOT/Cargo.toml" | head -n 1)}"
-VERSION="${VERSION:-0.2.7}"
+VERSION="${VERSION:-0.2.8}"
 
 # Default output directly to the Win11 VM shared folder when present, else `dist/`.
 if [[ -z "${OUT_DIR:-}" ]]; then

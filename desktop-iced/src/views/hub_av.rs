@@ -462,38 +462,69 @@ pub(crate) fn view_media_player_overlay(h: &Hub, p: Palette) -> Option<Element<'
         0.0
     };
 
-    let header = row![
+    let meta_badge = if mp.is_video && snap.width > 0 && snap.height > 0 {
+        if snap.fps >= 1.0 {
+            format!("{}×{} · {:.0}fps", snap.width, snap.height, snap.fps)
+        } else {
+            format!("{}×{}", snap.width, snap.height)
+        }
+    } else {
+        String::new()
+    };
+
+    let mut header = row![
         text(&mp.title)
             .size(14.5)
             .font(bold_font())
             .shaping(text::Shaping::Advanced)
             .color(ink1),
-        space::horizontal(),
-        button(
-            text("系统打开")
-                .size(11.4)
-                .shaping(text::Shaping::Advanced)
-                .color(brand_deep),
-        )
-        .padding([4, 9])
-        .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 6.0.into()))
-        .on_press(Message::Hub(A::MediaPlayerOpenExternal)),
-        button(
-            text("另存为")
-                .size(11.4)
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
-        )
-        .padding([4, 9])
-        .style(flat_button(p.bg_tint_solid, p.brand_mist, ink3, 6.0.into()))
-        .on_press(Message::Hub(A::MediaPlayerSaveAs)),
-        button(ui_icon(UiIcon::Close, 14.0, ink3))
-            .padding([4, 7])
-            .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink3, 6.0.into()))
-            .on_press(Message::Hub(A::CloseMediaPlayer)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+
+    if !meta_badge.is_empty() {
+        header = header.push(
+            container(
+                text(meta_badge)
+                    .size(10.6)
+                    .font(semibold_font())
+                    .color(brand_deep),
+            )
+            .padding([2, 7])
+            .style(move |_| flat_surface(p.brand_mist, 999.0.into())),
+        );
+    }
+
+    header = header
+        .push(space::horizontal())
+        .push(
+            button(
+                text("系统打开")
+                    .size(11.4)
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([4, 9])
+            .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 6.0.into()))
+            .on_press(Message::Hub(A::MediaPlayerOpenExternal)),
+        )
+        .push(
+            button(
+                text("另存为")
+                    .size(11.4)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            )
+            .padding([4, 9])
+            .style(flat_button(p.bg_tint_solid, p.brand_mist, ink3, 6.0.into()))
+            .on_press(Message::Hub(A::MediaPlayerSaveAs)),
+        )
+        .push(
+            button(ui_icon(UiIcon::Close, 14.0, ink3))
+                .padding([4, 7])
+                .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink3, 6.0.into()))
+                .on_press(Message::Hub(A::CloseMediaPlayer)),
+        );
 
     let stage: Element<'_, Message> = if let Some(handle) = &mp.frame_handle {
         container(

@@ -913,6 +913,7 @@ pub enum HubAction {
     Send(String),
     Stage(i64),
     Tick,
+    AvTick,
     Finished {
         serial: u64,
         op: &'static str,

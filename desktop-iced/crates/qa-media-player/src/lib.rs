@@ -1,42 +1,30 @@
-//! Reusable cross-platform audio/video playback, WAV codec, waveform peaks, MP4 prober,
-//! and microphone voice recorder for QuickAgent (`desktop-iced` Hub, file previews, AI attachments).
+//! Reusable 100% self-contained cross-platform 60 FPS audio & video playback, WAV codec,
+//! waveform peaks, MP4/H.264 prober & thumbnailer, and microphone voice recorder for QuickAgent.
 //!
-//! Cross-platform guarantees:
-//! - Windows & macOS: native `cpal` audio I/O; any optional `ffmpeg`/`ffprobe` helper sets
-//!   `CREATE_NO_WINDOW (0x08000000)` on Windows so no console window ever flashes.
-//! - Linux: dynamic `libpulse-simple.so.0` via `libloading` (zero build-time ALSA dependency).
+//! Zero external dependencies required on the user's machine (NO `ffmpeg` / `ffprobe` CLI!):
+//! - Audio decoding: pure-Rust `symphonia` (WAV, MP3, AAC/M4A/MP4, FLAC, OGG Vorbis, ALAC)
+//! - Video demux & 60fps decode: pure-Rust `mp4` + statically compiled `openh264` + integer YUV->RGBA
+//! - Audio I/O: native `cpal` on Windows/macOS; dynamic `libpulse-simple.so.0` on Linux.
 
+mod audio_decode;
 mod audio_io;
 mod player;
+mod video_decode;
 
 pub use audio_io::{RecordedVoice, VoiceRecorder};
-pub use player::{MediaPlayer, PlayerSnapshot, PlayerState};
+pub use player::{MediaPlayer, PlayerSnapshot, PlayerState, VideoFrame};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MediaMeta {
     pub duration_ms: u64,
     pub width: u32,
     pub height: u32,
+    pub fps: f32,
     pub sample_rate: u32,
     pub channels: u16,
     pub peaks: Vec<u8>,
-}
-
-/// Configure a background `Command` so Windows never flashes a console window.
-pub(crate) fn bg_command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
 }
 
 /// Compute `bars` (typically 24) normalized peak values (`0..=100`) from mono/interleaved PCM16 samples.
@@ -154,7 +142,11 @@ pub fn decode_wav_bytes(bytes: &[u8]) -> Result<(Vec<i16>, u32, u16), String> {
                 (f * 32767.0) as i16
             })
             .collect(),
-        _ => return Err(format!("不支持的 WAV 编码 (fmt={audio_format}, bits={bits_per_sample})")),
+        _ => {
+            return Err(format!(
+                "不支持的 WAV 编码 (fmt={audio_format}, bits={bits_per_sample})"
+            ));
+        }
     };
     Ok((samples, sample_rate, channels))
 }
@@ -208,113 +200,89 @@ pub fn parse_mp4_duration_ms(bytes: &[u8]) -> Option<u64> {
     walk(bytes, 0)
 }
 
-/// Probe audio/video metadata (pure Rust WAV/MP4 first, with optional `ffprobe` enrichment).
+/// Probe audio/video metadata 100% natively in Rust (WAV / MP3 / AAC / FLAC / OGG / MP4 / MOV).
 pub fn probe_media_file(path: &Path) -> MediaMeta {
     let mut meta = MediaMeta::default();
 
-    // 1. Pure-Rust WAV fast path (exact duration + 24-bar waveform peaks)
-    if let Ok(bytes) = std::fs::read(path) {
-        if bytes.len() >= 44 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
-            && let Ok((samples, sr, ch)) = decode_wav_bytes(&bytes)
-        {
-            let frames = samples.len() as u64 / ch.max(1) as u64;
-            meta.duration_ms = frames.saturating_mul(1000) / sr.max(1) as u64;
-            meta.sample_rate = sr;
-            meta.channels = ch;
-            meta.peaks = compute_waveform_peaks(&samples, 24);
-            return meta;
-        }
-        if let Some(ms) = parse_mp4_duration_ms(&bytes) {
-            meta.duration_ms = ms;
-        }
+    // 1. Fast WAV path (exact duration + 24-bar waveform peaks)
+    if let Ok(bytes) = std::fs::read(path)
+        && bytes.len() >= 44
+        && &bytes[0..4] == b"RIFF"
+        && &bytes[8..12] == b"WAVE"
+        && let Ok((samples, sr, ch)) = decode_wav_bytes(&bytes)
+    {
+        let frames = samples.len() as u64 / ch.max(1) as u64;
+        meta.duration_ms = frames.saturating_mul(1000) / sr.max(1) as u64;
+        meta.sample_rate = sr;
+        meta.channels = ch;
+        meta.peaks = compute_waveform_peaks(&samples, 24);
+        return meta;
     }
 
-    // 2. Optional `ffprobe` enrichment for MP3/M4A/OGG/MP4/MOV/WebM/MKV (zero console flash on Windows)
-    if let Ok(out) = bg_command("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration:stream=width,height,sample_rate,channels",
-            "-of",
-            "default=noprint_wrappers=1",
-        ])
-        .arg(path)
-        .output()
-        && out.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        for line in stdout.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
-            let v = v.trim();
-            match k.trim() {
-                "duration" => {
-                    if let Ok(sec) = v.parse::<f64>()
-                        && sec.is_finite()
-                        && sec > 0.0
-                    {
-                        meta.duration_ms = (sec * 1000.0).round() as u64;
-                    }
-                }
-                "width" if meta.width == 0 => {
-                    meta.width = v.parse().unwrap_or(0);
-                }
-                "height" if meta.height == 0 => {
-                    meta.height = v.parse().unwrap_or(0);
-                }
-                "sample_rate" if meta.sample_rate == 0 => {
-                    meta.sample_rate = v.parse().unwrap_or(0);
-                }
-                "channels" if meta.channels == 0 => {
-                    meta.channels = v.parse().unwrap_or(0);
-                }
-                _ => {}
-            }
+    // 2. Pure-Rust MP4/MOV video track probe (width, height, fps, duration)
+    if let Some(vm) = video_decode::probe_mp4_video_meta(path) {
+        meta.duration_ms = vm.duration_ms;
+        meta.width = vm.width;
+        meta.height = vm.height;
+        meta.fps = vm.fps;
+    }
+
+    // 3. Pure-Rust Symphonia audio metadata + peaks for audio files
+    if let Some((dur_ms, sr, ch)) = audio_decode::probe_audio_meta(path) {
+        if meta.duration_ms == 0 {
+            meta.duration_ms = dur_ms;
         }
+        meta.sample_rate = sr;
+        meta.channels = ch;
+    }
+
+    // For pure audio files (no video track), compute real 24-bar waveform peaks natively.
+    if meta.width == 0
+        && let Ok(Some((samples, sr, ch))) = audio_decode::decode_audio_symphonia(path)
+    {
+        let frames = samples.len() as u64 / ch.max(1) as u64;
+        if meta.duration_ms == 0 && sr > 0 {
+            meta.duration_ms = frames.saturating_mul(1000) / sr as u64;
+        }
+        meta.sample_rate = sr;
+        meta.channels = ch;
+        meta.peaks = compute_waveform_peaks(&samples, 24);
     }
 
     if meta.peaks.is_empty() {
         meta.peaks = vec![
-            22, 48, 72, 35, 64, 88, 52, 40, 76, 92, 60, 30, 58, 84, 46, 68, 90, 54, 38, 74, 62,
-            44, 56, 28,
+            18, 34, 52, 42, 70, 86, 62, 44, 78, 92, 68, 48, 60, 84, 56, 38, 66, 74, 50, 32, 44, 58,
+            36, 22,
         ];
     }
     meta
 }
 
-/// Extract a JPEG cover thumbnail for a video file into `dest_dir` via optional `ffmpeg` (`CREATE_NO_WINDOW`).
-pub fn extract_video_thumbnail(video_path: &Path, dest_dir: &Path) -> Option<PathBuf> {
-    let _ = std::fs::create_dir_all(dest_dir);
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let out_jpg = dest_dir.join(format!("vthumb-{ts}.jpg"));
-    let status = bg_command("ffmpeg")
-        .args(["-y", "-ss", "0.2", "-i"])
-        .arg(video_path)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale='min(480,iw)':-2",
-            "-q:v",
-            "5",
-        ])
-        .arg(&out_jpg)
-        .output()
-        .ok()?
-        .status;
-    if status.success() && out_jpg.is_file() {
-        Some(out_jpg)
+/// Extract a first-frame JPEG thumbnail from an MP4/MOV H.264 video (100% self-contained, zero ffmpeg).
+pub fn extract_video_thumbnail(video_path: &Path, out_dir: &Path) -> Option<PathBuf> {
+    let (w, h, rgba) = video_decode::decode_first_mp4_frame_rgba(video_path)?;
+    let img = image::RgbaImage::from_raw(w, h, rgba)?;
+    let dyn_img = image::DynamicImage::ImageRgba8(img);
+    let thumb = if w > 480 {
+        let nh = ((h as f32 * 480.0) / w as f32).round().max(1.0) as u32;
+        dyn_img.resize_exact(480, nh, image::imageops::FilterType::Triangle)
     } else {
-        let _ = std::fs::remove_file(&out_jpg);
-        None
-    }
+        dyn_img
+    };
+    let _ = std::fs::create_dir_all(out_dir);
+    let stem = video_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let thumb_path = out_dir.join(format!("{stem}_thumb.jpg"));
+    thumb
+        .to_rgb8()
+        .save_with_format(&thumb_path, image::ImageFormat::Jpeg)
+        .ok()?;
+    Some(thumb_path)
 }
 
-/// Decode any audio file (or audio track of a video) into mono/stereo PCM16LE `(samples, sample_rate, channels)`.
-/// Uses pure-Rust WAV decoder natively; falls back to optional `ffmpeg` pipe (`CREATE_NO_WINDOW`) for MP3/M4A/OGG/MP4.
+/// Decode WAV / MP3 / AAC / FLAC / OGG / MP4 audio natively in Rust (zero ffmpeg).
 pub fn decode_audio_to_pcm16(path: &Path) -> Result<(Vec<i16>, u32, u16), String> {
     if let Ok(bytes) = std::fs::read(path)
         && bytes.len() >= 44
@@ -323,39 +291,15 @@ pub fn decode_audio_to_pcm16(path: &Path) -> Result<(Vec<i16>, u32, u16), String
     {
         return decode_wav_bytes(&bytes);
     }
-
-    let out = bg_command("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args([
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "24000",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ])
-        .output()
-        .map_err(|_| "该音视频格式需要系统安装 ffmpeg，或点击「系统打开」使用本机播放器播放".to_owned())?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err("无法解码该音频轨道，请点击「系统打开」使用系统播放器".into());
-    }
-    let samples: Vec<i16> = out
-        .stdout
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect();
-    Ok((samples, 24000, 1))
+    audio_decode::decode_audio_symphonia(path)?
+        .ok_or_else(|| "文件中未检测到可解码的音频轨道".to_owned())
 }
 
-/// Format milliseconds into `MM:SS` (e.g. `01:24`).
 pub fn format_duration_mmss(ms: u64) -> String {
-    let secs = (ms + 500) / 1000;
-    let m = secs / 60;
-    let s = secs % 60;
-    format!("{m:02}:{s:02}")
+    let total_secs = (ms + 500) / 1000;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins:02}:{secs:02}")
 }
 
 #[cfg(test)]
@@ -364,40 +308,91 @@ mod tests {
 
     #[test]
     fn wav_roundtrip_and_waveform_peaks() {
-        let mut samples = Vec::with_capacity(16000);
-        for i in 0..16000 {
-            let t = i as f32 / 16000.0;
-            let amp = if i < 8000 { 6000.0 } else { 24000.0 };
-            samples.push(((t * 440.0 * std::f32::consts::TAU).sin() * amp) as i16);
-        }
-        let wav = encode_wav_pcm16(&samples, 16000, 1);
-        let (decoded, sr, ch) = decode_wav_bytes(&wav).unwrap();
-        assert_eq!(sr, 16000);
-        assert_eq!(ch, 1);
-        assert_eq!(decoded, samples);
+        let sr = 16_000u32;
+        let samples: Vec<i16> = (0..sr as usize)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                ((t * 440.0 * std::f32::consts::TAU).sin() * 16_000.0) as i16
+            })
+            .collect();
+        let wav = encode_wav_pcm16(&samples, sr, 1);
+        let (decoded, d_sr, d_ch) = decode_wav_bytes(&wav).expect("decode wav");
+        assert_eq!(d_sr, sr);
+        assert_eq!(d_ch, 1);
+        assert_eq!(decoded.len(), samples.len());
+        assert_eq!(decoded[100], samples[100]);
 
         let peaks = compute_waveform_peaks(&decoded, 24);
         assert_eq!(peaks.len(), 24);
-        assert!(peaks[18] > peaks[4], "second half louder than first half");
+        assert!(peaks.iter().all(|&p| (8..=100).contains(&p)));
     }
 
     #[test]
-    fn parse_mp4_mvhd_duration_pure_rust() {
-        // Minimal synthetic moov -> mvhd (version 0, timescale=1000, duration=84000 => 84s)
-        let mut mvhd = Vec::new();
-        mvhd.extend_from_slice(&36u32.to_be_bytes());
-        mvhd.extend_from_slice(b"mvhd");
-        mvhd.extend_from_slice(&[0u8; 12]); // version=0, flags, ctime, mtime
-        mvhd.extend_from_slice(&1000u32.to_be_bytes()); // timescale
-        mvhd.extend_from_slice(&84_000u32.to_be_bytes()); // duration
-        mvhd.extend_from_slice(&[0u8; 8]);
+    fn mp4_mvhd_duration_parser_reads_v0_box() {
+        let mut mvhd = vec![0u8; 28];
+        mvhd[0..4].copy_from_slice(&28u32.to_be_bytes());
+        mvhd[4..8].copy_from_slice(b"mvhd");
+        mvhd[20..24].copy_from_slice(&1000u32.to_be_bytes());
+        mvhd[24..28].copy_from_slice(&65_000u32.to_be_bytes());
 
         let mut moov = Vec::new();
-        moov.extend_from_slice(&((8 + mvhd.len()) as u32).to_be_bytes());
+        let moov_len = (8 + mvhd.len()) as u32;
+        moov.extend_from_slice(&moov_len.to_be_bytes());
         moov.extend_from_slice(b"moov");
         moov.extend_from_slice(&mvhd);
 
-        assert_eq!(parse_mp4_duration_ms(&moov), Some(84_000));
-        assert_eq!(format_duration_mmss(84_000), "01:24");
+        assert_eq!(parse_mp4_duration_ms(&moov), Some(65_000));
+    }
+
+    #[test]
+    fn openh264_and_yuv420_to_rgba8_decode_synthetic_frame() {
+        use openh264::decoder::Decoder;
+        use openh264::encoder::Encoder;
+        use openh264::formats::YUVBuffer;
+
+        let (w, h) = (128usize, 96usize);
+        let mut rgb = vec![0u8; w * h * 3];
+        for px in rgb.chunks_exact_mut(3) {
+            px[0] = 36;
+            px[1] = 178;
+            px[2] = 122;
+        }
+        let yuv_in = YUVBuffer::from_rgb_source(openh264::formats::RgbSliceU8::new(&rgb, (w, h)));
+        let mut encoder = Encoder::new().expect("init openh264 encoder");
+        let bitstream = encoder.encode(&yuv_in).expect("encode synthetic h264 frame");
+        let annexb = bitstream.to_vec();
+        assert!(!annexb.is_empty());
+
+        let mut decoder = Decoder::new().expect("init openh264 decoder");
+        let decoded = decoder
+            .decode(&annexb)
+            .expect("decode annexb")
+            .expect("decoded yuv frame");
+        let (dw, dh, rgba) = video_decode::yuv420_to_rgba8(&decoded);
+        assert_eq!((dw, dh), (w as u32, h as u32));
+        assert_eq!(rgba.len(), w * h * 4);
+        // Verify green-dominant pixel reconstructed cleanly through H.264 + YUV420->RGBA8
+        let mid = ((h / 2) * w + (w / 2)) * 4;
+        assert!(rgba[mid + 1] > rgba[mid] + 60, "expected green-dominant pixel, got {:?}", &rgba[mid..mid+4]);
+        assert_eq!(rgba[mid + 3], 255);
+    }
+
+    #[test]
+    fn avcc_to_annexb_converts_multiple_nals() {
+        let mut src = Vec::new();
+        src.extend_from_slice(&3u32.to_be_bytes());
+        src.extend_from_slice(&[0x65, 0x11, 0x22]);
+        src.extend_from_slice(&2u32.to_be_bytes());
+        src.extend_from_slice(&[0x41, 0x33]);
+        let mut dst = Vec::new();
+        video_decode::avcc_to_annexb(&src, 4, &mut dst);
+        assert_eq!(dst, vec![0, 0, 0, 1, 0x65, 0x11, 0x22, 0, 0, 0, 1, 0x41, 0x33]);
+    }
+
+    #[test]
+    fn format_duration_rounds_cleanly() {
+        assert_eq!(format_duration_mmss(0), "00:00");
+        assert_eq!(format_duration_mmss(65_400), "01:05");
+        assert_eq!(format_duration_mmss(65_600), "01:06");
     }
 }

@@ -809,6 +809,25 @@ impl QuickAgentApp {
                     .map(|_| Message::Hub(HubAction::LiveFilePoll)),
             );
         }
+        if self.hub.media_player.is_some()
+            || self.hub.voice_player.is_some()
+            || self.hub.voice_recorder.is_some()
+        {
+            let av_ms = if self
+                .hub
+                .media_player
+                .as_ref()
+                .is_some_and(|m| m.is_video && m.snap.state == qa_media_player::PlayerState::Playing)
+            {
+                16 // True 60 FPS video frame presentation
+            } else {
+                50 // 20 FPS smooth waveform / scrubber / voice level meter
+            };
+            subscriptions.push(
+                time::every(Duration::from_millis(av_ms))
+                    .map(|_| Message::Hub(HubAction::AvTick)),
+            );
+        }
         if self.state.client.as_ref().is_some_and(|c| c.is_embedded()) {
             // No polling or mirrored document: hand each RPC to the ordinary Elm update loop.
             subscriptions.push(Subscription::run(|| {

@@ -1,13 +1,20 @@
-//! Playback controller for audio & video files with pause/resume, seek, speed (0.5x..2.0x),
-//! volume/mute, loop, and optional synchronized video frame snapshots.
+//! True 60 FPS cross-platform audio & video playback controller (zero external ffmpeg).
+//!
+//! - Audio: `symphonia` pure-Rust decoder (WAV/MP3/AAC/MP4/FLAC/OGG) + native `cpal`/`libpulse-simple`
+//! - Video: `mp4` pure-Rust demuxer + statically linked `openh264` streaming decoder synced to a
+//!   sub-millisecond interpolated master clock (supports silent videos, 60fps, seek, 0.5x..2.0x speed, loop).
 
+use crate::audio_decode::decode_audio_symphonia;
 use crate::audio_io::run_audio_output_loop;
-use crate::{bg_command, decode_audio_to_pcm16, probe_media_file};
+use crate::decode_wav_bytes;
+use crate::video_decode::{Mp4H264Stream, yuv420_to_rgba8};
+use openh264::decoder::Decoder;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayerState {
@@ -15,6 +22,15 @@ pub enum PlayerState {
     Paused,
     Ended,
     Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoFrame {
+    pub seq: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Straight RGBA8 pixels (`width * height * 4`).
+    pub rgba: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -26,9 +42,17 @@ pub struct PlayerSnapshot {
     pub volume: f32,
     pub muted: bool,
     pub looping: bool,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub frame_seq: u64,
     pub error: Option<String>,
-    /// Latest decoded video frame `(width, height, straight RGBA8)` if this is a video file.
-    pub video_frame: Option<(u32, u32, Vec<u8>)>,
+}
+
+struct ClockAnchor {
+    base_ms: f64,
+    at: Instant,
+    running: bool,
 }
 
 struct SharedCtrl {
@@ -36,17 +60,73 @@ struct SharedCtrl {
     paused: AtomicBool,
     muted: AtomicBool,
     looping: AtomicBool,
+    has_audio: AtomicBool,
     /// Fixed-point 1000 = 1.0x
     speed_x1000: AtomicU32,
     /// Fixed-point 1000 = 1.0
     volume_x1000: AtomicU32,
     position_ms: AtomicU64,
     duration_ms: AtomicU64,
+    video_width: AtomicU32,
+    video_height: AtomicU32,
+    /// Fixed-point 100 = fps (e.g. 6000 = 60.00 fps)
+    video_fps_x100: AtomicU32,
     /// `u64::MAX` means no pending seek.
-    pending_seek_ms: AtomicU64,
+    pending_audio_seek_ms: AtomicU64,
+    pending_video_seek_ms: AtomicU64,
     ended: AtomicBool,
     error: Mutex<Option<String>>,
-    video_frame: Mutex<Option<(u32, u32, Vec<u8>)>>,
+    clock: Mutex<ClockAnchor>,
+    frame_seq: AtomicU64,
+    latest_frame: Mutex<Option<Arc<VideoFrame>>>,
+}
+
+impl SharedCtrl {
+    fn speed(&self) -> f64 {
+        (self.speed_x1000.load(Ordering::Relaxed) as f64 / 1000.0).clamp(0.5, 2.0)
+    }
+
+    fn set_clock_anchor(&self, ms: f64, running: bool) {
+        if let Ok(mut c) = self.clock.lock() {
+            c.base_ms = ms;
+            c.at = Instant::now();
+            c.running = running;
+        }
+        self.position_ms.store(ms.round().max(0.0) as u64, Ordering::Relaxed);
+    }
+
+    /// Sub-millisecond interpolated playback clock for silky 60 FPS video presentation.
+    fn interpolated_clock_ms(&self) -> u64 {
+        let speed = self.speed();
+        let dur = self.duration_ms.load(Ordering::Relaxed);
+        let raw = if let Ok(c) = self.clock.lock() {
+            if c.running && !self.paused.load(Ordering::Acquire) && !self.ended.load(Ordering::Acquire) {
+                c.base_ms + c.at.elapsed().as_secs_f64() * 1000.0 * speed
+            } else {
+                c.base_ms
+            }
+        } else {
+            self.position_ms.load(Ordering::Relaxed) as f64
+        };
+        let ms = raw.round().max(0.0) as u64;
+        if dur > 0 { ms.min(dur) } else { ms }
+    }
+
+    fn publish_frame(&self, width: u32, height: u32, rgba: Vec<u8>) {
+        if width == 0 || height == 0 || rgba.is_empty() {
+            return;
+        }
+        let seq = self.frame_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let frame = Arc::new(VideoFrame {
+            seq,
+            width,
+            height,
+            rgba,
+        });
+        if let Ok(mut slot) = self.latest_frame.lock() {
+            *slot = Some(frame);
+        }
+    }
 }
 
 pub struct MediaPlayer {
@@ -64,34 +144,45 @@ impl Drop for MediaPlayer {
 impl MediaPlayer {
     /// Open and start playing an audio or video file asynchronously on background worker threads.
     pub fn open(path: PathBuf, is_video: bool) -> Self {
-        let meta = probe_media_file(&path);
+        let meta = crate::probe_media_file(&path);
         let ctrl = Arc::new(SharedCtrl {
             stop: Arc::new(AtomicBool::new(false)),
             paused: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             looping: AtomicBool::new(false),
+            has_audio: AtomicBool::new(false),
             speed_x1000: AtomicU32::new(1000),
             volume_x1000: AtomicU32::new(1000),
             position_ms: AtomicU64::new(0),
             duration_ms: AtomicU64::new(meta.duration_ms),
-            pending_seek_ms: AtomicU64::new(u64::MAX),
+            video_width: AtomicU32::new(meta.width),
+            video_height: AtomicU32::new(meta.height),
+            video_fps_x100: AtomicU32::new((meta.fps * 100.0).round() as u32),
+            pending_audio_seek_ms: AtomicU64::new(u64::MAX),
+            pending_video_seek_ms: AtomicU64::new(u64::MAX),
             ended: AtomicBool::new(false),
             error: Mutex::new(None),
-            video_frame: Mutex::new(None),
+            clock: Mutex::new(ClockAnchor {
+                base_ms: 0.0,
+                at: Instant::now(),
+                running: true,
+            }),
+            frame_seq: AtomicU64::new(0),
+            latest_frame: Mutex::new(None),
         });
 
         let p_audio = path.clone();
         let c_audio = ctrl.clone();
         let _ = std::thread::Builder::new()
             .name("qa-media-audio".into())
-            .spawn(move || run_audio_worker(&p_audio, c_audio));
+            .spawn(move || run_audio_worker(&p_audio, is_video, c_audio));
 
         if is_video {
             let p_vid = path.clone();
             let c_vid = ctrl.clone();
             let _ = std::thread::Builder::new()
-                .name("qa-media-video".into())
-                .spawn(move || run_video_frame_worker(&p_vid, c_vid));
+                .name("qa-media-video60".into())
+                .spawn(move || run_video_worker(&p_vid, c_vid));
         }
 
         Self {
@@ -106,24 +197,32 @@ impl MediaPlayer {
             self.seek_ms(0);
             self.ctrl.ended.store(false, Ordering::Release);
             self.ctrl.paused.store(false, Ordering::Release);
+            self.ctrl.set_clock_anchor(0.0, true);
         } else {
-            self.ctrl.paused.fetch_xor(true, Ordering::AcqRel);
+            let cur = self.ctrl.interpolated_clock_ms() as f64;
+            let was_paused = self.ctrl.paused.fetch_xor(true, Ordering::AcqRel);
+            self.ctrl.set_clock_anchor(cur, was_paused);
         }
     }
 
     pub fn seek_ms(&self, ms: u64) {
         let dur = self.ctrl.duration_ms.load(Ordering::Relaxed);
         let target = if dur > 0 { ms.min(dur) } else { ms };
-        self.ctrl.pending_seek_ms.store(target, Ordering::Release);
-        self.ctrl.position_ms.store(target, Ordering::Relaxed);
+        self.ctrl.pending_audio_seek_ms.store(target, Ordering::Release);
+        self.ctrl.pending_video_seek_ms.store(target, Ordering::Release);
         self.ctrl.ended.store(false, Ordering::Release);
+        let running = !self.ctrl.paused.load(Ordering::Acquire);
+        self.ctrl.set_clock_anchor(target as f64, running);
     }
 
     pub fn set_speed(&self, speed: f32) {
+        let cur = self.ctrl.interpolated_clock_ms() as f64;
         let clamped = speed.clamp(0.5, 2.0);
         self.ctrl
             .speed_x1000
             .store((clamped * 1000.0).round() as u32, Ordering::Relaxed);
+        let running = !self.ctrl.paused.load(Ordering::Acquire) && !self.ctrl.ended.load(Ordering::Acquire);
+        self.ctrl.set_clock_anchor(cur, running);
     }
 
     pub fn toggle_mute(&self) {
@@ -132,6 +231,19 @@ impl MediaPlayer {
 
     pub fn toggle_loop(&self) {
         self.ctrl.looping.fetch_xor(true, Ordering::Relaxed);
+    }
+
+    /// Zero-copy check for a newer decoded video frame (`seq > last_seq`).
+    pub fn latest_frame_if_newer(&self, last_seq: u64) -> Option<Arc<VideoFrame>> {
+        if self.ctrl.frame_seq.load(Ordering::Acquire) <= last_seq {
+            return None;
+        }
+        self.ctrl
+            .latest_frame
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|f| f.seq > last_seq)
     }
 
     pub fn snapshot(&self) -> PlayerSnapshot {
@@ -147,33 +259,62 @@ impl MediaPlayer {
         };
         PlayerSnapshot {
             state,
-            position_ms: self.ctrl.position_ms.load(Ordering::Relaxed),
+            position_ms: self.ctrl.interpolated_clock_ms(),
             duration_ms: self.ctrl.duration_ms.load(Ordering::Relaxed),
             speed: self.ctrl.speed_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
             volume: self.ctrl.volume_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
             muted: self.ctrl.muted.load(Ordering::Relaxed),
             looping: self.ctrl.looping.load(Ordering::Relaxed),
+            width: self.ctrl.video_width.load(Ordering::Relaxed),
+            height: self.ctrl.video_height.load(Ordering::Relaxed),
+            fps: self.ctrl.video_fps_x100.load(Ordering::Relaxed) as f32 / 100.0,
+            frame_seq: self.ctrl.frame_seq.load(Ordering::Acquire),
             error: err,
-            video_frame: self.ctrl.video_frame.lock().ok().and_then(|f| f.clone()),
         }
     }
 }
 
-fn run_audio_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
-    let (samples, sr, ch) = match decode_audio_to_pcm16(path) {
-        Ok(v) => v,
+fn decode_audio_pure_rust(path: &Path) -> Result<Option<(Vec<i16>, u32, u16)>, String> {
+    if let Ok(bytes) = std::fs::read(path)
+        && bytes.len() >= 44
+        && &bytes[0..4] == b"RIFF"
+        && &bytes[8..12] == b"WAVE"
+    {
+        return decode_wav_bytes(&bytes).map(Some);
+    }
+    decode_audio_symphonia(path)
+}
+
+fn run_audio_worker(path: &Path, is_video: bool, ctrl: Arc<SharedCtrl>) {
+    let decoded = match decode_audio_pure_rust(path) {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            // Silent video (no audio track): video worker drives the monotonic clock smoothly.
+            if !is_video
+                && let Ok(mut g) = ctrl.error.lock()
+            {
+                *g = Some("文件中未检测到可播放的音轨".into());
+            }
+            return;
+        }
         Err(e) => {
-            if let Ok(mut g) = ctrl.error.lock() {
+            // For videos with unsupported audio codec (e.g. AC-3), let video still play silently!
+            if !is_video
+                && let Ok(mut g) = ctrl.error.lock()
+            {
                 *g = Some(e);
             }
             return;
         }
     };
+
+    ctrl.has_audio.store(true, Ordering::Release);
+    let (samples, sr, ch) = decoded;
     let ch_usize = ch.max(1) as usize;
     let total_frames = samples.len() / ch_usize;
-    let dur_ms = (total_frames as u64).saturating_mul(1000) / sr.max(1) as u64;
-    if dur_ms > 0 {
-        ctrl.duration_ms.store(dur_ms, Ordering::Relaxed);
+    let audio_dur_ms = (total_frames as u64).saturating_mul(1000) / sr.max(1) as u64;
+    if audio_dur_ms > 0 && ctrl.duration_ms.load(Ordering::Relaxed) == 0 {
+        ctrl.duration_ms.store(audio_dur_ms, Ordering::Relaxed);
     }
 
     let mut frame_pos: f64 = 0.0;
@@ -183,7 +324,7 @@ fn run_audio_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
         if ctrl_cb.stop.load(Ordering::Acquire) {
             return false;
         }
-        let seek = ctrl_cb.pending_seek_ms.swap(u64::MAX, Ordering::AcqRel);
+        let seek = ctrl_cb.pending_audio_seek_ms.swap(u64::MAX, Ordering::AcqRel);
         if seek != u64::MAX {
             frame_pos = (seek as f64 * sr as f64 / 1000.0).clamp(0.0, total_frames as f64);
         }
@@ -191,7 +332,7 @@ fn run_audio_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
             out.fill(0);
             return true;
         }
-        let speed = (ctrl_cb.speed_x1000.load(Ordering::Relaxed) as f64 / 1000.0).clamp(0.5, 2.0);
+        let speed = ctrl_cb.speed();
         let gain = if ctrl_cb.muted.load(Ordering::Relaxed) {
             0.0_f32
         } else {
@@ -203,12 +344,14 @@ fn run_audio_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
             if idx >= total_frames {
                 if ctrl_cb.looping.load(Ordering::Relaxed) {
                     frame_pos = 0.0;
+                    ctrl_cb.pending_video_seek_ms.store(0, Ordering::Release);
+                    ctrl_cb.set_clock_anchor(0.0, true);
                 } else {
                     for s in &mut out[f * ch_usize..] {
                         *s = 0;
                     }
                     ctrl_cb.ended.store(true, Ordering::Release);
-                    ctrl_cb.position_ms.store(dur_ms, Ordering::Relaxed);
+                    ctrl_cb.set_clock_anchor(audio_dur_ms as f64, false);
                     return true;
                 }
             }
@@ -219,57 +362,172 @@ fn run_audio_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
             }
             frame_pos += speed;
         }
-        let pos_ms = ((frame_pos * 1000.0) / sr.max(1) as f64).round() as u64;
-        ctrl_cb.position_ms.store(pos_ms.min(dur_ms), Ordering::Relaxed);
+        let pos_ms = (frame_pos * 1000.0) / sr.max(1) as f64;
+        ctrl_cb.set_clock_anchor(pos_ms, true);
         true
     });
 
     if let Err(e) = res
+        && !is_video
         && let Ok(mut g) = ctrl.error.lock()
     {
         *g = Some(e);
     }
 }
 
-/// Optional video frame sampler synced to `ctrl.position_ms` via `ffmpeg` (`CREATE_NO_WINDOW`).
-/// Renders smooth preview frames without linking heavy C codec libraries into the binary.
-fn run_video_frame_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
-    let mut last_sampled_ms = u64::MAX;
+/// True 60 FPS streaming MP4/H.264 video decoder loop (zero ffmpeg, cross-platform).
+fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
+    let mut stream = match Mp4H264Stream::open(path) {
+        Ok(s) => s,
+        Err(e) => {
+            if let Ok(mut g) = ctrl.error.lock() {
+                *g = Some(e);
+            }
+            return;
+        }
+    };
+    if stream.duration_ms > 0 {
+        ctrl.duration_ms.store(stream.duration_ms, Ordering::Relaxed);
+    }
+    ctrl.video_width.store(stream.width, Ordering::Relaxed);
+    ctrl.video_height.store(stream.height, Ordering::Relaxed);
+    ctrl.video_fps_x100
+        .store((stream.fps * 100.0).round() as u32, Ordering::Relaxed);
+
+    let mut decoder = match Decoder::new() {
+        Ok(d) => d,
+        Err(e) => {
+            if let Ok(mut g) = ctrl.error.lock() {
+                *g = Some(format!("初始化内置 H.264 解码器失败：{e}"));
+            }
+            return;
+        }
+    };
+    if !stream.param_sets_annexb().is_empty() {
+        let _ = decoder.decode(stream.param_sets_annexb());
+    }
+
+    let mut packet_buf = Vec::with_capacity(128 * 1024);
+    let mut sample_id: u32 = 1;
+    let total_samples = stream.sample_count;
+    let mut rendered_first = false;
+
     while !ctrl.stop.load(Ordering::Acquire) {
-        let pos_ms = ctrl.position_ms.load(Ordering::Relaxed);
-        let should_fetch = last_sampled_ms == u64::MAX || pos_ms.abs_diff(last_sampled_ms) >= 180;
-        if should_fetch {
-            let secs = format!("{:.2}", pos_ms as f64 / 1000.0);
-            if let Ok(out) = bg_command("ffmpeg")
-                .args(["-v", "error", "-ss", &secs, "-i"])
-                .arg(path)
-                .args([
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale='min(720,iw)':-2",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "mjpeg",
-                    "pipe:1",
-                ])
-                .output()
-                && out.status.success()
-                && !out.stdout.is_empty()
-                && let Ok(img) = image::load_from_memory(&out.stdout)
-            {
-                let rgba = img.to_rgba8();
-                let (w, h) = rgba.dimensions();
-                if let Ok(mut g) = ctrl.video_frame.lock() {
-                    *g = Some((w, h, rgba.into_raw()));
+        // 1. Handle immediate seek (even when paused, decode & display the target frame right away!)
+        let seek_ms = ctrl.pending_video_seek_ms.swap(u64::MAX, Ordering::AcqRel);
+        if seek_ms != u64::MAX {
+            let key_sid = stream.find_keyframe_sample_for_ms(seek_ms);
+            if let Ok(fresh) = Decoder::new() {
+                decoder = fresh;
+                if !stream.param_sets_annexb().is_empty() {
+                    let _ = decoder.decode(stream.param_sets_annexb());
                 }
-                last_sampled_ms = pos_ms;
-            } else {
-                // ffmpeg unavailable on host: stop retrying frame loop silently; audio still plays.
-                break;
+            }
+            sample_id = key_sid;
+            // Fast-forward silently from keyframe to target seek_ms, publishing the target frame.
+            let mut last_rgba: Option<(u32, u32, Vec<u8>)> = None;
+            while sample_id <= total_samples && !ctrl.stop.load(Ordering::Acquire) {
+                let Ok(Some(entry)) = stream.read_sample_annexb(sample_id, &mut packet_buf) else {
+                    break;
+                };
+                sample_id += 1;
+                let reached = entry.pts_ms.saturating_add(entry.duration_ms) >= seek_ms;
+                if let Ok(Some(yuv)) = decoder.decode(&packet_buf) {
+                    if reached {
+                        last_rgba = Some(yuv420_to_rgba8(&yuv));
+                        break;
+                    }
+                }
+            }
+            if let Some((w, h, rgba)) = last_rgba {
+                ctrl.publish_frame(w, h, rgba);
+                rendered_first = true;
+            }
+            continue;
+        }
+
+        // 2. When paused or ended (after first frame is already shown), idle lightly at 10ms.
+        if rendered_first && (ctrl.paused.load(Ordering::Acquire) || ctrl.ended.load(Ordering::Acquire)) {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+
+        // 3. Reached end of video stream
+        if sample_id > total_samples {
+            if ctrl.looping.load(Ordering::Relaxed) {
+                sample_id = 1;
+                if !ctrl.has_audio.load(Ordering::Acquire) {
+                    ctrl.set_clock_anchor(0.0, true);
+                }
+                if let Ok(fresh) = Decoder::new() {
+                    decoder = fresh;
+                    if !stream.param_sets_annexb().is_empty() {
+                        let _ = decoder.decode(stream.param_sets_annexb());
+                    }
+                }
+                continue;
+            }
+            if !ctrl.has_audio.load(Ordering::Acquire) {
+                ctrl.ended.store(true, Ordering::Release);
+                ctrl.set_clock_anchor(stream.duration_ms as f64, false);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+
+        // 4. Read & decode next H.264 sample
+        let entry = match stream.read_sample_annexb(sample_id, &mut packet_buf) {
+            Ok(Some(e)) => e,
+            _ => {
+                sample_id += 1;
+                continue;
+            }
+        };
+        sample_id += 1;
+
+        let clock_ms = ctrl.interpolated_clock_ms();
+        // If we are lagging > 90ms behind clock on a non-sync frame, decode to keep reference state
+        // intact, but skip the YUV->RGBA conversion to catch up effortlessly to 60 FPS!
+        let lagging = rendered_first && clock_ms > entry.pts_ms.saturating_add(90);
+
+        let decoded_rgba = match decoder.decode(&packet_buf) {
+            Ok(Some(yuv)) if !lagging => Some(yuv420_to_rgba8(&yuv)),
+            _ => None,
+        };
+
+        let Some((w, h, rgba)) = decoded_rgba else {
+            continue;
+        };
+
+        // 5. Pace frame presentation precisely to `entry.pts_ms` (sub-ms sleep, wakes immediately on seek/stop)
+        if rendered_first {
+            loop {
+                if ctrl.stop.load(Ordering::Acquire)
+                    || ctrl.pending_video_seek_ms.load(Ordering::Acquire) != u64::MAX
+                {
+                    break;
+                }
+                if ctrl.paused.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(8));
+                    continue;
+                }
+                let now_ms = ctrl.interpolated_clock_ms();
+                if now_ms >= entry.pts_ms {
+                    break;
+                }
+                let wait_ms = ((entry.pts_ms - now_ms) as f64 / ctrl.speed()).round() as u64;
+                if wait_ms > 2 {
+                    std::thread::sleep(Duration::from_millis((wait_ms - 1).min(12)));
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(80));
+
+        if ctrl.stop.load(Ordering::Acquire) {
+            break;
+        }
+        ctrl.publish_frame(w, h, rgba);
+        rendered_first = true;
     }
 }

@@ -22,6 +22,7 @@ pub(crate) struct ActiveMediaPlayer {
     pub path: PathBuf,
     pub player: MediaPlayer,
     pub snap: PlayerSnapshot,
+    pub last_frame_seq: u64,
     pub frame_handle: Option<iced::widget::image::Handle>,
 }
 
@@ -72,13 +73,17 @@ impl QuickAgentApp {
             }
         }
 
-        // 2. Embedded media player modal refresh
+        // 2. Embedded media player modal refresh (zero-copy check by monotonic frame_seq)
         if let Some(mp) = &mut self.hub.media_player {
-            let snap = mp.player.snapshot();
-            if let Some((w, h, rgba)) = snap.video_frame.clone() {
-                mp.frame_handle = Some(iced::widget::image::Handle::from_rgba(w, h, rgba));
+            if let Some(frame) = mp.player.latest_frame_if_newer(mp.last_frame_seq) {
+                mp.last_frame_seq = frame.seq;
+                mp.frame_handle = Some(iced::widget::image::Handle::from_rgba(
+                    frame.width,
+                    frame.height,
+                    frame.rgba.clone(),
+                ));
             }
-            mp.snap = snap;
+            mp.snap = mp.player.snapshot();
         }
 
         // 3. Inline voice/audio playback & sequential auto-play of next unplayed voice
@@ -479,6 +484,7 @@ impl QuickAgentApp {
                 };
                 let player = MediaPlayer::open(path.clone(), is_video);
                 let snap = player.snapshot();
+                self.hub.close_all_modals();
                 self.hub.media_player = Some(ActiveMediaPlayer {
                     seq,
                     title,
@@ -486,6 +492,7 @@ impl QuickAgentApp {
                     path,
                     player,
                     snap,
+                    last_frame_seq: 0,
                     frame_handle: None,
                 });
                 Task::none()

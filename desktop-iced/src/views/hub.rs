@@ -623,9 +623,11 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
             ink3
         };
 
+        let display_name = crate::views::hub_emoji::truncate_graphemes(&room.name, 11);
+        let display_status = crate::views::hub_emoji::truncate_graphemes(&status_line, 12);
         let mut top_line = row![
             container(
-                text(&room.name)
+                text(display_name)
                     .size(13.0)
                     .font(if selected || unread {
                         semibold_font()
@@ -639,7 +641,7 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
             .width(Length::Fill)
             .clip(true),
         ]
-        .spacing(6)
+        .spacing(8)
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
@@ -656,7 +658,7 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
         let mut sub_line = row![
             container(
                 crate::views::hub_emoji::render_emoji_aware_single_line(
-                    &status_line,
+                    &display_status,
                     11.2,
                     status_color,
                 ),
@@ -664,7 +666,7 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
             .width(Length::Fill)
             .clip(true),
         ]
-        .spacing(6)
+        .spacing(8)
         .align_y(Alignment::Center)
         .width(Length::Fill);
 

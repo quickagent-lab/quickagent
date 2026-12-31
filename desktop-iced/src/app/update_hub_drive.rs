@@ -171,6 +171,7 @@ impl QuickAgentApp {
                 if self.hub.drive_sync_rules.is_empty() {
                     self.load_hub_drive_sync_rules();
                 }
+                self.hub.close_all_modals();
                 self.hub.drive.open = true;
                 self.hub.drive.current_parent.clear();
                 self.hub.drive.filter = HubDriveFilter::All;

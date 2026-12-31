@@ -298,7 +298,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             A::OpenSearch => {
-                self.hub.msg_menu = None;
+                self.hub.close_all_modals();
                 self.hub.search_open = true;
                 Task::none()
             }
@@ -315,6 +315,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             A::OpenFavorites => {
+                self.hub.close_all_modals();
                 self.hub.favorites_open = true;
                 let Some(dev) = self.hub.device.clone() else {
                     return Task::none();

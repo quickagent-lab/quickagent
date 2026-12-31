@@ -297,6 +297,23 @@ impl Hub {
         self.host_share.is_some() || self.guest_share.is_some()
     }
 
+    pub(crate) fn close_all_modals(&mut self) {
+        self.drive.open = false;
+        self.drive.renaming_id = None;
+        self.search_open = false;
+        self.favorites_open = false;
+        self.forward_draft = None;
+        self.forward_reader = None;
+        self.zoom_seq = None;
+        self.reminder_seq = None;
+        self.screenshot = None;
+        self.longshot = None;
+        self.media_player = None;
+        self.avatar_picker_open = false;
+        self.picker_open = false;
+        self.msg_menu = None;
+    }
+
     pub(super) fn select_room_by_id(&mut self, id: String) {
         self.select(id);
     }
@@ -612,6 +629,9 @@ impl QuickAgentApp {
                 self.check_due_hub_reminders();
                 let av_task = self.poll_hub_av_state();
                 return Task::batch([av_task, self.hub.sync()]);
+            }
+            A::AvTick => {
+                return self.poll_hub_av_state();
             }
             A::VoiceLeave => {
                 h.voice = None;

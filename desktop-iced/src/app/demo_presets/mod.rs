@@ -580,7 +580,7 @@ impl QuickAgentApp {
                 self.state.active_dock = ActiveDock::Hub;
                 self.hub.host_share = None;
                 self.hub.guest_share = None;
-                self.hub.msg_menu = None;
+                self.hub.close_all_modals();
                 self.hub.notifications.clear();
                 self.hub.panel_open = true;
                 self.hub.panel_tab = HubPanelTab::Room;
