@@ -2,7 +2,7 @@
 name = "qa-plugin-nes"
 version = "0.2.1"
 edition = "2024"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 description = "Pure-Rust NES/Famicom console engine, 60 FPS framebuffer, cross-platform chiptune audio, 2P mobile WebSocket netplay, and AI co-op tools"
 
 [dependencies]

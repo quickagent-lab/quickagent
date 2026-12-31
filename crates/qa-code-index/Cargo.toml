@@ -3,7 +3,7 @@ name = "qa-code-index"
 version = "0.2.1"
 edition = "2024"
 authors = ["hahaliangchen"]
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 description = "Multi-language AST symbol indexers (Rust/syn, TypeScript/SWC, Python/rustpython, Go/C/C++/Java/C#/HTML/CSS/Bash/tree-sitter), code map, and syntax guard for QuickAgent"
 
 [dependencies]

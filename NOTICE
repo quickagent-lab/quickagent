@@ -4,14 +4,12 @@ Copyright (c) 2026 hahaliangchen. All rights reserved.
 Original Repository:
   https://github.com/quickagent-lab/quickagent
 
-This project is dual-licensed:
-  1. Open-Source License: GNU Affero General Public License v3.0 (AGPL-3.0)
-     See the `LICENSE` file in the repository root for full terms.
-  2. Commercial / Enterprise License:
-     See `COMMERCIAL-LICENSE.md` for proprietary, closed-source, internal
-     rebranding, or non-AGPL enterprise deployment licensing terms.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this software except in compliance with the License.
+You may obtain a copy of the License at:
 
-Any distribution, modification, or network/internal service deployment of this
-software under AGPL-3.0 MUST retain this NOTICE file and all original copyright
-attributions, and MUST provide complete corresponding source code of all
-modifications in compliance with AGPL-3.0 Section 13.
+  http://www.apache.org/licenses/LICENSE-2.0
+
+In accordance with Section 4(d) of the Apache License, Version 2.0, any
+redistribution of this software or derivative works must retain this NOTICE
+file and all original copyright attributions.

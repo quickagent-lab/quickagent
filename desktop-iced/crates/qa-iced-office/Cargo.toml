@@ -3,7 +3,7 @@ name = "qa-iced-office"
 version = "0.1.0"
 edition = "2024"
 authors = ["hahaliangchen"]
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 description = "Office & Design Studio views (Word, Excel, PPT, PDF, Markdown, Design Studio, Hub) for quickagent-iced"
 
 [features]

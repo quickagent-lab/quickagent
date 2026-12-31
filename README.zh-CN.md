@@ -27,7 +27,7 @@
   <img alt="Runtime" src="https://img.shields.io/badge/Runtime-Resumable%20Rust%20JS%2FTS%20VM-10b981">
   <img alt="Memory" src="https://img.shields.io/badge/Memory-Blueprint%20KG%20%2B%20HermitCrab-f59e0b">
   <img alt="Models" src="https://img.shields.io/badge/Models-DeepSeek%20%C2%B7%20Claude%20%C2%B7%20OpenAI%20%C2%B7%20Ollama-6366f1">
-  <img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0%20%7C%20%E6%97%A5%E5%B8%B8%E4%BD%BF%E7%94%A8%E5%85%8D%E8%B4%B9-dc2626">
+  <img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-22c55e">
 </p>
 
 > **个人与团队日常直接使用完全免费** —— 下载 Windows / macOS / Linux 预编译安装包，填入你自己的 API Key（DeepSeek / Claude / OpenAI / Ollama / 内网模型），30 秒即可上手。
@@ -276,10 +276,8 @@ QuickAgent 的架构演进、测试体系与界面打磨在 **Google Gemini（An
 
 ---
 
-## 版权与许可协议（Dual License）
+## 开源协议
 
 **Copyright © 2026 [hahaliangchen](https://github.com/hahaliangchen). All rights reserved.**
 
-本项目采用 **「GNU AGPL-3.0 + 商业授权」双协议**：
-- **个人与团队日常使用完全免费**：个人或企业内部直接下载运行 QuickAgent（连接自己的云端或内网模型）**完全免费**；AGPL-3.0 的开源义务仅适用于你**修改 QuickAgent 源码本身**并对外分发或作为网络服务部署的场景（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。
-- **企业闭源 / 商业授权**：如需闭源二次开发、白标更名或免除 AGPL-3.0 开源义务用于商业分发，请参阅 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) 并联系版权人获取书面商业授权。
+本项目采用 **Apache License 2.0** 开源协议，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。个人、学术及商业使用均免费开放；二次分发或衍生作品请保留原始版权与 `NOTICE` 署名声明。

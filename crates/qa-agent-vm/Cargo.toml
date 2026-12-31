@@ -3,7 +3,7 @@ name = "qa-agent-vm"
 version = "0.2.1"
 edition = "2024"
 authors = ["hahaliangchen"]
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 description = "Resumable JavaScript/TypeScript execution VM for QuickAgent orchestration"
 
 [dependencies]

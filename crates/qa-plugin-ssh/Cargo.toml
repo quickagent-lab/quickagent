@@ -3,7 +3,7 @@ name = "qa-plugin-ssh"
 version = "0.2.1"
 edition = "2024"
 authors = ["hahaliangchen"]
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 description = "SSH workbench engine (russh client, SFTP, PTY, credential vault, SQLite store, Axum routes) for QuickAgent"
 
 [dependencies]

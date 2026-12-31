@@ -3,7 +3,7 @@ name = "qa-iced-state"
 version = "0.1.0"
 edition = "2024"
 authors = ["hahaliangchen"]
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 description = "Elm-architecture state, studio models, DB SQL builders, and snow effect state for quickagent-iced"
 
 [dependencies]

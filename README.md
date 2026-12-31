@@ -27,7 +27,7 @@
   <img alt="Runtime" src="https://img.shields.io/badge/Runtime-Resumable%20Rust%20JS%2FTS%20VM-10b981">
   <img alt="Memory" src="https://img.shields.io/badge/Memory-Blueprint%20KG%20%2B%20HermitCrab-f59e0b">
   <img alt="Models" src="https://img.shields.io/badge/Models-DeepSeek%20%C2%B7%20Claude%20%C2%B7%20OpenAI%20%C2%B7%20Ollama-6366f1">
-  <img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0%20%7C%20Free%20for%20Daily%20Use-dc2626">
+  <img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-22c55e">
 </p>
 
 > **Free for personal &amp; team daily use** — download the prebuilt desktop installer for Windows, macOS, or Linux, bring your own API key (DeepSeek / Claude / OpenAI / Ollama / local LAN model), and start in 30 seconds.
@@ -276,10 +276,8 @@ QuickAgent's architecture, testing, and UI refinement were co-built with **Googl
 
 ---
 
-## License (Dual License)
+## License
 
 **Copyright © 2026 [hahaliangchen](https://github.com/hahaliangchen). All rights reserved.**
 
-This repository is dual-licensed under **GNU AGPL-3.0 + Commercial License**:
-- **Free for Personal &amp; Team Daily Use**: Downloading and running QuickAgent (personally or inside your company) with your own models is completely free. AGPL-3.0 source-disclosure obligations only apply if you modify QuickAgent itself and distribute it or deploy the modified version as a network service (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
-- **Commercial / Closed-Source**: For proprietary closed-source forks, white-labeling, or enterprise redistribution exempt from AGPL-3.0 obligations, see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
+Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE) for details. Free for personal, academic, and commercial use; please retain the original copyright and `NOTICE` attributions when redistributing or building derivative works.

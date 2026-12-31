@@ -3,7 +3,7 @@ name = "qa-iced-ui"
 version = "0.1.0"
 edition = "2024"
 authors = ["hahaliangchen"]
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 description = "Shared Pure-Paper widgets, selection toolbar, markdown renderer, syntax highlighter, and typography for quickagent-iced"
 
 [dependencies]

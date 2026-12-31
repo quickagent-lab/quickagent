@@ -2,7 +2,7 @@
 name = "qa-lsp"
 version = "0.1.0"
 edition = "2024"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 description = "Cross-platform lightweight LSP JSON-RPC client for QuickAgent's native code editor"
 
 [dependencies]
