@@ -48,7 +48,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn attachment_icon<'a>(att: &'a crate::AiDockAttachment, size: f32) -> Element<'a, AiDockEvent> {
+fn attachment_icon<'a>(att: &crate::AiDockAttachment, size: f32) -> Element<'a, AiDockEvent> {
     if att.is_image
         && let Some(path) = &att.path
     {
@@ -125,7 +125,7 @@ pub fn view_ai_dock<'a>(st: AiDockView<'a>) -> Element<'a, AiDockEvent> {
         ))
         .on_press(AiDockEvent::ToggleSessions),
         brand_mark(16.0, is_dark),
-        text(st.title)
+        text(st.title.clone())
             .size(13.4)
             .font(bold_font())
             .shaping(text::Shaping::Advanced)
@@ -135,10 +135,10 @@ pub fn view_ai_dock<'a>(st: AiDockView<'a>) -> Element<'a, AiDockEvent> {
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    if let Some(badge) = st.header_badge.filter(|b| !b.trim().is_empty()) {
+    if let Some(badge) = st.header_badge.as_deref().filter(|b| !b.trim().is_empty()) {
         header_row = header_row.push(
             container(
-                text(badge)
+                text(badge.to_owned())
                     .size(10.0)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
@@ -217,7 +217,7 @@ pub fn view_ai_dock<'a>(st: AiDockView<'a>) -> Element<'a, AiDockEvent> {
 
     // ── 2. Sub-bar: [Session Pill ▾] ... [Toast / Turns] [历史 N] ──
     let max_title_chars = ((st.panel_width - 175.0) / 11.0).clamp(10.0, 26.0) as usize;
-    let session_label = truncate_chars(st.active_session_title, max_title_chars);
+    let session_label = truncate_chars(&st.active_session_title, max_title_chars);
     let session_pill = button(
         row![
             ui_icon(UiIcon::Chat, 12.2, brand_deep),
@@ -250,10 +250,10 @@ pub fn view_ai_dock<'a>(st: AiDockView<'a>) -> Element<'a, AiDockEvent> {
         .align_y(Alignment::Center)
         .width(Length::Fill);
 
-    if let Some(toast) = st.copy_toast {
+    if let Some(toast) = st.copy_toast.as_deref() {
         sub_row = sub_row.push(
             container(
-                text(toast)
+                text(toast.to_owned())
                     .size(10.5)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
@@ -334,7 +334,7 @@ fn view_session_switcher<'a>(st: &AiDockView<'a>, p: Palette) -> Element<'a, AiD
         let active = st.active_scope == idx;
         scope_row = scope_row.push(
             button(
-                text(*label)
+                text(label.clone())
                     .size(11.0)
                     .font(if active { bold_font() } else { semibold_font() })
                     .shaping(text::Shaping::Advanced)
@@ -367,8 +367,8 @@ fn view_session_switcher<'a>(st: &AiDockView<'a>, p: Palette) -> Element<'a, AiD
             .padding([18, 8]),
         );
     } else {
-        for sess in st.sessions {
-            let is_cur = st.active_session_id == Some(sess.id.as_str());
+        for sess in &st.sessions {
+            let is_cur = st.active_session_id.as_deref() == Some(sess.id.as_str());
             let short = truncate_chars(&sess.title, 24);
             let meta = match &sess.context_tag {
                 Some(tag) if !tag.is_empty() => format!(
@@ -468,7 +468,7 @@ fn view_session_switcher<'a>(st: &AiDockView<'a>, p: Palette) -> Element<'a, AiD
         column![
             row![
                 container(
-                    text_input("搜索会话…", st.session_query)
+                    text_input("搜索会话…", &st.session_query)
                         .on_input(AiDockEvent::SessionQueryChanged)
                         .size(12.0)
                         .padding([6, 10])
@@ -513,12 +513,12 @@ fn view_empty_hero<'a>(st: &AiDockView<'a>, p: Palette, is_dark: bool) -> Elemen
 
     let mut hero_col = column![
         brand_mark(28.0, is_dark),
-        text(st.hero_title)
+        text(st.hero_title.clone())
             .size(14.5)
             .font(bold_font())
             .shaping(text::Shaping::Advanced)
             .color(ink1),
-        text(st.hero_subtitle)
+        text(st.hero_subtitle.clone())
             .size(12.0)
             .line_height(1.52)
             .shaping(text::Shaping::Advanced)
@@ -533,7 +533,7 @@ fn view_empty_hero<'a>(st: &AiDockView<'a>, p: Palette, is_dark: bool) -> Elemen
             for qp in pair {
                 r = r.push(
                     button(
-                        text(qp.label)
+                        text(qp.label.clone())
                             .size(11.4)
                             .font(semibold_font())
                             .shaping(text::Shaping::Advanced)
@@ -547,7 +547,7 @@ fn view_empty_hero<'a>(st: &AiDockView<'a>, p: Palette, is_dark: bool) -> Elemen
                         ink1,
                         10.0.into(),
                     ))
-                    .on_press(AiDockEvent::QuickPrompt(qp.prompt.to_owned())),
+                    .on_press(AiDockEvent::QuickPrompt(qp.prompt.clone())),
                 );
             }
             quick_col = quick_col.push(r);
@@ -608,7 +608,7 @@ fn view_transcript<'a>(st: &AiDockView<'a>, p: Palette, is_dark: bool) -> Elemen
                 }
                 if !msg.content.trim().is_empty() {
                     ucol = ucol.push(
-                        text(&msg.content)
+                        text(msg.content.clone())
                             .size(12.8)
                             .line_height(1.52)
                             .shaping(text::Shaping::Advanced)
@@ -686,7 +686,7 @@ fn view_transcript<'a>(st: &AiDockView<'a>, p: Palette, is_dark: bool) -> Elemen
                                     column![
                                         row![
                                             leaf_dot(5.5, if t.ok { brand } else { coral }),
-                                            text(&t.name)
+                                            text(t.name.clone())
                                                 .size(11.0)
                                                 .font(mono_font())
                                                 .color(ink1),
@@ -769,7 +769,7 @@ fn view_transcript<'a>(st: &AiDockView<'a>, p: Palette, is_dark: bool) -> Elemen
         feed = feed.push(
             row![
                 leaf_dot(6.5, brand),
-                text(st.running_label)
+                text(st.running_label.clone())
                     .size(11.8)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
@@ -803,7 +803,7 @@ fn view_composer<'a>(
     let mut inner = column![].spacing(6).width(Length::Fill);
 
     // 1. Studio / Case Context Chip (matches `• QuickBox · 10.254.0.10 · LA-Reality-梁辰`)
-    if let Some(ctx) = st.context_chip.filter(|c| !c.trim().is_empty()) {
+    if let Some(ctx) = st.context_chip.as_deref().filter(|c| !c.trim().is_empty()) {
         let max_c = ((st.panel_width - 84.0) / 6.5).max(18.0) as usize;
         let mut ctx_row = row![
             leaf_dot(6.0, brand),
@@ -854,7 +854,7 @@ fn view_composer<'a>(
                                 .font(semibold_font())
                                 .shaping(text::Shaping::Advanced)
                                 .color(ink1),
-                            text(att.size_label.as_deref().unwrap_or("附件"))
+                            text(att.size_label.clone().unwrap_or_else(|| "附件".to_string()))
                                 .size(9.8)
                                 .color(ink3),
                         ]
@@ -885,7 +885,7 @@ fn view_composer<'a>(
 
     // 3. Borderless Multi-Line Composer Editor (`Enter` sends, `Shift+Enter` newline)
     let editor = text_editor(st.editor)
-        .placeholder(st.placeholder)
+        .placeholder(st.placeholder.clone())
         .size(12.8)
         .height(64)
         .on_action(AiDockEvent::EditorAction)
@@ -935,7 +935,7 @@ fn view_composer<'a>(
     let model_pill = button(
         row![
             leaf_dot(5.5, brand),
-            text(truncate_chars(st.model_label, 18))
+            text(truncate_chars(&st.model_label, 18))
                 .size(11.2)
                 .font(semibold_font())
                 .wrapping(text::Wrapping::None)
@@ -996,12 +996,36 @@ fn view_composer<'a>(
         b.into()
     };
 
-    inner = inner.push(
-        row![attach_btn, space::horizontal(), model_pill, action_btn]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-    );
+    let mut controls = row![attach_btn].spacing(6).align_y(Alignment::Center).width(Length::Fill);
+    if let Some(folder_lbl) = st.folder_attach_label.as_deref().filter(|s| !s.trim().is_empty()) {
+        controls = controls.push(
+            button(
+                row![
+                    ui_icon(UiIcon::Folder, 12.5, ink2),
+                    text(folder_lbl.to_owned())
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(flat_button(
+                p.bg_tint_solid,
+                p.bg_tint_hover,
+                ink1,
+                999.0.into(),
+            ))
+            .on_press(AiDockEvent::PickFolderAttachment),
+        );
+    }
+    controls = controls
+        .push(space::horizontal())
+        .push(model_pill)
+        .push(action_btn);
+    inner = inner.push(controls);
 
     let border_col = Color::from_rgba(ink3.r, ink3.g, ink3.b, if is_dark { 0.22 } else { 0.16 });
     let card = container(inner)

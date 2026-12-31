@@ -65,11 +65,11 @@ pub struct AiDockSession {
     pub context_tag: Option<String>,
 }
 
-/// Quick starter prompt chip displayed in the empty-session hero card.
-#[derive(Debug, Clone, Copy)]
-pub struct AiDockQuickPrompt<'a> {
-    pub label: &'a str,
-    pub prompt: &'a str,
+/// Starter quick prompt chip displayed in the empty-session hero card.
+#[derive(Debug, Clone)]
+pub struct AiDockQuickPrompt {
+    pub label: String,
+    pub prompt: String,
 }
 
 /// Events emitted by [`view_ai_dock`]. Host apps map these directly into their own `Message` enum.
@@ -88,6 +88,7 @@ pub enum AiDockEvent {
     CopyText { text: String, toast: String },
     QuickPrompt(String),
     PickAttachment,
+    PickFolderAttachment,
     RemoveAttachment(usize),
     EditorAction(text_editor::Action),
     Send,
@@ -96,64 +97,66 @@ pub enum AiDockEvent {
     DismissContextChip,
 }
 
-/// Borrowed view-model driving [`view_ai_dock`].
+/// View-model driving [`view_ai_dock`]. Only `editor` needs to outlive the returned `Element<'a, AiDockEvent>`.
 pub struct AiDockView<'a> {
     /// Theme tone (`PaperTone::PureWhite`, `WarmCotton`, or `FlatInk`).
     pub tone: PaperTone,
     /// Panel title shown beside the QuickAgent Q brand mark (e.g. `"AI 助手"` or `"代码问答"`).
-    pub title: &'a str,
+    pub title: String,
     /// Greeting title shown when the active session has no messages yet.
-    pub hero_title: &'a str,
+    pub hero_title: String,
     /// Greeting subtitle shown under `hero_title`.
-    pub hero_subtitle: &'a str,
+    pub hero_subtitle: String,
     /// Optional status badge next to the title (e.g. `"内网"`).
-    pub header_badge: Option<&'a str>,
-    /// Show the `⤢ 加宽 / ⤡ 还原` width toggle button in the header.
+    pub header_badge: Option<String>,
+    /// Show the `加宽 / 还原` width toggle button in the header.
     pub show_wide_toggle: bool,
     /// True when the drawer is currently in widened mode.
     pub is_wide: bool,
     /// Show an `×` close button in the top-right header.
     pub show_close_button: bool,
+    /// Optional secondary folder-attach button label (e.g. `Some("+ 影像")` for QuickDICOM).
+    pub folder_attach_label: Option<String>,
     /// Active session title shown in the sub-bar pill.
-    pub active_session_title: &'a str,
+    pub active_session_title: String,
     /// Active session ID (for highlighting in the session list).
-    pub active_session_id: Option<&'a str>,
+    pub active_session_id: Option<String>,
     /// Saved sessions for the inline session switcher drawer.
-    pub sessions: &'a [AiDockSession],
+    pub sessions: Vec<AiDockSession>,
     /// Whether the inline session switcher drawer is expanded.
     pub sessions_open: bool,
     /// Current search query inside the session switcher drawer.
-    pub session_query: &'a str,
-    /// Scope filter pill labels (e.g. `&["全部", "当前病例"]`).
-    pub scope_labels: &'a [&'a str],
+    pub session_query: String,
+    /// Scope filter pill labels (e.g. `vec!["全部".into(), "当前病例".into()]`).
+    pub scope_labels: Vec<String>,
     /// Currently selected scope index into `scope_labels`.
     pub active_scope: usize,
     /// Messages in the active session.
-    pub messages: &'a [AiDockMessage],
+    pub messages: Vec<AiDockMessage>,
     /// Indices of assistant messages whose thinking/tool process section is expanded.
     pub expanded_processes: &'a HashSet<usize>,
     /// Pending attachments staged inside the composer.
-    pub pending_attachments: &'a [AiDockAttachment],
+    pub pending_attachments: Vec<AiDockAttachment>,
     /// Multi-line composer editor content.
     pub editor: &'a text_editor::Content,
     /// Plain text mirror of `editor` (used to decide send button state).
-    pub input_text: &'a str,
+    pub input_text: String,
     /// Placeholder text inside the composer.
-    pub placeholder: &'a str,
+    pub placeholder: String,
     /// True while the AI turn is actively running.
     pub running: bool,
     /// Status text shown while running (e.g. `"正在分析并操作阅片视口…"`).
-    pub running_label: &'a str,
+    pub running_label: String,
     /// Optional live context chip shown right above the composer input (e.g. `"QuickDICOM · LIDC-0068 · 4 处结节"`).
-    pub context_chip: Option<&'a str>,
+    pub context_chip: Option<String>,
     /// Whether the context chip can be dismissed.
     pub context_dismissible: bool,
     /// Model name displayed in the bottom-right model selector pill.
-    pub model_label: &'a str,
+    pub model_label: String,
     /// Short feedback toast shown briefly in the sub-bar (e.g. `"已复制"`).
-    pub copy_toast: Option<&'a str>,
+    pub copy_toast: Option<String>,
     /// Starter quick prompts shown in the empty hero card.
-    pub quick_prompts: &'a [AiDockQuickPrompt<'a>],
+    pub quick_prompts: Vec<AiDockQuickPrompt>,
     /// Current panel width in logical pixels.
     pub panel_width: f32,
 }
