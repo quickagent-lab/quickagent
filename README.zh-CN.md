@@ -9,26 +9,28 @@
 <h1 align="center">QuickAgent</h1>
 
 <p align="center">
-  <strong>100% Rust 打造的 AI-Native 桌面工作台 —— 零 Electron、零 Python。</strong><br/>
-  可挂起 Rust JS 虚拟机 · 可执行蓝图知识图谱 · 寄居蟹纯 CPU 因果记忆 · 双脑常驻观察者 · 内置 GPU 路径追踪 3D 与原生 Studio 生态
+  <strong>纯 Rust 零 Electron 本地 AI Agent 桌面工作台 —— 快、省 Token、开箱即用。</strong><br/>
+  告别 1GB+ 内存的 Electron 套壳：用自研可挂起 Rust JS/TS 虚拟机一口气编排并发读写与事件驱动零轮询编译（<strong>实测 99.6%+ KV-Cache 命中率</strong>），原生集成代码编辑器 / LSP / 终端 / Office / 数据库 / SSH / 内网协作 Hub 与 3D 创作台。
 </p>
 
 <p align="center">
   <a href="README.md">English</a> ·
   <a href="README.zh-CN.md"><strong>简体中文</strong></a> ·
-  <a href="https://github.com/quickagent-lab/quickagent/releases">下载安装包</a> ·
-  <a href="docs/architecture-v2.md">架构设计文档 v2</a> ·
-  <a href="docs/desktop-packaging.md">桌面端打包说明</a>
+  <a href="https://github.com/quickagent-lab/quickagent/releases/latest"><strong>⬇ 下载安装包（Win / macOS / Linux）</strong></a> ·
+  <a href="docs/architecture-v2.md">架构设计 v2</a> ·
+  <a href="docs/desktop-packaging.md">打包说明</a>
 </p>
 
 <p align="center">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-610k%2B%20LOC-orange?logo=rust">
   <img alt="Desktop" src="https://img.shields.io/badge/Desktop-iced%200.14%20%C2%B7%20Zero%20Electron-0ea5b7">
-  <img alt="Runtime" src="https://img.shields.io/badge/Runtime-Resumable%20Rust%20JS--VM-10b981">
-  <img alt="3D Engine" src="https://img.shields.io/badge/3D%20Studio-WGSL%20GPU%20Path%20Tracer-6366f1">
+  <img alt="Runtime" src="https://img.shields.io/badge/Runtime-Resumable%20Rust%20JS%2FTS%20VM-10b981">
   <img alt="Memory" src="https://img.shields.io/badge/Memory-Blueprint%20KG%20%2B%20HermitCrab-f59e0b">
-  <img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0%20%7C%20Commercial-dc2626">
+  <img alt="Models" src="https://img.shields.io/badge/Models-DeepSeek%20%C2%B7%20Claude%20%C2%B7%20OpenAI%20%C2%B7%20Ollama-6366f1">
+  <img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0%20%7C%20%E6%97%A5%E5%B8%B8%E4%BD%BF%E7%94%A8%E5%85%8D%E8%B4%B9-dc2626">
 </p>
+
+> **个人与团队日常直接使用完全免费** —— 下载 Windows / macOS / Linux 预编译安装包，填入你自己的 API Key（DeepSeek / Claude / OpenAI / Ollama / 内网模型），30 秒即可上手。
 
 <h3 align="center">🎬 60 秒官方演示片 — 思考 · 编程 · 3D 建模 · 绘画 · 复古街机（100% Rust）</h3>
 
@@ -40,19 +42,19 @@ https://github.com/user-attachments/assets/84df99ef-478b-4878-b971-283a52ba0b6a
 
 ---
 
-## QuickAgent 有何不同？
+## 为什么选择 QuickAgent？
 
-大多数 AI Coding 工具至今仍是**聊天套壳**：读一个文件调一次模型、把几百行终端噪音直接塞进上下文、用静态 Markdown 当“记忆”。
+大多数 AI 编程工具至今仍是**臃肿的 Electron 聊天套壳**：读一个文件调一次模型、把几百行终端噪音直接塞进上下文、用静态 Markdown 当“记忆”。
 
-**QuickAgent** 是一套 **100% 纯 Rust 构建的 AI 原生桌面操作系统级工作台**，由五大深度耦合的核心能力驱动：
+**QuickAgent** 用 **100% 纯 Rust** 从底层重构，围绕四大核心突破打造（并附带高性能原生插件生态实证）：
 
-1. **超越 `/goal` 的双脑自主循环与外部大脑桥接（`Observer` + `External-Brain`）** — 单 Agent `/goal` 循环在越来越长的上下文里“自己监督自己”，极易陷入思维隧道、死等卡死命令或被旧轮规则误导。QuickAgent 将其升级为**真正的双脑自治**：独立只读观察者常驻 Rust 后端内核（SQLite 持久化，关窗/切端不丢状态），直接穿透读取运行中工具的实时终端尾部与完整 `user_instructions` 时间线（最新授权自动覆盖旧约束），配合零 Token 静默看门狗抓死等并触发 `stop_and_continue` 自动纠偏，轮末确定性归档蓝图（附 Undo 快照）。同时提供 **External-Brain 双向 MCP 桥接**，支持把 Antigravity 等外部大脑零主模型配额直接挂载进 QuickAgent 侧边栏，共享 JS 虚拟机、蓝图归档与观察者闭环。
-2. **寄居蟹代码向量底座 ⇄ 可执行蓝图知识图谱（HermitCrab × Blueprint CodeKG）** — 告别“死文本笔记”和笨重的外置向量数据库，采用**底层全量向量库 + 顶层高纯度可执行图谱**的双向架构：
-   - **底层 · 寄居蟹向量底座（`qa-hermitcrab`）**：进程内纯 Rust、纯 CPU、零 Python 的增量几何记忆与向量引擎（SQLite WAL）。直接向量化**全仓 100% 源码符号**（Rust / TypeScript / Go / Python，自带精确 `file:Lstart-Lend` 实时行号）以及 SQLite 工作/架构/碎聊天记忆，支持无 Softmax 稀释的稀疏 `ReLU²` 多跳因果召回、**主动极性冲突拦截**，并支持配置本地开源小模型作为**自问自答老师**（如内网 Qwen4 / DeepSeek），低置信时异步补课、零遗忘本地自验后入库。
-   - **顶层 · 蓝图代码知识图谱（Blueprint CodeKG）**：用**合法的可执行 JavaScript 类**表达模块边界、跨模块契约与演进决策（`.quickagent/blueprint/modules/**/*.js`），经 SWC AST 解析为 **UE 风格可交互蓝图画布**并自动挂载为 `bp.<namespace>.<Class>` SDK。蓝图节点与底层寄居蟹代码向量**双向绑定**：**自顶向下**命中蓝图自动实时注水精确源码行号（`resolved_anchors`），**自底向上**命中代码向量直接回溯所属蓝图约束，并自动上报尚未入图的 `blueprint_blind_spots` 驱动图谱自愈。
-3. **Context-as-Code v2（可挂起快照 Rust JS 虚拟机）** — AI 直接编写现代 JavaScript（`Promise.all` 真并发、`async/await`、`@virtual` 隔离并发子帧）在自研 Rust JS-VM 中一口气编排并发读写、过滤、原子编辑与结构化测试；遇到宿主 I/O 或审批自动快照堆与栈帧到 SQLite，恢复时不重放副作用，实测长会话 **KV-Cache 命中率高达 99.6%+**。
-4. **内置纯 Rust 3D Studio（AI 原生建模工厂 + WGSL GPU 路径追踪）** — 不是 Blender 或 Three.js 的套壳。`qa-3d-core` + `qa-3d-renderer`（2.8 万+ 行 Rust + WGSL）提供原生实时 PBR 视口、**WGSL GPU 路径追踪与去噪器**、HDRI/MIS 光照、SSAO、泛光、布尔/倒角/Catmull-Clark/变形器、节点图、时间轴、骨骼绑定、物理模拟及 GLB/OBJ 导入导出；专为 AI 协同建模内置 **13 种语义选面/选边选择器**（`select_semantic`：`top`/`bottom`/`sides`/`outer_rim`/`sharp_edges`/`largest_face` 等，告别猜面/边整数编号）与**整场确定性几何体检及 BVH 装配接触图**（`studio3d__lint_scene`，毫秒级抓出非水密、悬空孤件、穿地与穿模）。
-5. **零 Electron 原生桌面与 10 合 1 原生 Studio 生态** — 基于 `iced 0.14` 原生构建（`desktop-iced`），内置原生代码编辑器（`qa-editor-core`）、LSP（`qa-lsp`）、终端（`qa-terminal`）、库-码联合诊治图、零外部依赖 Office 全家桶、绘图设计台、医疗 DICOM 工作台，乃至 **60fps 纯 Rust 三核复古游戏机（FC 红白机 + GBA 掌机 + FBNeo 街机 · xBRZ 4× · 1P~4P 联机）**。
+1. **Context-as-Code v2 — 可挂起 Rust JS/TS 虚拟机 + 事件驱动零轮询编译** — 不再一来一回碎片化调几十轮 JSON 工具，AI 直接编写现代 JavaScript / TypeScript（`Promise.all` 真并发、`async/await`、`@virtual` 隔离并发子帧）在自研 `qa-agent-vm`（SWC TS 前端、真 Ephemeron GC、O(1) 槽位与大对象索引、编译 LRU 缓存、实例级内存上限）中一口气编排。大文件以懒加载 `ResourceHandle` 驻留 VM 内存，长编译通过 OS 退出事件回调自动唤醒（零 `write_stdin` 轮询），不可变前缀实测 **KV-Cache 命中率高达 99.6%+**。
+2. **超越 `/goal` 的双脑自主观察者与外部大脑 MCP 桥接** — 独立只读观察者常驻 Rust 内核（SQLite 持久化，关窗/切端不丢状态），穿透查看运行中终端尾部与完整 `user_instructions` 时间线（最新指令自动覆盖旧约束），零 Token 静默看门狗自动抓死等并触发 `stop_and_continue` 纠偏。同时支持 **External-Brain 双向 MCP 桥接**，把 Antigravity 等外部大脑零主模型配额直接挂载进侧边栏。
+3. **寄居蟹代码向量底座 ⇄ 可执行蓝图知识图谱（HermitCrab × Blueprint CodeKG）** — 告别死文本 `MEMORY.md` 与笨重 Python 向量库，进程内双层协同：
+   - **底层 · 寄居蟹（`qa-hermitcrab`）**：纯 Rust、纯 CPU、零 Python 的几何向量与因果记忆引擎（SQLite WAL），直接向量化**全仓 100% 源码符号（实时 `file:Lstart-Lend` 行号）**及工作/碎聊天记忆，支持稀疏 `ReLU²` 多跳召回、**主动极性冲突拦截**与本地小模型老师异步补课。
+   - **顶层 · 蓝图 CodeKG**：用**可执行 JS 类**（`.quickagent/blueprint/modules/**/*.js`）承载架构契约与避坑手册，在 **UE 风格交互式画布**中可视化编辑，并挂载为 `bp.<namespace>.<Class>` SDK，与底层代码向量双向绑定、自动上报盲区自愈。
+4. **零 Electron 纯 Rust 原生研发与办公工作台（`iced 0.14`）** — 一个轻量原生桌面客户端无缝融合对话、原生代码编辑器（`qa-editor-core`，支持 IDEA 风格文件树自动定位）、LSP（`qa-lsp`）、终端（`qa-terminal`）、Git 提交图谱、库-码联合诊治图、SSH/SFTP、**零外部依赖 Office 全家桶**（Word + Typst PDF / Excel / PPT / PDF / Markdown）以及**内网团队协作 Hub**（IM 群聊、80 款专属表情包、语音/共享协作与引用主会话）。
+5. **原生插件生态实证（验证纯 Rust 宿主性能天花板）** — 同一套原生插件宿主上还跑着 **纯 Rust 3D Studio + WGSL GPU 路径追踪**（`quick3d`，13 种语义选择器 + BVH 几何体检）、**矢量绘图设计台**、**16-bit 医疗 DICOM 3D 工作台**（`quickdicom`），乃至 **60fps 三核复古游戏机（FC/GBA/FBNeo · 1P~4P 联机）**——全链路零 Electron、零 Blender、零 LibreOffice。
 
 ---
 
@@ -235,9 +237,10 @@ quickAgent/
 └── quickagent-bridge/      # 原生桌面端与核心运行时桥接层
 ```
 
-> **独立开源垂类引擎（唯一代码源，主仓直接按 Cargo Git tag 引用）**：
+> **独立开源垂类引擎与伴生应用（互相导流、主仓按 Cargo Git tag 引用）**：
 > - **3D 建模与 WGSL GPU 光追引擎**（`qa-3d-core` + `qa-3d-renderer`）：独立 Apache-2.0 仓库与 MCP/CLI/JS-VM 插件 [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d)。
 > - **零依赖办公文档引擎**（`rust-docx` / `excel-editor-engine` / `rust-pptx` / `rust-pdf`）：独立 Apache-2.0 仓库与 MCP/CLI/JS-VM 插件 [**quickagent-lab/quickoffice**](https://github.com/quickagent-lab/quickoffice)。
+> - **临床 3D 医疗影像工作台（`QuickDICOM`）**：独立纯 Rust DICOM 3D 重建与 Mini QuickAgent 报告工作室 [**quickagent-lab/quickdicom**](https://github.com/quickagent-lab/quickdicom)。
 
 ---
 
@@ -278,5 +281,5 @@ QuickAgent 的架构演进、测试体系与界面打磨在 **Google Gemini（An
 **Copyright © 2026 [hahaliangchen](https://github.com/hahaliangchen). All rights reserved.**
 
 本项目采用 **「GNU AGPL-3.0 + 商业授权」双协议**：
-- **开源使用**：遵循 [LICENSE](LICENSE)（GNU AGPL-3.0）与 [NOTICE](NOTICE)；任何基于本项目修改并对外/对内提供网络或服务端部署的版本，均须按 AGPL-3.0 公开对应源码并保留原始版权声明。
-- **企业闭源 / 商业授权**：如需闭源二次开发、白标更名或免除 AGPL-3.0 开源义务用于企业内部平台，请参阅 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) 并联系版权人获取书面商业授权。
+- **个人与团队日常使用完全免费**：个人或企业内部直接下载运行 QuickAgent（连接自己的云端或内网模型）**完全免费**；AGPL-3.0 的开源义务仅适用于你**修改 QuickAgent 源码本身**并对外分发或作为网络服务部署的场景（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。
+- **企业闭源 / 商业授权**：如需闭源二次开发、白标更名或免除 AGPL-3.0 开源义务用于商业分发，请参阅 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) 并联系版权人获取书面商业授权。

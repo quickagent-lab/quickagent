@@ -9,26 +9,28 @@
 <h1 align="center">QuickAgent</h1>
 
 <p align="center">
-  <strong>100% Rust AI-Native Desktop Workspace — Zero Electron, Zero Python.</strong><br/>
-  Resumable Rust JS-VM · Executable Blueprint Knowledge Graph · Pure-CPU Causal Memory · Dual-Brain Observer · Native GPU Path-Traced 3D &amp; Studio Ecosystem
+  <strong>Fast, Local-First Pure-Rust AI Coding &amp; Studio Desktop — Zero Electron, Zero Python.</strong><br/>
+  A lightweight native alternative to Electron AI IDEs: orchestrates multi-file edits &amp; zero-polling builds inside a resumable Rust JS/TS VM (<strong>99.6%+ KV-Cache hit rate</strong>), with built-in Code Editor/LSP/Terminal, Office, DB, SSH, LAN Team Hub &amp; 3D Studios.
 </p>
 
 <p align="center">
   <a href="README.md"><strong>English</strong></a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="https://github.com/quickagent-lab/quickagent/releases">Releases</a> ·
+  <a href="https://github.com/quickagent-lab/quickagent/releases/latest"><strong>⬇ Download (Win / macOS / Linux)</strong></a> ·
   <a href="docs/architecture-v2.md">Architecture v2</a> ·
-  <a href="docs/desktop-packaging.md">Desktop Packaging</a>
+  <a href="docs/desktop-packaging.md">Packaging</a>
 </p>
 
 <p align="center">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-610k%2B%20LOC-orange?logo=rust">
   <img alt="Desktop" src="https://img.shields.io/badge/Desktop-iced%200.14%20%C2%B7%20Zero%20Electron-0ea5b7">
-  <img alt="Runtime" src="https://img.shields.io/badge/Runtime-Resumable%20Rust%20JS--VM-10b981">
-  <img alt="3D Engine" src="https://img.shields.io/badge/3D%20Studio-WGSL%20GPU%20Path%20Tracer-6366f1">
+  <img alt="Runtime" src="https://img.shields.io/badge/Runtime-Resumable%20Rust%20JS%2FTS%20VM-10b981">
   <img alt="Memory" src="https://img.shields.io/badge/Memory-Blueprint%20KG%20%2B%20HermitCrab-f59e0b">
-  <img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0%20%7C%20Commercial-dc2626">
+  <img alt="Models" src="https://img.shields.io/badge/Models-DeepSeek%20%C2%B7%20Claude%20%C2%B7%20OpenAI%20%C2%B7%20Ollama-6366f1">
+  <img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0%20%7C%20Free%20for%20Daily%20Use-dc2626">
 </p>
+
+> **Free for personal &amp; team daily use** — download the prebuilt desktop installer for Windows, macOS, or Linux, bring your own API key (DeepSeek / Claude / OpenAI / Ollama / local LAN model), and start in 30 seconds.
 
 <h3 align="center">🎬 60-Second Launch Trailer — Think. Code. Model. Paint. Play</h3>
 
@@ -40,19 +42,19 @@ https://github.com/user-attachments/assets/84df99ef-478b-4878-b971-283a52ba0b6a
 
 ---
 
-## What Makes QuickAgent Different?
+## Why QuickAgent?
 
-Most AI coding tools are still **chat wrappers** that trade one JSON tool call per turn, dump noisy shell logs into context, and save dead Markdown notes as "memory."
+Most AI coding tools are **heavy Electron chat wrappers** that bounce one JSON tool call per turn, flood context with raw files and terminal logs, and save static Markdown notes as "memory."
 
-**QuickAgent** is a **pure-Rust, AI-native desktop operating environment** built around five tightly integrated breakthroughs:
+**QuickAgent** is built from scratch in **100% Rust** around four core breakthroughs (plus a native plugin ecosystem proving its performance headroom):
 
-1. **Beyond `/goal` — Dual-Brain Autonomous Loop & External-Brain Bridge** — Single-agent `/goal` loops supervise themselves inside one noisy context and easily fall into tunnel vision or hung commands. QuickAgent upgrades this to a **true dual-brain loop**: a detached, read-only Observer daemon runs inside the Rust kernel (persisted in SQLite, surviving UI switches), reads live in-flight terminal tails and the full `user_instructions` timeline (newer overrides always beat stale turn-1 rules), catches silent stalls via a zero-token watchdog, triggers `stop_and_continue` course corrections, and compiles outcomes into executable Blueprint knowledge with undo snapshots. It also provides an **External-Brain MCP Bridge**, allowing external agents (such as Antigravity) to mount directly into QuickAgent's sidebar at zero main-LLM quota while sharing the JS-VM, Blueprint Archivist, and Observer loop.
-2. **HermitCrab Code Vector Base ⇄ Executable Blueprint CodeKG** — Instead of dead `MEMORY.md` notes or heavy external vector databases, QuickAgent pairs a **full-coverage local vector base** underneath a **high-purity executable knowledge graph**:
-   - **Bottom Layer — HermitCrab (`qa-hermitcrab`)**: an in-process, pure-CPU, zero-Python geometric memory & vector engine on SQLite WAL. It directly vectorizes **100% of workspace code symbols** (Rust / TypeScript / Go / Python with live `file:Lstart-Lend` coordinates) plus SQLite work/architecture/chat memories using online-evolving 64D vectors, non-diluted sparse `ReLU²` multi-hop causal recall, **active polarity/contradiction screening**, and an optional **self-asking local Teacher loop** (e.g., local Qwen4 / DeepSeek) that learns missing semantic bridges asynchronously with 0-forgetting rollback.
-   - **Top Layer — Blueprint CodeKG**: stores architecture boundaries, cross-module contracts, and playbooks as **executable JavaScript classes** (`.quickagent/blueprint/modules/**/*.js`), parsed by SWC AST into a **UE-style interactive node canvas** and mounted as `bp.<namespace>.<Class>` SDKs. Blueprint nodes bind bidirectionally onto HermitCrab's code vectors — **top-down** hits auto-hydrate exact live source line numbers (`resolved_anchors`), while **bottom-up** code hits traverse into Blueprint rules and automatically report unindexed `blueprint_blind_spots` for self-healing.
-3. **Context-as-Code v2 (Resumable Rust JS-VM)** — Agents orchestrate parallel file reads, filtering, atomic batch edits, structured verification, and visual inspection in clean modern JavaScript (`Promise.all`, `async/await`, `@virtual` isolated sub-frames). When hitting I/O or approval gates, the VM snapshots heap & stack to SQLite and resumes without replaying side effects — achieving **99.6%+ KV-Cache hit rates** in real multi-hour builds.
-4. **Built-in Pure-Rust 3D Studio (AI-Native Blender Alternative + GPU Path Tracer)** — Not a wrapper around Blender or Three.js. `qa-3d-core` + `qa-3d-renderer` (~28k+ LOC Rust + WGSL) delivers a native real-time PBR viewport, progressive/offline **WGSL GPU Path Tracer + Denoiser**, HDRI/MIS lighting, SSAO, bloom, booleans, bevel, Catmull-Clark subdivision, deformers, node graphs, timeline, skeletal rig, physics, and GLB/OBJ I/O. Built specifically for AI co-modeling with **13 semantic element selectors** (`top`, `bottom`, `sides`, `outer_rim`, `sharp_edges`, `largest_face`, etc. — no raw index guessing) and a **whole-scene deterministic geometry linter & BVH assembly contact graph** (`studio3d__lint_scene` catching non-watertight shells, floating parts, floor sinking, and interpenetration in milliseconds).
-5. **Zero-Electron Native Desktop & 10-in-1 Studio Ecosystem** — Built natively on `iced 0.14` (`desktop-iced`), bundling a native code editor (`qa-editor-core`), LSP (`qa-lsp`), terminal (`qa-terminal`), DB-to-code lineage diagnosis, zero-dependency Office suite (Word/Excel/PPT/PDF), Design Studio, Medical DICOM Studio, and even a **60fps pure-Rust tri-core retro console (FC/NES + GBA + FBNeo arcade with xBRZ 4× & 1P–4P netplay)**.
+1. **Context-as-Code v2 — Resumable Rust JS/TS VM &amp; Event-Driven Builds** — Instead of 20+ fragmented tool turns, the agent writes concise JavaScript/TypeScript (`Promise.all`, `async/await`, `@virtual` isolated sub-frames) executed inside `qa-agent-vm` (SWC TS parser, Ephemeron GC, O(1) slots/object index, compile LRU cache, and per-instance memory guardrails). Large files stay in VM memory as lazy `ResourceHandle`s, long builds run with OS-level exit callbacks (zero polling), and immutable append-only prefixes deliver **99.6%+ KV-Cache hit rates** in real multi-hour sessions.
+2. **Beyond `/goal` — Dual-Brain Autonomous Observer &amp; External-Brain MCP** — A detached read-only Observer daemon runs inside the Rust kernel (persisted in SQLite, surviving UI switches), inspects live in-flight terminal tails and the full `user_instructions` timeline (newer overrides always beat stale turn-1 rules), catches silent stalls with a zero-token watchdog, and triggers `stop_and_continue` course corrections. You can also mount external agents (e.g. Antigravity) into QuickAgent's sidebar via the **External-Brain MCP Bridge** at zero main-LLM quota.
+3. **HermitCrab Code Vector Base ⇄ Executable Blueprint CodeKG** — Replaces static `MEMORY.md` and heavy Python vector DBs with a two-layer in-process engine:
+   - **HermitCrab (`qa-hermitcrab`)**: pure-CPU, zero-Python geometric vector &amp; causal memory on SQLite WAL covering **100% of workspace code symbols (`file:Lstart-Lend`)** + work/chat memories with sparse `ReLU²` multi-hop recall, **active contradiction screening**, and an optional local Teacher LLM loop.
+   - **Blueprint CodeKG**: stores architecture contracts and playbooks as **executable JS classes** (`.quickagent/blueprint/modules/**/*.js`) visualized in a **UE-style interactive node canvas** and mounted as `bp.<namespace>.<Class>` SDKs with bidirectional code-anchor binding and blind-spot self-healing.
+4. **Zero-Electron Native Dev &amp; Office Workspace (`iced 0.14`)** — One lightweight native app integrating chat, code editor (`qa-editor-core` with IDEA-style file-tree reveal), LSP (`qa-lsp`), terminal (`qa-terminal`), Git commit graph, DB-to-code lineage diagnosis, managed SSH/SFTP, **zero-dependency Office Suite** (Word + Typst PDF, Excel, PPT, PDF, Markdown), and a **LAN Team Collaboration Hub** (IM, 80 custom stickers, voice/screen-share &amp; session quoting).
+5. **Native Plugin Ecosystem Showcase (Proving Pure-Rust Headroom)** — Beyond coding &amp; office workflows, the same Rust plugin host powers a **pure-Rust 3D Studio + WGSL GPU Path Tracer** (`quick3d`, 13 semantic selectors + BVH geometry linter), **Vector Design Studio**, **16-bit Medical DICOM 3D Studio** (`quickdicom`), and even a **60fps tri-core retro console (FC/GBA/FBNeo with 1P–4P netplay)** — all running smoothly without Electron, Blender, or LibreOffice.
 
 ---
 
@@ -235,9 +237,10 @@ quickAgent/
 └── quickagent-bridge/      # Shared native bridge between desktop-iced and core runtime
 ```
 
-> **Standalone Modular Engines**:
-> - **3D Engine (`qa-3d-core` + `qa-3d-renderer`)**: maintained as an independent Apache-2.0 repository & MCP/CLI/JS-VM plugin at [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d).
-> - **Office Suite (`rust-docx`, `excel-editor-engine`, `rust-pptx`, `rust-pdf`)**: maintained as an independent Apache-2.0 repository & MCP/CLI/JS-VM plugin at [**quickagent-lab/quickoffice**](https://github.com/quickagent-lab/quickoffice).
+> **Standalone Modular Engines & Companion Apps**:
+> - **3D Engine (`qa-3d-core` + `qa-3d-renderer`)**: independent Apache-2.0 repository & MCP/CLI/JS-VM plugin at [**quickagent-lab/quick3d**](https://github.com/quickagent-lab/quick3d).
+> - **Office Suite (`rust-docx`, `excel-editor-engine`, `rust-pptx`, `rust-pdf`)**: independent Apache-2.0 repository & MCP/CLI/JS-VM plugin at [**quickagent-lab/quickoffice**](https://github.com/quickagent-lab/quickoffice).
+> - **Clinical 3D Medical Imaging (`QuickDICOM`)**: standalone pure-Rust DICOM 3D viewer & Mini QuickAgent diagnostic report studio at [**quickagent-lab/quickdicom**](https://github.com/quickagent-lab/quickdicom).
 
 ---
 
@@ -278,5 +281,5 @@ QuickAgent's architecture, testing, and UI refinement were co-built with **Googl
 **Copyright © 2026 [hahaliangchen](https://github.com/hahaliangchen). All rights reserved.**
 
 This repository is dual-licensed under **GNU AGPL-3.0 + Commercial License**:
-- **Open Source**: Licensed under [LICENSE](LICENSE) (GNU AGPL-3.0) and [NOTICE](NOTICE). Any modified version deployed over a network or as a service must release its corresponding source code under AGPL-3.0 and preserve copyright notices.
-- **Commercial / Closed-Source**: For proprietary integration, white-labeling, or enterprise deployments exempt from AGPL-3.0 obligations, see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
+- **Free for Personal &amp; Team Daily Use**: Downloading and running QuickAgent (personally or inside your company) with your own models is completely free. AGPL-3.0 source-disclosure obligations only apply if you modify QuickAgent itself and distribute it or deploy the modified version as a network service (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+- **Commercial / Closed-Source**: For proprietary closed-source forks, white-labeling, or enterprise redistribution exempt from AGPL-3.0 obligations, see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
