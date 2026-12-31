@@ -448,8 +448,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "plan_add_substeps" => "args: { parent_id: string; steps: Array<{ id: string; title: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; note?: string; parent_id?: string }> }): { steps: Array<{ id: string; title: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; note?: string; parent_id?: string }>; added: number; completed: number; total: number }",
                 "http_probe" => "args: { url: string; timeout_ms?: number; reason?: string }): { reachable: boolean; http_status: number | null; check_passed: boolean; elapsed_ms: number; reused?: boolean }",
                 "http_request" => "args: { url: string; method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: Record<string, string>; body?: string | Record<string, unknown> | unknown[]; timeout_ms?: number; max_bytes?: number; follow_redirects?: boolean }): { url: string; method: string; status: number; ok: boolean; elapsed_ms: number; headers: Record<string, string>; content_type?: string; body: string; json?: unknown; truncated: boolean; bytes: number }",
-                "exec_command" => "args: { cmd: string; workdir?: string; yield_time_ms?: number; max_output_tokens?: number; stdin?: boolean }): { exit_code: number | null; running: boolean; session_id?: string; stdout: string; stderr: string }",
-                "write_stdin" => "args: { session_id: string; chars?: string; yield_time_ms?: number; max_output_tokens?: number; stream?: 'stdout' | 'stderr'; char_offset?: number }): { exit_code: number | null; running: boolean; session_id?: string; stdout: string; stderr: string; output?: string; next_char_offset?: number | null; total_chars?: number }",
+                "exec_command" => "args: { cmd: string; workdir?: string; yield_time_ms?: number; background?: boolean; max_output_tokens?: number }): { exit_code: number | null; running: boolean; session_id?: string; stdout: string; stderr: string }",
                 "kill_session" => "args: { session_id: string }): { exit_code: number | null; running: boolean; session_id?: string }",
                 "run_program" => "args: { program: 'cargo' | 'git' | 'node' | 'python'; args: string[]; project_path?: string; timeout_seconds?: number; max_output_bytes?: number }): unknown",
                 "install_dependencies" => "args?: { project_path?: string; mode?: 'auto' | 'install' | 'ci'; background?: boolean; timeout_seconds?: number; max_chars?: number }): unknown",
@@ -653,14 +652,11 @@ pub fn core_methods(libraries: &Libraries, definitions: &[Value]) -> String {
                     &["commits", "truncated"],
                     "Read a bounded structured commit history.",
                 ),
-                "exec_command" => (&["cmd", "workdir", "yield_time_ms", "max_output_tokens", "stdin"],
+                "exec_command" => (&["cmd", "workdir", "yield_time_ms", "background", "max_output_tokens"],
                     &["session_id", "running", "exit_code", "stdout", "stderr", "duration_ms", "encoding", "truncated"],
-                    "Program/module code: run a platform-shell command; output enters JS heap, not AI context."),
-                "write_stdin" => (&["session_id", "chars", "yield_time_ms", "max_output_tokens", "stream", "char_offset"],
-                    &["session_id", "running", "exit_code", "stdout", "stderr", "output", "next_char_offset"],
-                    "Program/module code: poll with empty chars, page full saved output, or send chars to a command started with stdin:true."),
+                    "Run a platform-shell command (waits up to 180s by default / 600s max via OS exit callback; pass background:true for automatic exit notification without polling)."),
                 "kill_session" => (&["session_id"], &["session_id", "running", "exit_code", "stdout", "stderr"],
-                    "Program/module code: stop this process tree; settle change_interval after its last shell exits."),
+                    "Stop a running shell session's process tree and settle its change interval."),
                 _ => continue,
             };
             let Some(definition) = definitions.get(target.as_str()) else { continue };
@@ -826,7 +822,7 @@ mod tests {
         let workspace = crate::tools::Workspace::new(root).unwrap();
         let definitions = crate::server::agent_service::local_tools(&workspace,None,false);
         let catalog = libraries::catalog(&definitions,&json!([]));
-        for name in ["exec_command","write_stdin","kill_session"] {
+        for name in ["exec_command","kill_session"] {
             let selected = selected(&catalog,&json!({"methods":[format!("process.{name}")]})).unwrap();
             let text = headers(&selected,&definitions);
             assert!(text.contains("stdout:") && text.contains("stderr:") && text.contains("running:") && text.contains("exit_code:"),"{text}");
@@ -1030,7 +1026,8 @@ mod tests {
         assert!(header.contains("library?: string"));
         assert!(header.contains("scope?: 'conversation' | 'project'"));
         assert!(header.contains("snapshot_seq?: number"));
-        assert!(header.contains("stream?: 'stdout' | 'stderr'"));
+        assert!(header.contains("background?: boolean"));
+        assert!(!header.contains("write_stdin"));
         assert!(header.contains("MANDATORY exact-text edit rule"));
         assert!(header.contains("\"\"\"...\"\"\""));
         assert!(header.contains("query: string | RegExp"));

@@ -468,9 +468,10 @@ fn compile_cache_key(
     external_names: &BTreeSet<String>,
     allow_eval: bool,
     is_segment: bool,
+    link_prelude_fns: bool,
 ) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update([body_only as u8, allow_eval as u8, is_segment as u8]);
+    h.update([body_only as u8, allow_eval as u8, is_segment as u8, link_prelude_fns as u8]);
     h.update((entry.len() as u64).to_le_bytes());
     h.update(entry.as_bytes());
     h.update((source.len() as u64).to_le_bytes());
@@ -503,10 +504,19 @@ fn compile_cached(
     external_names: BTreeSet<String>,
     allow_eval: bool,
     is_segment: bool,
+    link_prelude_fns: bool,
 ) -> Result<Program> {
+    let finalize = |mut program: Program| -> Result<Program> {
+        if link_prelude_fns {
+            link_prelude(program)
+        } else {
+            program.prelude_hash = super::prelude::hash();
+            Ok(program)
+        }
+    };
     if source.len() > COMPILE_CACHE_MAX_SOURCE_BYTES {
         COMPILE_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
-        return link_prelude(compile_inner(
+        return finalize(compile_inner(
             source,
             entry,
             body_only,
@@ -524,6 +534,7 @@ fn compile_cached(
         &external_names,
         allow_eval,
         is_segment,
+        link_prelude_fns,
     );
     if let Ok(mut guard) = compile_cache().lock()
         && let Some(hit) = guard.get(&key)
@@ -532,7 +543,7 @@ fn compile_cached(
         return Ok(hit);
     }
     COMPILE_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
-    let program = link_prelude(compile_inner(
+    let program = finalize(compile_inner(
         source,
         entry,
         body_only,
@@ -559,7 +570,7 @@ pub fn compile_with_libraries(
     source: &str,
     libraries: super::libraries::Libraries,
 ) -> Result<Program> {
-    compile_cached(source, super::ENTRY, false, libraries, BTreeSet::new(), false, false)
+    compile_cached(source, super::ENTRY, false, libraries, BTreeSet::new(), false, false, true)
 }
 
 /// Compile one top-level REPL segment.  A segment is a module entry whose
@@ -574,7 +585,20 @@ pub fn compile_segment(
     external_names: BTreeSet<String>,
 ) -> Result<Program> {
     ensure!(!entry.is_empty(), "segment entry must not be empty");
-    compile_cached(source, entry, false, libraries, external_names, false, true)
+    compile_cached(source, entry, false, libraries, external_names, false, true, true)
+}
+
+/// Compile one top-level REPL segment WITHOUT deep-cloning all `$$*` prelude
+/// functions (used by `Runtime::prepare_segment`, whose `Program` already holds
+/// the linked prelude from REPL bootstrap).
+pub(super) fn compile_segment_unlinked(
+    source: &str,
+    entry: &str,
+    libraries: super::libraries::Libraries,
+    external_names: BTreeSet<String>,
+) -> Result<Program> {
+    ensure!(!entry.is_empty(), "segment entry must not be empty");
+    compile_cached(source, entry, false, libraries, external_names, false, true, false)
 }
 
 /// A declared function nothing calls or passes on is work the author meant to
@@ -691,7 +715,7 @@ pub fn compile_body_with_scope(
     libraries: super::libraries::Libraries,
     external_names: BTreeSet<String>,
 ) -> Result<Program> {
-    let program = compile_cached(source, entry, true, libraries, external_names, false, false)?;
+    let program = compile_cached(source, entry, true, libraries, external_names, false, false, true)?;
     ensure!(
         !program.functions[entry].virtual_task,
         "the implementation of {entry} needs a real body; its original contract annotation is optional, while empty helpers declare AI work"
@@ -706,7 +730,7 @@ pub fn compile_entry_with_libraries(
     entry: &str,
     libraries: super::libraries::Libraries,
 ) -> Result<Program> {
-    compile_cached(source, entry, false, libraries, BTreeSet::new(), false, false)
+    compile_cached(source, entry, false, libraries, BTreeSet::new(), false, false, true)
 }
 /// Parse a non-raw triple-double-quoted string starting right after the opening `"""`.
 /// Aligns with Python's `"""..."""`: unescaped backticks, `${...}`, quotes (`"` / `""`)

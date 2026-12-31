@@ -53,7 +53,6 @@ pub(crate) fn host_builtin_libraries() -> libraries::Libraries {
     let mut libs = libraries::Libraries::new();
     for (lib, method, tool) in [
         ("process", "exec_command", "exec_command"),
-        ("process", "write_stdin", "write_stdin"),
         ("process", "kill_session", "kill_session"),
         ("process", "install_dependencies", "install_dependencies"),
         ("process", "run_project_script", "run_project_script"),

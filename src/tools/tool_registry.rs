@@ -118,7 +118,6 @@ const SPECS: &[ToolSpec] = tool_specs! {
     File {
         // Managed shell sessions track their own changes. Killing one never needs approval.
         process.exec_command, workspace_write, approval;
-        process.write_stdin, workspace_write, approval;
         process.kill_session, workspace_write;
         io.workspace_info;
         sys.disk_space => sys_disk_space;

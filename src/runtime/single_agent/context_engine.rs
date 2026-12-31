@@ -664,15 +664,93 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         Ok(delivered)
     }
 
-    /// Wait until at least one pending background plugin job finishes (or none remain)
-    /// before allowing a turn to seal and finish.
+    /// Deliver any background `exec_command` completion callbacks append-only into `w.context_doc`.
+    pub(super) async fn deliver_shell_completions(
+        &self,
+        w: &mut Window,
+        preceding_assistant_reply: Option<&str>,
+    ) -> Result<usize> {
+        let s = self.session;
+        let root = s.state.workspace.root();
+        let owner = s.task_node_id.as_deref();
+        let notices =
+            crate::tools::shell_process::take_completed_notices(root, s.task, owner).await;
+        if notices.is_empty() {
+            return Ok(0);
+        }
+        let mut preceding = preceding_assistant_reply.map(str::to_owned);
+        let delivered = notices.len();
+        for notice in notices {
+            let status_label = match (notice.exit_code, notice.termination_reason.as_deref()) {
+                (Some(0), _) => "exited 0 (success)".to_owned(),
+                (Some(code), _) => format!("exited {code}"),
+                (None, Some(reason)) => format!("terminated ({reason})"),
+                (None, None) => "finished".to_owned(),
+            };
+            let _ = super::append_event(
+                s,
+                "tool/shell_completed",
+                json!({
+                    "task_node_id": owner,
+                    "actor": "tool",
+                    "turn": s.turn,
+                    "session_id": notice.session_id,
+                    "cmd": notice.cmd,
+                    "exit_code": notice.exit_code,
+                    "duration_ms": notice.duration_ms,
+                    "stdout_bytes": notice.stdout_bytes,
+                    "stderr_bytes": notice.stderr_bytes,
+                    "output_asset": notice.output_asset,
+                }),
+                false,
+            )
+            .await?;
+            let mut msg = format!(
+                "[Background Shell Completed — {} | {} | {:.1}s]\nCommand: `{}`\nWorkdir: {}",
+                notice.session_id,
+                status_label,
+                notice.duration_ms as f64 / 1000.0,
+                notice.cmd,
+                notice.workdir,
+            );
+            if !notice.stdout_tail.trim().is_empty() {
+                msg.push_str("\n--- stdout ---\n");
+                msg.push_str(notice.stdout_tail.trim_end());
+            }
+            if !notice.stderr_tail.trim().is_empty() {
+                msg.push_str("\n--- stderr ---\n");
+                msg.push_str(notice.stderr_tail.trim_end());
+            }
+            if let Some(asset_id) = notice.output_asset.get("asset_id").and_then(Value::as_str) {
+                msg.push_str(&format!(
+                    "\nFull output asset: `{asset_id}` (stdout {} B, stderr {} B; inspect via `session.read_asset` if needed).",
+                    notice.stdout_bytes, notice.stderr_bytes
+                ));
+            }
+            w.context_doc.record_interjection(msg, preceding.take());
+        }
+        self.save_window(w).await?;
+        Ok(delivered)
+    }
+
+    /// Wait until at least one pending background plugin job or background shell command
+    /// finishes (or none remain) before allowing a turn to seal and finish.
     pub(super) async fn deliver_before_finish(
         &self,
         w: &mut Window,
         preceding_assistant_reply: Option<&str>,
     ) -> Result<bool> {
+        let root = self.session.state.workspace.root();
+        let owner = self.session.task_node_id.as_deref();
         if self
             .deliver_interjections(w, preceding_assistant_reply)
+            .await?
+            > 0
+        {
+            return Ok(true);
+        }
+        if self
+            .deliver_shell_completions(w, preceding_assistant_reply)
             .await?
             > 0
         {
@@ -685,13 +763,31 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         {
             return Ok(true);
         }
-        if self.scoped_pending_plugin_jobs(w)?.is_empty() {
+        let has_plugin_jobs = !self.scoped_pending_plugin_jobs(w)?.is_empty();
+        let has_bg_shells = crate::tools::shell_process::has_pending_background_sessions(
+            root,
+            self.session.task,
+            owner,
+        )
+        .await;
+        if !has_plugin_jobs && !has_bg_shells {
             return Ok(false);
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+        let shell_notify = crate::tools::shell_process::completion_notifier();
         loop {
+            let notified = shell_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self
                 .deliver_interjections(w, preceding_assistant_reply)
+                .await?
+                > 0
+            {
+                return Ok(true);
+            }
+            if self
+                .deliver_shell_completions(w, preceding_assistant_reply)
                 .await?
                 > 0
             {
@@ -704,14 +800,22 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             {
                 return Ok(true);
             }
-            if self.scoped_pending_plugin_jobs(w)?.is_empty() {
+            let has_plugin_jobs = !self.scoped_pending_plugin_jobs(w)?.is_empty();
+            let has_bg_shells = crate::tools::shell_process::has_pending_background_sessions(
+                root,
+                self.session.task,
+                owner,
+            )
+            .await;
+            if !has_plugin_jobs && !has_bg_shells {
                 return Ok(false);
             }
             anyhow::ensure!(
                 std::time::Instant::now() < deadline,
-                "PLUGIN_TASK_TIMEOUT: a background plugin task did not finish"
+                "BACKGROUND_TASK_TIMEOUT: a background command or plugin task did not finish within 900s"
             );
             tokio::select! {
+                _ = notified.as_mut() => {}
                 _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
                 _ = self.session.cancel.cancelled() => anyhow::bail!("cancelled"),
             }

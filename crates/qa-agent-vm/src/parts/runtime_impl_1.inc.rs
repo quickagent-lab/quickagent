@@ -724,7 +724,8 @@ impl Runtime {
         let environment = self.module_env.context("REPL module environment is missing")?;
         let external_names = self.heap.binding_names(environment)?.into_iter().collect::<BTreeSet<_>>();
         let entry = format!("__segment_{}", self.next_segment.saturating_add(1));
-        let mut segment = super::compiler::compile_segment(source, &entry, libraries, external_names)?;
+        let mut segment =
+            super::compiler::compile_segment_unlinked(source, &entry, libraries, external_names)?;
         if is_virtual_leaf && segment.functions.values().any(|fn_def| fn_def.virtual_task) {
             anyhow::bail!(
                 "VIRTUAL_LAYER_LIMIT: @virtual functions are single-layer terminal helpers and cannot declare nested @virtual or @module functions"

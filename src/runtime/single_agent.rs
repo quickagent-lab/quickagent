@@ -226,6 +226,7 @@ impl AgentTurnRunner<'_> {
             )
             .await?;
 
+            context.deliver_shell_completions(&mut w, None).await?;
             context.deliver_plugin_jobs(&mut w, None).await?;
             context.deliver_interjections(&mut w, None).await?;
             let estimated_request = context.maybe_fold_before_request(&mut w, &libs).await?;

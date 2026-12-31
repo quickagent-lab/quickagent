@@ -18,10 +18,29 @@ use crate::{server::agent_service::AgentServiceState, tools::process_sandbox::Ex
 
 pub const TOOLS: &[&str] = &["exec_command", "write_stdin", "kill_session"];
 pub const PROGRAM_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
-const DEFAULT_YIELD_MS: u64 = 60_000;
-const MAX_YIELD_MS: u64 = 300_000;
+const DEFAULT_YIELD_MS: u64 = 180_000;
+const BACKGROUND_YIELD_MS: u64 = 500;
+const MAX_YIELD_MS: u64 = 600_000;
 const DEFAULT_IDLE_POLL_LIMIT_MS: u64 = 180_000;
 const DEFAULT_IDLE_POLL_LIMIT_COUNT: usize = 12;
+const COMPLETION_TAIL_MAX_BYTES: usize = 8 * 1024;
+
+/// Event-driven completion payload emitted when a backgrounded or long-running
+/// `exec_command` finishes after returning `running: true`.
+#[derive(Clone, Debug)]
+pub struct ShellCompletionNotice {
+    pub session_id: String,
+    pub cmd: String,
+    pub workdir: String,
+    pub exit_code: Option<i32>,
+    pub termination_reason: Option<String>,
+    pub duration_ms: u64,
+    pub stdout_tail: String,
+    pub stderr_tail: String,
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+    pub output_asset: Value,
+}
 #[derive(Debug)]
 pub struct OutputCapacityError(pub Value);
 impl std::fmt::Display for OutputCapacityError {
@@ -66,6 +85,7 @@ struct Session {
     operation: Mutex<()>,
     completion: Mutex<Completion>,
     finished: AtomicBool,
+    notify_on_exit: AtomicBool,
     changed: Notify,
     stop: mpsc::UnboundedSender<String>,
     interval: Option<Arc<Interval>>,
@@ -189,6 +209,130 @@ async fn finish_interval(state: &AgentServiceState, workspace: &crate::tools::Wo
 static SESSIONS: OnceLock<Mutex<BTreeMap<String, Arc<Session>>>> = OnceLock::new();
 fn sessions() -> &'static Mutex<BTreeMap<String, Arc<Session>>> { SESSIONS.get_or_init(Default::default) }
 
+type NoticeEntry = (PathBuf, String, Option<String>, ShellCompletionNotice);
+static COMPLETED_NOTICES: OnceLock<Mutex<Vec<NoticeEntry>>> = OnceLock::new();
+fn completed_notices() -> &'static Mutex<Vec<NoticeEntry>> {
+    COMPLETED_NOTICES.get_or_init(Default::default)
+}
+
+static COMPLETION_NOTIFY: OnceLock<Notify> = OnceLock::new();
+/// Wakes any waiting agent turn immediately when a background shell session finishes.
+pub fn completion_notifier() -> &'static Notify {
+    COMPLETION_NOTIFY.get_or_init(Notify::new)
+}
+
+fn normalized_host(host: &Path) -> PathBuf {
+    host.canonicalize().unwrap_or_else(|_| host.to_path_buf())
+}
+
+fn owner_matches(session_owner: Option<&str>, requested: Option<&str>) -> bool {
+    match (session_owner.filter(|s| *s != "main"), requested.filter(|s| *s != "main")) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+async fn read_tail_utf8(path: &Path, max_bytes: usize) -> (String, u64) {
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return (String::new(), 0);
+    };
+    let Ok(meta) = file.metadata().await else {
+        return (String::new(), 0);
+    };
+    let total = meta.len();
+    if total == 0 {
+        return (String::new(), 0);
+    }
+    let start = total.saturating_sub(max_bytes as u64);
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return (String::new(), total);
+    }
+    let mut buf = Vec::with_capacity((total - start) as usize);
+    if file.read_to_end(&mut buf).await.is_err() {
+        return (String::new(), total);
+    }
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if start > 0 {
+        if let Some(nl) = text.find('\n') {
+            text = format!("...[truncated earlier output]\n{}", &text[nl + 1..]);
+        } else {
+            text = format!("...[truncated earlier output] {text}");
+        }
+    }
+    (text.replace("\r\n", "\n"), total)
+}
+
+async fn enqueue_completion_notice(session: &Session, output_asset: Value) {
+    let (stdout_tail, stdout_bytes) =
+        read_tail_utf8(&session.dir.join("stdout"), COMPLETION_TAIL_MAX_BYTES).await;
+    let (stderr_tail, stderr_bytes) =
+        read_tail_utf8(&session.dir.join("stderr"), COMPLETION_TAIL_MAX_BYTES).await;
+    let (exit_code, termination_reason) = {
+        let comp = session.completion.lock().await;
+        (comp.exit_code, comp.reason.clone())
+    };
+    let notice = ShellCompletionNotice {
+        session_id: session.id.clone(),
+        cmd: session.command.clone(),
+        workdir: session.cwd.to_string_lossy().into_owned(),
+        exit_code,
+        termination_reason,
+        duration_ms: session.started.elapsed().as_millis() as u64,
+        stdout_tail,
+        stderr_tail,
+        stdout_bytes,
+        stderr_bytes,
+        output_asset,
+    };
+    completed_notices().lock().await.push((
+        session.host.clone(),
+        session.task.clone(),
+        session.owner.clone(),
+        notice,
+    ));
+    completion_notifier().notify_waiters();
+}
+
+/// Drain all finished background shell completion callbacks for `(host, task, owner)`.
+pub async fn take_completed_notices(
+    host: &Path,
+    task: &str,
+    owner: Option<&str>,
+) -> Vec<ShellCompletionNotice> {
+    let host = normalized_host(host);
+    let mut guard = completed_notices().lock().await;
+    let mut matched = Vec::new();
+    let mut remaining = Vec::with_capacity(guard.len());
+    for entry in guard.drain(..) {
+        if entry.0 == host && entry.1 == task && owner_matches(entry.2.as_deref(), owner) {
+            matched.push(entry.3);
+        } else {
+            remaining.push(entry);
+        }
+    }
+    *guard = remaining;
+    matched
+}
+
+/// True while any `exec_command` session for `(host, task, owner)` is running in the
+/// background and armed to fire a completion callback upon exit.
+pub async fn has_pending_background_sessions(
+    host: &Path,
+    task: &str,
+    owner: Option<&str>,
+) -> bool {
+    let host = normalized_host(host);
+    let guard = sessions().lock().await;
+    guard.values().any(|s| {
+        s.host == host
+            && s.task == task
+            && owner_matches(s.owner.as_deref(), owner)
+            && s.notify_on_exit.load(Ordering::Acquire)
+            && !s.finished.load(Ordering::Acquire)
+    })
+}
+
 pub async fn active(workspace: &Path) -> Option<String> {
     let root = workspace.canonicalize().ok()?;
     sessions().lock().await.values()
@@ -272,6 +416,7 @@ async fn execute_with_delivery(
         _ => anyhow::bail!("unknown shell tool"),
     };
     if name == "kill_session" {
+        s.notify_on_exit.store(false, Ordering::Release);
         let _ = s.stop.send("requested_stop".into());
     }
     let _operation = s.operation.lock().await;
@@ -291,8 +436,10 @@ async fn execute_with_delivery(
     } else {
         false
     };
+    let background = name == "exec_command" && args["background"].as_bool().unwrap_or(false);
+    let default_wait = if background { BACKGROUND_YIELD_MS } else { DEFAULT_YIELD_MS };
     let duration = if name == "kill_session" { 10_000 } else {
-        args["yield_time_ms"].as_u64().unwrap_or(DEFAULT_YIELD_MS).min(MAX_YIELD_MS)
+        args["yield_time_ms"].as_u64().unwrap_or(default_wait).min(MAX_YIELD_MS)
     };
     let wait_started = Instant::now();
     tokio::select! {
@@ -300,6 +447,21 @@ async fn execute_with_delivery(
         _ = cancel.cancelled() => { let _ = s.stop.send("task_cancelled".into()); },
     }
     let wait_elapsed_ms = wait_started.elapsed().as_millis() as u64;
+    // Arm event-driven exit callback whenever `exec_command` returns while still running.
+    if program && name == "exec_command" && !s.finished.load(Ordering::Acquire) {
+        s.notify_on_exit.store(true, Ordering::Release);
+        // Race-free check: if the process exited between the check above and arming.
+        if s.finished.load(Ordering::Acquire) && s.notify_on_exit.swap(false, Ordering::AcqRel) {
+            let asset = s
+                .archive
+                .lock()
+                .await
+                .as_ref()
+                .map(|(_, _, _, v)| v.clone())
+                .unwrap_or(Value::Null);
+            enqueue_completion_notice(&s, asset).await;
+        }
+    }
     let is_idle_poll = program
         && name == "write_stdin"
         && !wrote_stdin
@@ -430,7 +592,7 @@ async fn launch(
         owner:Some(owner.unwrap_or("main").to_owned()), command:cmd_text.into(), cwd, dir,
         started:Instant::now(), stdin:Mutex::new(child.stdin.take()), cursor:Mutex::new(Cursor::default()),
         operation:Mutex::new(()), completion:Mutex::new(Completion { exit_code:None,error:None,reason:None }),
-        finished:AtomicBool::new(false), changed:Notify::new(), stop, interval,
+        finished:AtomicBool::new(false), notify_on_exit:AtomicBool::new(false), changed:Notify::new(), stop, interval,
         had_truncation:AtomicBool::new(false), archive:Mutex::new(None),
     });
     sessions().lock().await.insert(id, s.clone());
@@ -496,6 +658,9 @@ async fn launch(
         session.stdin.lock().await.take();
         session.finished.store(true, Ordering::Release);
         session.changed.notify_waiters();
+        if session.notify_on_exit.swap(false, Ordering::AcqRel) {
+            enqueue_completion_notice(&session, final_asset).await;
+        }
     });
     Ok(s)
 }
@@ -831,7 +996,10 @@ async fn response(
     let idle_trip = if is_idle_poll && !made_progress {
         cursor.idle_polls = cursor.idle_polls.saturating_add(1);
         cursor.idle_elapsed_ms = cursor.idle_elapsed_ms.saturating_add(wait_elapsed_ms);
-        if cursor.idle_polls >= DEFAULT_IDLE_POLL_LIMIT_COUNT
+        let tight_zero_poll = args["yield_time_ms"].as_u64() == Some(0);
+        let poll_count_tripped = cursor.idle_polls >= DEFAULT_IDLE_POLL_LIMIT_COUNT
+            && (tight_zero_poll || cursor.idle_elapsed_ms >= 60_000);
+        if poll_count_tripped
             || cursor.idle_elapsed_ms >= DEFAULT_IDLE_POLL_LIMIT_MS
         {
             let tripped = (
@@ -926,8 +1094,15 @@ pub async fn cleanup_task(host: &Path, task: &str) {
     let Ok(host) = host.canonicalize() else { return };
     let owned = sessions().lock().await.values()
         .filter(|s| s.host == host && s.task == task).cloned().collect::<Vec<_>>();
-    for s in &owned { let _ = s.stop.send("task_finished".into()); }
+    for s in &owned {
+        s.notify_on_exit.store(false, Ordering::Release);
+        let _ = s.stop.send("task_finished".into());
+    }
     for s in owned { wait_finished(&s, Duration::from_secs(10)).await; }
+    completed_notices()
+        .lock()
+        .await
+        .retain(|entry| !(entry.0 == host && entry.1 == task));
 }
 
 #[cfg(test)]
@@ -936,8 +1111,15 @@ pub async fn cleanup_frame(host: &Path, task: &str, owner: &str) {
     let records = sessions().lock().await.values()
         .filter(|s| s.host == host && s.task == task && s.owner.as_deref() == Some(owner))
         .cloned().collect::<Vec<_>>();
-    for s in &records { let _ = s.stop.send("program_failed".into()); }
+    for s in &records {
+        s.notify_on_exit.store(false, Ordering::Release);
+        let _ = s.stop.send("program_failed".into());
+    }
     for s in records { wait_finished(&s, Duration::from_secs(10)).await; }
+    completed_notices()
+        .lock()
+        .await
+        .retain(|entry| !(entry.0 == host && entry.1 == task && entry.2.as_deref() == Some(owner)));
 }
 
 pub fn definitions() -> Vec<Value> {
@@ -948,13 +1130,14 @@ pub fn definitions() -> Vec<Value> {
     };
     vec![
         tool("exec_command", if cfg!(windows) {
-            "Run PowerShell 7 with pipes, no profile or PTY. Use PowerShell syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm list` / `fnm exec --using=<ver>` or `nvm` before concluding Node is absent. Module code receives full stdout/stderr (LF normalized) and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. The command gets no standard input unless started with stdin:true. Waits up to 60,000 ms by default (max 300,000 ms); commands still running return session_id. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset and can be paged. In Grow, this method is for module deterministic code only."
+            "Run PowerShell 7 with pipes, no profile or PTY. Use PowerShell syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm list` / `fnm exec --using=<ver>` or `nvm` before concluding Node is absent. Module code receives full stdout/stderr (LF normalized) and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. Waits up to 180,000 ms by default (max 600,000 ms) via OS exit callbacks so builds/tests complete in one call without polling. Pass background:true to start a long command asynchronously; the host automatically delivers its exit code and tail output via callback as soon as it finishes. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset."
         } else {
-            "Run Bash with pipes, no profile or PTY. Use Bash syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm` / `nvm` / `volta` before concluding Node is absent. Module code receives full stdout/stderr and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. The command gets no standard input unless started with stdin:true. Waits up to 60,000 ms by default (max 300,000 ms); commands still running return session_id. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset and can be paged. In Grow, this method is for module deterministic code only."
+            "Run Bash with pipes, no profile or PTY. Use Bash syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm` / `nvm` / `volta` before concluding Node is absent. Module code receives full stdout/stderr and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. Waits up to 180,000 ms by default (max 600,000 ms) via OS exit callbacks so builds/tests complete in one call without polling. Pass background:true to start a long command asynchronously; the host automatically delivers its exit code and tail output via callback as soon as it finishes. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset."
         },
             json!({"cmd":{"type":"string","minLength":1},"workdir":{"type":"string","default":"."},"yield_time_ms":wait,"max_output_tokens":limit,
-                "stdin":{"type":"boolean","default":false,"description":"Keep standard input open so write_stdin can send chars to this command. Off by default: the command reads end-of-input at once, so tools that fall back to stdin when given no file do not wait."}}),json!(["cmd"])),
-        tool("write_stdin", "Read new output from your shell session, or send chars to the stdin of a command started with stdin:true. For full output paging use stream and char_offset; this works in modules too. Reading output never re-executes the command.",
+                "background":{"type":"boolean","default":false,"description":"Start immediately in the background and receive an automatic completion callback when the command exits (no polling needed)."},
+                "stdin":{"type":"boolean","default":false,"description":"Keep standard input open if needed. Off by default so commands do not block waiting for stdin."}}),json!(["cmd"])),
+        tool("write_stdin", "Legacy MCP compatibility: page saved output or send stdin to a session started with stdin:true.",
             json!({"session_id":{"type":"string"},"chars":{"type":"string","default":""},"yield_time_ms":wait,
                 "max_output_tokens":limit,"stream":{"type":"string","enum":["stdout","stderr"]},
                 "char_offset":{"type":"integer","minimum":0}}),json!(["session_id"])),

@@ -158,41 +158,35 @@ async fn js_vm_excessive_timer_recovers_as_program_error_instead_of_hanging() {
 }
 
 #[tokio::test]
-async fn js_vm_stuck_shell_poll_recovers_with_idle_timeout_and_allows_kill() {
-    let ws = TestWorkspace::new("cac-v2-shell-idle-poll");
-    init_task_row(ws.path(), "shell-idle-task");
-    let sleep_cmd = if cfg!(windows) {
-        "Start-Sleep -Seconds 30"
+async fn background_shell_exec_fires_event_driven_completion_callback_without_write_stdin() {
+    let ws = TestWorkspace::new("cac-v2-shell-bg-callback");
+    init_task_row(ws.path(), "shell-bg-task");
+    let build_cmd = if cfg!(windows) {
+        "Start-Sleep -Milliseconds 700; Write-Output 'BUILD_CALLBACK_OK'"
     } else {
-        "sleep 30"
+        "sleep 0.7 && echo BUILD_CALLBACK_OK"
     };
     let step1_js = format!(
-        "var stuck = process.exec_command({{ cmd: {sleep_cmd:?}, yield_time_ms: 0 }});\n\
-         try {{\n\
-           while (stuck.running) {{\n\
-             stuck = process.write_stdin({{ session_id: stuck.session_id, yield_time_ms: 0 }});\n\
-           }}\n\
-         }} catch (e) {{\n\
-           'swallowed';\n\
-         }}"
+        "const hasWriteStdin = typeof process.write_stdin !== 'undefined';\n\
+         const started = process.exec_command({{ cmd: {build_cmd:?}, background: true, yield_time_ms: 50 }});\n\
+         ({{ hasWriteStdin, running: started.running, session_id: started.session_id }});"
     );
 
     let (state, captured, server) = spawn_mock_provider(ws.path(), move |idx, _body| match idx {
         0 => run_js(&step1_js),
-        1 => run_js(
-            "const killed = process.kill_session({ session_id: stuck.session_id });\n\
-             ({ running: killed.running, reason: killed.termination_reason });",
-        ),
-        2 => completion("已中止卡死的命令"),
+        // LLM hands off control after starting background build; host must wait for OS exit
+        // callback and wake the agent with `[Background Shell Completed ...]` automatically.
+        1 => completion("后台编译已启动，等待完成回调"),
+        2 => completion("收到后台编译完成回调：BUILD_CALLBACK_OK"),
         other => panic!("unexpected round {other}"),
     })
     .await;
 
     run_task(
         state,
-        "shell-idle-task".into(),
+        "shell-bg-task".into(),
         "fake".into(),
-        "测试轮询卡死兜底".into(),
+        "测试后台编译事件回调".into(),
         6,
         CancellationToken::new(),
         1,
@@ -203,7 +197,7 @@ async fn js_vm_stuck_shell_poll_recovers_with_idle_timeout_and_allows_kill() {
     server.abort();
 
     let requests = captured.lock().unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 3, "host must wake agent on background shell completion");
     let step1_tool_output = requests[1]["messages"]
         .as_array()
         .unwrap()
@@ -213,25 +207,31 @@ async fn js_vm_stuck_shell_poll_recovers_with_idle_timeout_and_allows_kill() {
         .and_then(|m| m["content"].as_str())
         .unwrap_or_default();
     assert!(
-        step1_tool_output.contains("SHELL_POLL_IDLE_TIMEOUT"),
-        "expected SHELL_POLL_IDLE_TIMEOUT recovery error, got: {step1_tool_output}"
+        step1_tool_output.contains("\"hasWriteStdin\": false")
+            || step1_tool_output.contains("\"hasWriteStdin\":false"),
+        "process.write_stdin should be retired from AI surface: {step1_tool_output}"
     );
-    let step2_tool_output = requests[2]["messages"]
+    assert!(
+        step1_tool_output.contains("\"running\": true")
+            || step1_tool_output.contains("\"running\":true"),
+        "background exec_command should return running=true: {step1_tool_output}"
+    );
+    let callback_text = requests[2]["messages"]
         .as_array()
         .unwrap()
         .iter()
-        .rev()
-        .find(|m| m["role"] == "tool")
-        .and_then(|m| m["content"].as_str())
-        .unwrap_or_default();
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        step2_tool_output.contains("\"running\": false")
-            || step2_tool_output.contains("\"running\":false"),
-        "expected kill_session to terminate the stuck command, got: {step2_tool_output}"
+        callback_text.contains("[Background Shell Completed")
+            && callback_text.contains("BUILD_CALLBACK_OK")
+            && callback_text.contains("exited 0"),
+        "expected automatic completion callback payload, got: {callback_text}"
     );
     assert_eq!(
-        assistant_messages(ws.path(), "shell-idle-task"),
-        vec!["已中止卡死的命令"]
+        assistant_messages(ws.path(), "shell-bg-task"),
+        vec!["收到后台编译完成回调：BUILD_CALLBACK_OK"]
     );
 }
 
