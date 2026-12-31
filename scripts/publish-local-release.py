@@ -374,7 +374,7 @@ def main() -> int:
         help="Release files or directories containing version-tagged archives",
     )
     parser.add_argument("--repo", default="", help=f"GitHub owner/repo (default: auto or {DEFAULT_REPO})")
-    parser.add_argument("--target", default="feat/context-as-code-v2", help="Target branch/SHA if creating tag")
+    parser.add_argument("--target", default="master", help="Target branch/SHA if creating tag")
     parser.add_argument("--notes", default="", help="Optional release notes markdown")
     parser.add_argument("--notes-file", default="", help="Read release notes from file")
     parser.add_argument("--prerelease", action="store_true", help="Mark as pre-release")
