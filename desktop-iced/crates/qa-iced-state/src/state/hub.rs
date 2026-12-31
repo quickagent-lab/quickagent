@@ -211,6 +211,8 @@ pub struct HubStagedFile {
     pub name: String,
     pub size: u64,
     pub is_image: bool,
+    pub is_video: bool,
+    pub is_audio: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -557,12 +559,21 @@ pub enum HubDriveFilter {
     Trash,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubRoomMenuConfirm {
+    RemoveFriend,
+    BlockUser,
+}
+
 #[derive(Clone)]
 pub enum HubAction {
     Open,
     Close,
     TogglePanel,
     SetPanelTab(HubPanelTab),
+    ToggleRoomMenu,
+    CloseRoomMenu,
+    ArmRoomMenuConfirm(Option<HubRoomMenuConfirm>),
     Server(String),
     Name(String),
     Password(String),
@@ -742,6 +753,7 @@ pub enum HubAction {
         width: u32,
         height: u32,
         thumb_id: String,
+        local_path: std::path::PathBuf,
         result: Result<HubAttachmentMeta, String>,
     },
     AudioUploaded {
@@ -750,6 +762,7 @@ pub enum HubAction {
         size: u64,
         duration_ms: u64,
         peaks: Vec<u8>,
+        local_path: std::path::PathBuf,
         result: Result<HubAttachmentMeta, String>,
     },
     ToggleVoicePlay(i64),
@@ -763,10 +776,12 @@ pub enum HubAction {
     MediaPlayerToggle,
     MediaPlayerSeek(u64),
     MediaPlayerSpeed(f32),
+    MediaPlayerVolume(f32),
     MediaPlayerToggleMute,
     MediaPlayerToggleLoop,
     MediaPlayerOpenExternal,
     MediaPlayerSaveAs,
+    FileDragHover(bool),
     // Phase 5: Room Drive (group shared drive + 1-person private drive + chunked upload + local folder sync)
     CreatePrivateDrive,
     OpenRoomDrive,
@@ -859,6 +874,7 @@ pub enum HubAction {
     },
     AttachmentUploaded {
         room_id: String,
+        local_path: std::path::PathBuf,
         result: Result<HubAttachmentMeta, String>,
     },
     FetchAttachment {

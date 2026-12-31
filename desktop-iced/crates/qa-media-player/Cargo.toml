@@ -5,6 +5,7 @@ edition = "2024"
 description = "Reusable cross-platform audio/video playback, WAV codec, waveform & microphone recorder for QuickAgent"
 
 [dependencies]
+bytes = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 mp4 = "0.14"
 openh264 = { version = "0.6", features = ["source"] }

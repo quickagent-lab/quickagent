@@ -5,7 +5,7 @@
 use crate::{
     app::Hub,
     icons::{DockIcon, UiIcon, dock_icon, ui_icon},
-    state::{HubAction as A, HubMeeting, HubPanelTab, HubRoom, HubShareMode, Message},
+    state::{HubAction as A, HubMeeting, HubPanelTab, HubRoom, Message},
     theme::*,
     views::{bold_font, mono_font, semibold_font, ui_font},
     widgets::leaf_dot,
@@ -833,30 +833,6 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             BtnKind::DangerSoft,
             p,
         ));
-    } else {
-        top_bar = top_bar
-            .push(btn(
-                "共享仅看",
-                None,
-                A::ShareStart {
-                    room_id: room.id.clone(),
-                    mode: HubShareMode::Observe,
-                },
-                ready && h.host_share.is_none(),
-                BtnKind::Ghost,
-                p,
-            ))
-            .push(btn(
-                "共享协作",
-                None,
-                A::ShareStart {
-                    room_id: room.id.clone(),
-                    mode: HubShareMode::Control,
-                },
-                ready && h.host_share.is_none(),
-                BtnKind::Soft,
-                p,
-            ));
     }
 
     if let Some(call) = &h.voice {
@@ -882,53 +858,34 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                 p,
             ))
             .push(btn("挂断", None, A::VoiceLeave, true, BtnKind::DangerSoft, p));
-    } else {
-        let has_voice = !room.voice.is_empty();
-        top_bar = top_bar.push(btn(
-            if has_voice { "加入语音" } else { "发起语音" },
-            None,
-            A::VoiceJoin,
-            ready,
-            if has_voice {
-                BtnKind::Primary
-            } else {
-                BtnKind::Ghost
-            },
-            p,
-        ));
+    } else if !room.voice.is_empty() {
+        top_bar = top_bar.push(btn("加入语音", None, A::VoiceJoin, ready, BtnKind::Primary, p));
     }
+
+    let more_fg = if h.room_menu_open {
+        brand_deep
+    } else {
+        rgba(p.ink_2)
+    };
+    let more_bg = if h.room_menu_open {
+        p.brand_mist
+    } else {
+        Color::TRANSPARENT
+    };
+    let more_hover = if h.room_menu_open {
+        p.brand_soft
+    } else {
+        p.bg_tint_solid
+    };
+    let more_btn = button(ui_icon(UiIcon::MoreDots, 15.0, more_fg))
+        .padding([7, 9])
+        .style(flat_button(more_bg, more_hover, more_fg, 8.0.into()))
+        .on_press(Message::Hub(A::ToggleRoomMenu));
 
     top_bar = top_bar
         .push(btn("云盘", Some(UiIcon::CloudCheck), A::OpenRoomDrive, ready, BtnKind::Soft, p))
         .push(btn("记录", Some(UiIcon::Search), A::OpenSearch, ready, BtnKind::Ghost, p))
-        .push(btn("收藏", None, A::OpenFavorites, ready, BtnKind::Ghost, p));
-    if room.kind != "meeting"
-        && let Some(peer_id) = &room.peer_id
-    {
-        top_bar = top_bar
-            .push(btn(
-                "删好友",
-                None,
-                A::RemoveFriend {
-                    peer_id: peer_id.clone(),
-                    name: room.name.clone(),
-                },
-                ready,
-                BtnKind::Ghost,
-                p,
-            ))
-            .push(btn(
-                "拉黑",
-                None,
-                A::BlockUser {
-                    target_id: peer_id.clone(),
-                    name: room.name.clone(),
-                },
-                ready,
-                BtnKind::DangerSoft,
-                p,
-            ));
-    }
+        .push(more_btn);
 
     let mut stage = column![top_bar, hairline_h(p)]
         .width(Length::Fill)
@@ -1223,6 +1180,10 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         stage = stage.push(hairline_h(p)).push(reply_bar);
     }
 
+    if let Some(drop_bar) = crate::views::hub_msg_menu::view_drag_drop_banner(h, p) {
+        stage = stage.push(drop_bar);
+    }
+
     if let Some(staged_bar) = crate::views::hub_msg_menu::view_staged_files_bar(h, p) {
         stage = stage.push(hairline_h(p)).push(staged_bar);
     }
@@ -1383,7 +1344,15 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         );
     }
 
-    stage.into()
+    // Keep `stage` unconditionally at Child[0] of `stack!` so toggling the `···`
+    // header menu never remounts or resets the message transcript scroll position.
+    let mut stage_layers = stack![stage].width(Length::Fill).height(Length::Fill);
+    if h.room_menu_open {
+        stage_layers = stage_layers.push(crate::views::hub_overlays::view_room_header_menu(
+            h, room, p,
+        ));
+    }
+    stage_layers.into()
 }
 
 /// Clean TIM-style pure-paper right side sheet with flat underline tabs & whisper-shadow cards.

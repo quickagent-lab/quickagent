@@ -12,7 +12,8 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-const MAX_DISPLAY_WIDTH: usize = 1280;
+const MAX_DISPLAY_WIDTH: usize = 960;
+const MAX_DISPLAY_HEIGHT: usize = 720;
 
 #[derive(Debug, Clone, Default)]
 pub struct VideoMeta {
@@ -253,34 +254,37 @@ pub fn yuv420_to_rgba8<Y: YUVSource>(yuv: &Y) -> (u32, u32, Vec<u8>) {
     let u_plane = yuv.u();
     let v_plane = yuv.v();
 
-    let step = if src_w > MAX_DISPLAY_WIDTH { 2 } else { 1 };
+    let step = if src_w > 2400 || src_h > 1800 {
+        3
+    } else if src_w > MAX_DISPLAY_WIDTH || src_h > MAX_DISPLAY_HEIGHT {
+        2
+    } else {
+        1
+    };
     let out_w = (src_w / step).max(1);
     let out_h = (src_h / step).max(1);
     let mut rgba = vec![255u8; out_w * out_h * 4];
 
     for oy in 0..out_h {
         let sy = oy * step;
-        let y_row = sy * y_stride;
-        let uv_row_u = (sy >> 1) * u_stride;
-        let uv_row_v = (sy >> 1) * v_stride;
-        let dst_row = oy * out_w * 4;
-        for ox in 0..out_w {
+        let y_row = &y_plane[sy * y_stride..];
+        let uv_y = sy >> 1;
+        let u_row = &u_plane[uv_y * u_stride..];
+        let v_row = &v_plane[uv_y * v_stride..];
+        let dst_row = &mut rgba[oy * out_w * 4..(oy + 1) * out_w * 4];
+        for (ox, px) in dst_row.chunks_exact_mut(4).enumerate() {
             let sx = ox * step;
-            let y_val = y_plane[y_row + sx] as i32;
-            let u_val = u_plane[uv_row_u + (sx >> 1)] as i32 - 128;
-            let v_val = v_plane[uv_row_v + (sx >> 1)] as i32 - 128;
+            let uv_x = sx >> 1;
+            let y_val = y_row[sx] as i32;
+            let u_val = u_row[uv_x] as i32 - 128;
+            let v_val = v_row[uv_x] as i32 - 128;
 
             // Fixed-point BT.601 studio-swing YUV -> RGB (exact integer math, zero f32 per pixel)
             let c = (y_val - 16).max(0) * 298;
-            let r = ((c + 409 * v_val + 128) >> 8).clamp(0, 255) as u8;
-            let g = ((c - 100 * u_val - 208 * v_val + 128) >> 8).clamp(0, 255) as u8;
-            let b = ((c + 516 * u_val + 128) >> 8).clamp(0, 255) as u8;
-
-            let p = dst_row + ox * 4;
-            rgba[p] = r;
-            rgba[p + 1] = g;
-            rgba[p + 2] = b;
-            rgba[p + 3] = 255;
+            px[0] = ((c + 409 * v_val + 128) >> 8).clamp(0, 255) as u8;
+            px[1] = ((c - 100 * u_val - 208 * v_val + 128) >> 8).clamp(0, 255) as u8;
+            px[2] = ((c + 516 * u_val + 128) >> 8).clamp(0, 255) as u8;
+            px[3] = 255;
         }
     }
     (out_w as u32, out_h as u32, rgba)

@@ -19,11 +19,53 @@ pub(crate) struct ActiveMediaPlayer {
     pub seq: i64,
     pub title: String,
     pub is_video: bool,
-    pub path: PathBuf,
-    pub player: MediaPlayer,
+    /// Set while the remote media file is still buffering into local `hub-cache/`.
+    pub pending_id: Option<String>,
+    pub path: Option<PathBuf>,
+    pub player: Option<MediaPlayer>,
     pub snap: PlayerSnapshot,
     pub last_frame_seq: u64,
     pub frame_handle: Option<iced::widget::image::Handle>,
+}
+
+impl ActiveMediaPlayer {
+    pub(crate) fn start_with_path(&mut self, path: PathBuf) {
+        let player = MediaPlayer::open(path.clone(), self.is_video);
+        let snap = player.snapshot();
+        self.pending_id = None;
+        self.path = Some(path);
+        self.player = Some(player);
+        self.snap = snap;
+        self.last_frame_seq = 0;
+        self.frame_handle = None;
+    }
+
+    pub(crate) fn new_loading(seq: i64, title: String, is_video: bool, pending_id: String) -> Self {
+        Self {
+            seq,
+            title,
+            is_video,
+            pending_id: Some(pending_id),
+            path: None,
+            player: None,
+            snap: PlayerSnapshot {
+                state: PlayerState::Paused,
+                position_ms: 0,
+                duration_ms: 0,
+                speed: 1.0,
+                volume: 1.0,
+                muted: false,
+                looping: false,
+                width: 0,
+                height: 0,
+                fps: 0.0,
+                frame_seq: 0,
+                error: None,
+            },
+            last_frame_seq: 0,
+            frame_handle: None,
+        }
+    }
 }
 
 pub(crate) struct ActiveVoicePlayer {
@@ -73,9 +115,11 @@ impl QuickAgentApp {
             }
         }
 
-        // 2. Embedded media player modal refresh (zero-copy check by monotonic frame_seq)
-        if let Some(mp) = &mut self.hub.media_player {
-            if let Some(frame) = mp.player.latest_frame_if_newer(mp.last_frame_seq) {
+        // 2. Embedded media player modal refresh (O(1) ref-counted Bytes handle — zero RGBA copy!)
+        if let Some(mp) = &mut self.hub.media_player
+            && let Some(player) = &mp.player
+        {
+            if let Some(frame) = player.latest_frame_if_newer(mp.last_frame_seq) {
                 mp.last_frame_seq = frame.seq;
                 mp.frame_handle = Some(iced::widget::image::Handle::from_rgba(
                     frame.width,
@@ -83,7 +127,7 @@ impl QuickAgentApp {
                     frame.rgba.clone(),
                 ));
             }
-            mp.snap = mp.player.snapshot();
+            mp.snap = player.snapshot();
         }
 
         // 3. Inline voice/audio playback & sequential auto-play of next unplayed voice
@@ -161,10 +205,11 @@ impl QuickAgentApp {
                         }
                         let _ = tokio::fs::remove_file(&tp).await;
                     }
+                    let p_local = p_owned.clone();
                     let result = upload_attachment(dev.server, dev.token, rid.clone(), p_owned).await;
-                    (rid, file_name, size, meta.duration_ms, meta.width, meta.height, thumb_id, result)
+                    (rid, file_name, size, meta.duration_ms, meta.width, meta.height, thumb_id, p_local, result)
                 },
-                |(room_id, name, size, duration_ms, width, height, thumb_id, result)| {
+                |(room_id, name, size, duration_ms, width, height, thumb_id, local_path, result)| {
                     Message::Hub(A::VideoUploaded {
                         room_id,
                         name,
@@ -173,6 +218,7 @@ impl QuickAgentApp {
                         width,
                         height,
                         thumb_id,
+                        local_path,
                         result,
                     })
                 },
@@ -191,16 +237,18 @@ impl QuickAgentApp {
                     let meta = tokio::task::spawn_blocking(move || probe_media_file(&p_probe))
                         .await
                         .unwrap_or_default();
+                    let p_local = p_owned.clone();
                     let result = upload_attachment(dev.server, dev.token, rid.clone(), p_owned).await;
-                    (rid, file_name, size, meta.duration_ms, meta.peaks, result)
+                    (rid, file_name, size, meta.duration_ms, meta.peaks, p_local, result)
                 },
-                |(room_id, name, size, duration_ms, peaks, result)| {
+                |(room_id, name, size, duration_ms, peaks, local_path, result)| {
                     Message::Hub(A::AudioUploaded {
                         room_id,
                         name,
                         size,
                         duration_ms,
                         peaks,
+                        local_path,
                         result,
                     })
                 },
@@ -326,12 +374,19 @@ impl QuickAgentApp {
                 width,
                 height,
                 thumb_id,
+                local_path,
                 result,
             } => {
                 self.hub.uploading = false;
                 match result {
                     Ok(meta) => {
                         self.hub.notice.clear();
+                        let cached = super::update_hub_media::cache_uploaded_local_file(
+                            &meta.id,
+                            &name,
+                            &local_path,
+                        );
+                        self.hub.media_cache.insert(meta.id.clone(), cached);
                         let body = json!({
                             "id": meta.id,
                             "name": name,
@@ -358,12 +413,19 @@ impl QuickAgentApp {
                 size,
                 duration_ms,
                 peaks,
+                local_path,
                 result,
             } => {
                 self.hub.uploading = false;
                 match result {
                     Ok(meta) => {
                         self.hub.notice.clear();
+                        let cached = super::update_hub_media::cache_uploaded_local_file(
+                            &meta.id,
+                            &name,
+                            &local_path,
+                        );
+                        self.hub.media_cache.insert(meta.id.clone(), cached);
                         let body = json!({
                             "id": meta.id,
                             "name": name,
@@ -400,7 +462,19 @@ impl QuickAgentApp {
                 } else {
                     return Task::none();
                 };
-                let Some(local_path) = self.hub.media_cache.get(&att_id).cloned() else {
+                let local_path = self
+                    .hub
+                    .media_cache
+                    .get(&att_id)
+                    .cloned()
+                    .or_else(|| {
+                        super::update_hub_media::find_cached_hub_media(&att_id, &att_name).inspect(
+                            |p| {
+                                self.hub.media_cache.insert(att_id.clone(), p.clone());
+                            },
+                        )
+                    });
+                let Some(local_path) = local_path else {
                     let fetch = self.update_hub_media(A::FetchAttachment {
                         id: att_id,
                         name: att_name,
@@ -471,74 +545,96 @@ impl QuickAgentApp {
                 let Some(id) = att_id else {
                     return self.notify_toast("该媒体文件尚未传输完成", true);
                 };
-                let Some(path) = self.hub.media_cache.get(&id).cloned() else {
-                    let fetch = self.update_hub_media(A::FetchAttachment {
-                        id,
-                        name: title,
-                        open_after: false,
+                let cached_path = self
+                    .hub
+                    .media_cache
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| {
+                        super::update_hub_media::find_cached_hub_media(&id, &title).inspect(|p| {
+                            self.hub.media_cache.insert(id.clone(), p.clone());
+                        })
                     });
-                    return Task::batch([
-                        fetch,
-                        self.notify_toast("正在下载音视频，下载完成后即可打开播放", false),
-                    ]);
-                };
-                let player = MediaPlayer::open(path.clone(), is_video);
-                let snap = player.snapshot();
                 self.hub.close_all_modals();
-                self.hub.media_player = Some(ActiveMediaPlayer {
-                    seq,
-                    title,
-                    is_video,
-                    path,
-                    player,
-                    snap,
-                    last_frame_seq: 0,
-                    frame_handle: None,
-                });
-                Task::none()
+                if let Some(path) = cached_path {
+                    let mut mp = ActiveMediaPlayer::new_loading(seq, title, is_video, id);
+                    mp.start_with_path(path);
+                    self.hub.media_player = Some(mp);
+                    return Task::none();
+                }
+                // Open the cinema player modal immediately in buffering state and auto-start
+                // playback the instant download finishes (1 click total, never click twice!).
+                self.hub.media_player =
+                    Some(ActiveMediaPlayer::new_loading(seq, title.clone(), is_video, id.clone()));
+                self.update_hub_media(A::FetchAttachment {
+                    id,
+                    name: title,
+                    open_after: false,
+                })
             }
             A::CloseMediaPlayer => {
                 self.hub.media_player = None;
                 Task::none()
             }
             A::MediaPlayerToggle => {
-                if let Some(mp) = &mut self.hub.media_player {
-                    mp.player.toggle_pause();
-                    mp.snap = mp.player.snapshot();
+                if let Some(mp) = &mut self.hub.media_player
+                    && let Some(player) = &mp.player
+                {
+                    player.toggle_pause();
+                    mp.snap = player.snapshot();
                 }
                 Task::none()
             }
             A::MediaPlayerSeek(ms) => {
-                if let Some(mp) = &mut self.hub.media_player {
-                    mp.player.seek_ms(ms);
-                    mp.snap = mp.player.snapshot();
+                if let Some(mp) = &mut self.hub.media_player
+                    && let Some(player) = &mp.player
+                {
+                    player.seek_ms(ms);
+                    mp.snap = player.snapshot();
                 }
                 Task::none()
             }
             A::MediaPlayerSpeed(spd) => {
-                if let Some(mp) = &mut self.hub.media_player {
-                    mp.player.set_speed(spd);
-                    mp.snap = mp.player.snapshot();
+                if let Some(mp) = &mut self.hub.media_player
+                    && let Some(player) = &mp.player
+                {
+                    player.set_speed(spd);
+                    mp.snap = player.snapshot();
+                }
+                Task::none()
+            }
+            A::MediaPlayerVolume(vol) => {
+                if let Some(mp) = &mut self.hub.media_player
+                    && let Some(player) = &mp.player
+                {
+                    player.set_volume(vol);
+                    mp.snap = player.snapshot();
                 }
                 Task::none()
             }
             A::MediaPlayerToggleMute => {
-                if let Some(mp) = &mut self.hub.media_player {
-                    mp.player.toggle_mute();
-                    mp.snap = mp.player.snapshot();
+                if let Some(mp) = &mut self.hub.media_player
+                    && let Some(player) = &mp.player
+                {
+                    player.toggle_mute();
+                    mp.snap = player.snapshot();
                 }
                 Task::none()
             }
             A::MediaPlayerToggleLoop => {
-                if let Some(mp) = &mut self.hub.media_player {
-                    mp.player.toggle_loop();
-                    mp.snap = mp.player.snapshot();
+                if let Some(mp) = &mut self.hub.media_player
+                    && let Some(player) = &mp.player
+                {
+                    player.toggle_loop();
+                    mp.snap = player.snapshot();
                 }
                 Task::none()
             }
             A::MediaPlayerOpenExternal => {
-                if let Some(mp) = &self.hub.media_player {
-                    let _ = open_path_in_os(&mp.path);
+                if let Some(mp) = &self.hub.media_player
+                    && let Some(path) = &mp.path
+                {
+                    let _ = open_path_in_os(path);
                 }
                 Task::none()
             }
@@ -546,7 +642,9 @@ impl QuickAgentApp {
                 let Some(mp) = &self.hub.media_player else {
                     return Task::none();
                 };
-                let source = mp.path.clone();
+                let Some(source) = mp.path.clone() else {
+                    return self.notify_toast("文件仍在缓冲中，请稍候…", false);
+                };
                 let suggest = mp.title.clone();
                 Task::perform(
                     async move {

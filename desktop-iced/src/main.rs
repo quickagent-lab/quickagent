@@ -699,6 +699,12 @@ impl QuickAgentApp {
             }
             Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
             Event::Window(window::Event::Unfocused) => Some(Message::WindowFocus(false)),
+            Event::Window(window::Event::FileHovered(_)) => {
+                Some(Message::Hub(HubAction::FileDragHover(true)))
+            }
+            Event::Window(window::Event::FilesHoveredLeft) => {
+                Some(Message::Hub(HubAction::FileDragHover(false)))
+            }
             Event::Window(window::Event::FileDropped(path)) => {
                 let norm = strip_verbatim_prefix(&path.to_string_lossy()).replace('\\', "/");
                 Some(Message::AttachmentsPicked(vec![norm]))
@@ -813,13 +819,12 @@ impl QuickAgentApp {
             || self.hub.voice_player.is_some()
             || self.hub.voice_recorder.is_some()
         {
-            let av_ms = if self
-                .hub
-                .media_player
-                .as_ref()
-                .is_some_and(|m| m.is_video && m.snap.state == qa_media_player::PlayerState::Playing)
+            let av_ms = if let Some(m) = self.hub.media_player.as_ref()
+                && m.is_video
+                && m.player.is_some()
+                && m.snap.state == qa_media_player::PlayerState::Playing
             {
-                16 // True 60 FPS video frame presentation
+                if m.snap.fps > 36.0 { 16 } else { 25 }
             } else {
                 50 // 20 FPS smooth waveform / scrubber / voice level meter
             };

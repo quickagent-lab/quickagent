@@ -16,10 +16,77 @@ use serde_json::json;
 use std::path::PathBuf;
 
 const OFFLINE_ATTACHMENT_LIMIT: u64 = 20 * 1024 * 1024;
+const AUTO_PREFETCH_VIDEO_LIMIT: u64 = 10 * 1024 * 1024;
 const LIVE_FILE_LIMIT: u64 = 10 * 1024 * 1024 * 1024;
 
-fn hub_media_cache_dir() -> PathBuf {
+pub(super) fn hub_media_cache_dir() -> PathBuf {
     desktop_data_dir().join("hub-cache")
+}
+
+fn sanitize_cache_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(100)
+        .collect()
+}
+
+/// Check if an attachment already exists on disk in `hub-cache/` (across app restarts)
+/// so clicking play opens immediately with zero network download.
+pub(super) fn find_cached_hub_media(id: &str, name: &str) -> Option<PathBuf> {
+    if id.trim().is_empty() {
+        return None;
+    }
+    let cache_dir = hub_media_cache_dir();
+    let safe_name = sanitize_cache_name(name);
+    let exact_name = if safe_name.trim().is_empty() {
+        id.to_owned()
+    } else {
+        format!("{id}_{safe_name}")
+    };
+    let exact = cache_dir.join(&exact_name);
+    if std::fs::metadata(&exact).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Some(exact);
+    }
+    // Also match `<id>_*` if the file was cached under an alternate display name.
+    let prefix = format!("{id}_");
+    let entries = std::fs::read_dir(&cache_dir).ok()?;
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let fname_str = fname.to_string_lossy();
+        if (fname_str == id || fname_str.starts_with(&prefix))
+            && !fname_str.ends_with(".part")
+            && entry.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
+/// Copy a locally uploaded media file into `hub-cache/<id>_<safe_name>` (or fall back to `src`)
+/// so the sender can play their own video/audio immediately without re-downloading.
+pub(super) fn cache_uploaded_local_file(id: &str, name: &str, src: &std::path::Path) -> PathBuf {
+    let cache_dir = hub_media_cache_dir();
+    let safe_name = sanitize_cache_name(name);
+    let dest_name = if safe_name.trim().is_empty() {
+        id.to_owned()
+    } else {
+        format!("{id}_{safe_name}")
+    };
+    let dest = cache_dir.join(dest_name);
+    if std::fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return dest;
+    }
+    if std::fs::create_dir_all(&cache_dir).is_ok() && std::fs::copy(src, &dest).is_ok() {
+        return dest;
+    }
+    src.to_path_buf()
 }
 
 impl QuickAgentApp {
@@ -36,9 +103,14 @@ impl QuickAgentApp {
                 wanted.push((meta.id, meta.name));
             } else if mail.kind == "video"
                 && let Some(meta) = crate::views::hub_av::parse_video_meta(mail)
-                && !meta.thumb_id.is_empty()
             {
-                wanted.push((meta.thumb_id, format!("{}_thumb.jpg", meta.name)));
+                if !meta.thumb_id.is_empty() {
+                    wanted.push((meta.thumb_id, format!("{}_thumb.jpg", meta.name)));
+                }
+                // Warm disk cache quietly for small videos (<= 10 MiB) so first click plays instantly.
+                if !meta.id.is_empty() && meta.size > 0 && meta.size <= AUTO_PREFETCH_VIDEO_LIMIT {
+                    wanted.push((meta.id, meta.name));
+                }
             } else if mail.kind == "voice"
                 && let Some(meta) = crate::views::hub_av::parse_voice_meta(mail)
             {
@@ -47,6 +119,10 @@ impl QuickAgentApp {
         }
         for (id, name) in wanted {
             if self.hub.media_cache.contains_key(&id) || self.hub.media_fetching.contains(&id) {
+                continue;
+            }
+            if let Some(existing) = find_cached_hub_media(&id, &name) {
+                self.hub.media_cache.insert(id, existing);
                 continue;
             }
             self.hub.media_fetching.insert(id.clone());
@@ -239,20 +315,21 @@ impl QuickAgentApp {
                         let mut dlg = rfd::AsyncFileDialog::new();
                         if is_img {
                             dlg = dlg
-                                .set_title("选择要发送的图片（最大 20 MB）")
+                                .set_title("选择图片添加到待发送区（可多选，按 Enter 或点发送发出）")
                                 .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"]);
                         } else {
-                            dlg = dlg.set_title("选择要发送的文件（≤20 MB 离线存，>20 MB 自动在线闪传最高 10 GB）");
+                            dlg = dlg.set_title("选择视频/音频/文件添加到待发送区（可多选，≤20 MB 离线存，>20 MB 自动闪传）");
                         }
-                        dlg.pick_file().await.map(|f| f.path().to_path_buf())
+                        dlg.pick_files().await.map(|files| {
+                            files
+                                .into_iter()
+                                .map(|f| f.path().to_string_lossy().into_owned())
+                                .collect::<Vec<String>>()
+                        })
                     },
                     move |picked| match picked {
-                        Some(path) => Message::Hub(A::SendLocalPath {
-                            room_id,
-                            path,
-                            force_image: is_img,
-                        }),
-                        None => Message::Hub(A::ClosePicker),
+                        Some(paths) if !paths.is_empty() => Message::Hub(A::StageLocalPaths(paths)),
+                        _ => Message::Hub(A::ClosePicker),
                     },
                 )
             }
@@ -322,9 +399,16 @@ impl QuickAgentApp {
                 let srv = dev.server;
                 let tok = dev.token;
                 let rid = room_id.clone();
+                let local_path = path.clone();
                 Task::perform(
                     async move { upload_attachment(srv, tok, rid, path).await },
-                    move |result| Message::Hub(A::AttachmentUploaded { room_id, result }),
+                    move |result| {
+                        Message::Hub(A::AttachmentUploaded {
+                            room_id,
+                            local_path,
+                            result,
+                        })
+                    },
                 )
             }
             A::LiveFileOfferCreated {
@@ -426,11 +510,17 @@ impl QuickAgentApp {
                 self.hub.live_transfers = self.hub.live_relay.snapshot();
                 Task::none()
             }
-            A::AttachmentUploaded { room_id, result } => {
+            A::AttachmentUploaded {
+                room_id,
+                local_path,
+                result,
+            } => {
                 self.hub.uploading = false;
                 match result {
                     Ok(meta) => {
                         self.hub.notice.clear();
+                        let cached = cache_uploaded_local_file(&meta.id, &meta.name, &local_path);
+                        self.hub.media_cache.insert(meta.id.clone(), cached);
                         let kind = if meta.is_image { "image" } else { "file" };
                         let archive_task = self.maybe_auto_archive_room_attachment(
                             &room_id,
@@ -457,7 +547,19 @@ impl QuickAgentApp {
                 name,
                 open_after,
             } => {
-                if let Some(cached) = self.hub.media_cache.get(&id).cloned() {
+                if let Some(cached) = self
+                    .hub
+                    .media_cache
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| find_cached_hub_media(&id, &name))
+                {
+                    self.hub.media_cache.insert(id.clone(), cached.clone());
+                    if let Some(mp) = &mut self.hub.media_player
+                        && mp.pending_id.as_deref() == Some(id.as_str())
+                    {
+                        mp.start_with_path(cached.clone());
+                    }
                     if open_after {
                         let _ = open_path_in_os(&cached);
                     }
@@ -496,13 +598,25 @@ impl QuickAgentApp {
                 self.hub.media_fetching.remove(&id);
                 match result {
                     Ok(path) => {
-                        self.hub.media_cache.insert(id, path.clone());
+                        self.hub.media_cache.insert(id.clone(), path.clone());
+                        if let Some(mp) = &mut self.hub.media_player
+                            && mp.pending_id.as_deref() == Some(id.as_str())
+                        {
+                            mp.start_with_path(path.clone());
+                        }
                         if open_after {
                             let _ = open_path_in_os(&path);
                         }
                         Task::none()
                     }
                     Err(err) => {
+                        if let Some(mp) = &mut self.hub.media_player
+                            && mp.pending_id.as_deref() == Some(id.as_str())
+                        {
+                            mp.pending_id = None;
+                            mp.snap.state = qa_media_player::PlayerState::Error;
+                            mp.snap.error = Some(err.clone());
+                        }
                         if open_after {
                             self.hub.error = err;
                         }

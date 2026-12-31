@@ -7,7 +7,9 @@
 use crate::audio_decode::decode_audio_symphonia;
 use crate::audio_io::run_audio_output_loop;
 use crate::decode_wav_bytes;
+use crate::ffmpeg_decode::{FfmpegVideoPipe, decode_audio_ffmpeg, probe_video_meta_ffmpeg};
 use crate::video_decode::{Mp4H264Stream, yuv420_to_rgba8};
+use bytes::Bytes;
 use openh264::decoder::Decoder;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -29,8 +31,8 @@ pub struct VideoFrame {
     pub seq: u64,
     pub width: u32,
     pub height: u32,
-    /// Straight RGBA8 pixels (`width * height * 4`).
-    pub rgba: Vec<u8>,
+    /// Straight RGBA8 pixels (`width * height * 4`), ref-counted zero-copy `Bytes`.
+    pub rgba: Bytes,
 }
 
 #[derive(Debug, Clone)]
@@ -121,7 +123,7 @@ impl SharedCtrl {
             seq,
             width,
             height,
-            rgba,
+            rgba: Bytes::from(rgba),
         });
         if let Ok(mut slot) = self.latest_frame.lock() {
             *slot = Some(frame);
@@ -225,6 +227,16 @@ impl MediaPlayer {
         self.ctrl.set_clock_anchor(cur, running);
     }
 
+    pub fn set_volume(&self, volume: f32) {
+        let clamped = volume.clamp(0.0, 1.0);
+        self.ctrl
+            .volume_x1000
+            .store((clamped * 1000.0).round() as u32, Ordering::Relaxed);
+        if clamped > 0.01 {
+            self.ctrl.muted.store(false, Ordering::Relaxed);
+        }
+    }
+
     pub fn toggle_mute(&self) {
         self.ctrl.muted.fetch_xor(true, Ordering::Relaxed);
     }
@@ -282,7 +294,10 @@ fn decode_audio_pure_rust(path: &Path) -> Result<Option<(Vec<i16>, u32, u16)>, S
     {
         return decode_wav_bytes(&bytes).map(Some);
     }
-    decode_audio_symphonia(path)
+    match decode_audio_symphonia(path) {
+        Ok(Some(v)) => Ok(Some(v)),
+        _ => decode_audio_ffmpeg(path),
+    }
 }
 
 fn run_audio_worker(path: &Path, is_video: bool, ctrl: Arc<SharedCtrl>) {
@@ -375,13 +390,18 @@ fn run_audio_worker(path: &Path, is_video: bool, ctrl: Arc<SharedCtrl>) {
     }
 }
 
-/// True 60 FPS streaming MP4/H.264 video decoder loop (zero ffmpeg, cross-platform).
+/// True 60 FPS streaming MP4/H.264 video decoder loop, with automatic `ffmpeg` fallback
+/// for HEVC/H.265, VP9, AV1, WebM, MKV, and MPEG-4 files.
 fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
     let mut stream = match Mp4H264Stream::open(path) {
         Ok(s) => s,
-        Err(e) => {
+        Err(h264_err) => {
+            if let Some(meta) = probe_video_meta_ffmpeg(path) {
+                run_ffmpeg_video_worker(path, meta, ctrl);
+                return;
+            }
             if let Ok(mut g) = ctrl.error.lock() {
-                *g = Some(e);
+                *g = Some(h264_err);
             }
             return;
         }
@@ -486,9 +506,9 @@ fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
         sample_id += 1;
 
         let clock_ms = ctrl.interpolated_clock_ms();
-        // If we are lagging > 90ms behind clock on a non-sync frame, decode to keep reference state
-        // intact, but skip the YUV->RGBA conversion to catch up effortlessly to 60 FPS!
-        let lagging = rendered_first && clock_ms > entry.pts_ms.saturating_add(90);
+        // If we are lagging > 65ms behind clock on a non-sync frame, decode to keep reference state
+        // intact, but skip the YUV->RGBA conversion to catch up effortlessly!
+        let lagging = rendered_first && clock_ms > entry.pts_ms.saturating_add(65);
 
         let decoded_rgba = match decoder.decode(&packet_buf) {
             Ok(Some(yuv)) if !lagging => Some(yuv420_to_rgba8(&yuv)),
@@ -517,7 +537,7 @@ fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
                 }
                 let wait_ms = ((entry.pts_ms - now_ms) as f64 / ctrl.speed()).round() as u64;
                 if wait_ms > 2 {
-                    std::thread::sleep(Duration::from_millis((wait_ms - 1).min(12)));
+                    std::thread::sleep(Duration::from_millis((wait_ms - 1).min(8)));
                 } else {
                     std::thread::sleep(Duration::from_millis(1));
                 }
@@ -528,6 +548,107 @@ fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
             break;
         }
         ctrl.publish_frame(w, h, rgba);
+        rendered_first = true;
+    }
+}
+
+/// Universal fallback video playback worker using `ffmpeg` raw RGBA pipe (HEVC/VP9/AV1/MKV/WebM).
+fn run_ffmpeg_video_worker(path: &Path, meta: crate::video_decode::VideoMeta, ctrl: Arc<SharedCtrl>) {
+    if meta.duration_ms > 0 {
+        ctrl.duration_ms.store(meta.duration_ms, Ordering::Relaxed);
+    }
+    ctrl.video_width.store(meta.width, Ordering::Relaxed);
+    ctrl.video_height.store(meta.height, Ordering::Relaxed);
+    ctrl.video_fps_x100
+        .store((meta.fps * 100.0).round() as u32, Ordering::Relaxed);
+
+    let mut pipe = match FfmpegVideoPipe::spawn(path, 0, &meta) {
+        Ok(p) => p,
+        Err(e) => {
+            if let Ok(mut g) = ctrl.error.lock() {
+                *g = Some(e);
+            }
+            return;
+        }
+    };
+
+    let frame_step_ms = 1000.0 / pipe.fps.max(1.0) as f64;
+    let mut base_pts_ms: f64 = 0.0;
+    let mut frame_index: u64 = 0;
+    let mut rendered_first = false;
+
+    while !ctrl.stop.load(Ordering::Acquire) {
+        let seek_ms = ctrl.pending_video_seek_ms.swap(u64::MAX, Ordering::AcqRel);
+        if seek_ms != u64::MAX {
+            if let Ok(new_pipe) = FfmpegVideoPipe::spawn(path, seek_ms, &meta) {
+                pipe = new_pipe;
+                base_pts_ms = seek_ms as f64;
+                frame_index = 0;
+                if let Some(rgba) = pipe.read_next_frame() {
+                    ctrl.publish_frame(pipe.width, pipe.height, rgba);
+                    frame_index = 1;
+                    rendered_first = true;
+                }
+            }
+            continue;
+        }
+
+        if rendered_first && (ctrl.paused.load(Ordering::Acquire) || ctrl.ended.load(Ordering::Acquire)) {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+
+        let Some(rgba) = pipe.read_next_frame() else {
+            if ctrl.looping.load(Ordering::Relaxed) {
+                if let Ok(new_pipe) = FfmpegVideoPipe::spawn(path, 0, &meta) {
+                    pipe = new_pipe;
+                    base_pts_ms = 0.0;
+                    frame_index = 0;
+                    if !ctrl.has_audio.load(Ordering::Acquire) {
+                        ctrl.set_clock_anchor(0.0, true);
+                    }
+                    continue;
+                }
+            }
+            if !ctrl.has_audio.load(Ordering::Acquire) {
+                ctrl.ended.store(true, Ordering::Release);
+                ctrl.set_clock_anchor(meta.duration_ms as f64, false);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+            continue;
+        };
+
+        let pts_ms = (base_pts_ms + frame_index as f64 * frame_step_ms).round() as u64;
+        frame_index += 1;
+
+        if rendered_first && ctrl.interpolated_clock_ms() > pts_ms.saturating_add(75) {
+            continue;
+        }
+
+        if rendered_first {
+            loop {
+                if ctrl.stop.load(Ordering::Acquire)
+                    || ctrl.pending_video_seek_ms.load(Ordering::Acquire) != u64::MAX
+                {
+                    break;
+                }
+                if ctrl.paused.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(8));
+                    continue;
+                }
+                let now_ms = ctrl.interpolated_clock_ms();
+                if now_ms >= pts_ms {
+                    break;
+                }
+                let wait_ms = ((pts_ms - now_ms) as f64 / ctrl.speed()).round() as u64;
+                std::thread::sleep(Duration::from_millis(wait_ms.saturating_sub(1).clamp(1, 8)));
+            }
+        }
+
+        if ctrl.stop.load(Ordering::Acquire) {
+            break;
+        }
+        ctrl.publish_frame(pipe.width, pipe.height, rgba);
         rendered_first = true;
     }
 }

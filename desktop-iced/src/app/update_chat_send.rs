@@ -82,11 +82,13 @@ impl QuickAgentApp {
                 self.apply_composer_clipboard(origin, paths, String::new()).1
             }
             Message::AttachmentsPicked(paths) => {
-                if self.state.active_dock == ActiveDock::Hub
-                    && self.hub.open
+                self.hub.file_drag_hover = false;
+                if (self.state.active_dock == ActiveDock::Hub || self.hub.open)
                     && self.hub.device.is_some()
-                    && !self.hub.selected.is_empty()
                 {
+                    if self.hub.selected.is_empty() {
+                        return self.notify_toast("请先在左侧选择一个聊天会话，再拖入文件", true);
+                    }
                     return self.update_hub(HubAction::StageLocalPaths(paths));
                 }
                 if self.state.active_dock == ActiveDock::Nes

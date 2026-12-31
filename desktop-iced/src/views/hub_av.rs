@@ -12,15 +12,15 @@ use crate::{
     theme::*,
     views::{
         bold_font,
-        hub::{hairline_h, paper_shadow_style},
+        hub::paper_shadow_style,
         hub_media::format_bytes,
         semibold_font, ui_font,
     },
     widgets::leaf_dot,
 };
 use iced::{
-    Alignment, Border, Color, ContentFit, Element, Length, Padding, Shadow, Vector,
-    widget::{button, column, container, image, mouse_area, opaque, row, space, stack, text},
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Shadow, Vector,
+    widget::{button, column, container, image, mouse_area, opaque, row, slider, space, stack, text},
 };
 use qa_media_player::{PlayerState, format_duration_mmss};
 
@@ -439,21 +439,32 @@ pub(crate) fn view_voice_recorder_bar<'a>(
     .into()
 }
 
-/// Embedded `qa-media-player` Pure-Paper modal overlay for video & audio playback.
+/// Embedded `qa-media-player` Cinema modal overlay for silky video & audio playback.
 pub(crate) fn view_media_player_overlay(h: &Hub, p: Palette) -> Option<Element<'_, Message>> {
     if !h.open {
         return None;
     }
     let mp: &ActiveMediaPlayer = h.media_player.as_ref()?;
-    let dark = p.bg_paper.r < 0.25;
-    let ink1 = rgba(p.ink_1);
-    let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
+    let brand_bright = Color::from_rgb8(0x2E, 0xD6, 0x8A);
     let brand_deep = rgba(p.brand_deep);
-    let scrim = Color::from_rgba(0.03, 0.06, 0.09, if dark { 0.72 } else { 0.36 });
+    let coral = rgba(p.coral);
+
+    // Sleek dark obsidian theater palette (looks cinema-grade in both light & dark app themes)
+    let scrim = Color::from_rgba(0.02, 0.04, 0.05, 0.72);
+    let shell_bg = Color::from_rgb8(0x10, 0x16, 0x15);
+    let header_bg = Color::from_rgb8(0x15, 0x1D, 0x1B);
+    let stage_bg = Color::from_rgb8(0x07, 0x0A, 0x09);
+    let pill_bg = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
+    let pill_hover = Color::from_rgba(1.0, 1.0, 1.0, 0.15);
+    let text_hi = Color::from_rgba(0.96, 0.98, 0.97, 0.96);
+    let text_mid = Color::from_rgba(0.80, 0.87, 0.84, 0.78);
+    let text_dim = Color::from_rgba(0.66, 0.74, 0.71, 0.62);
+    let hairline = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 
     let snap = &mp.snap;
-    let playing = snap.state == PlayerState::Playing;
+    let loading = mp.player.is_none() && snap.error.is_none();
+    let playing = mp.player.is_some() && snap.state == PlayerState::Playing;
     let pos_str = format_duration_mmss(snap.position_ms);
     let dur_str = format_duration_mmss(snap.duration_ms);
     let ratio = if snap.duration_ms > 0 {
@@ -464,20 +475,35 @@ pub(crate) fn view_media_player_overlay(h: &Hub, p: Palette) -> Option<Element<'
 
     let meta_badge = if mp.is_video && snap.width > 0 && snap.height > 0 {
         if snap.fps >= 1.0 {
-            format!("{}×{} · {:.0}fps", snap.width, snap.height, snap.fps)
+            format!("{}×{} · {:.0} fps", snap.width, snap.height, snap.fps)
         } else {
             format!("{}×{}", snap.width, snap.height)
         }
+    } else if loading {
+        "缓冲中".into()
     } else {
         String::new()
     };
 
     let mut header = row![
-        text(&mp.title)
-            .size(14.5)
-            .font(bold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink1),
+        container(
+            text(if mp.is_video { "VIDEO" } else { "AUDIO" })
+                .size(9.5)
+                .font(bold_font())
+                .color(brand_bright),
+        )
+        .padding([2, 7])
+        .style(move |_| flat_surface(Color::from_rgba(0.18, 0.84, 0.54, 0.14), 999.0.into())),
+        container(
+            text(&mp.title)
+                .size(13.8)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(text_hi),
+        )
+        .max_width(420.0)
+        .clip(true),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -486,12 +512,12 @@ pub(crate) fn view_media_player_overlay(h: &Hub, p: Palette) -> Option<Element<'
         header = header.push(
             container(
                 text(meta_badge)
-                    .size(10.6)
+                    .size(10.5)
                     .font(semibold_font())
-                    .color(brand_deep),
+                    .color(text_mid),
             )
-            .padding([2, 7])
-            .style(move |_| flat_surface(p.brand_mist, 999.0.into())),
+            .padding([2, 8])
+            .style(move |_| flat_surface(pill_bg, 999.0.into())),
         );
     }
 
@@ -500,132 +526,244 @@ pub(crate) fn view_media_player_overlay(h: &Hub, p: Palette) -> Option<Element<'
         .push(
             button(
                 text("系统打开")
-                    .size(11.4)
+                    .size(11.2)
                     .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
+                    .color(text_mid),
             )
-            .padding([4, 9])
-            .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 6.0.into()))
-            .on_press(Message::Hub(A::MediaPlayerOpenExternal)),
+            .padding([4, 10])
+            .style(flat_button(pill_bg, pill_hover, text_hi, 7.0.into()))
+            .on_press_maybe(mp.path.is_some().then_some(Message::Hub(A::MediaPlayerOpenExternal))),
         )
         .push(
             button(
                 text("另存为")
-                    .size(11.4)
+                    .size(11.2)
                     .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                    .color(text_mid),
             )
-            .padding([4, 9])
-            .style(flat_button(p.bg_tint_solid, p.brand_mist, ink3, 6.0.into()))
-            .on_press(Message::Hub(A::MediaPlayerSaveAs)),
+            .padding([4, 10])
+            .style(flat_button(pill_bg, pill_hover, text_hi, 7.0.into()))
+            .on_press_maybe(mp.path.is_some().then_some(Message::Hub(A::MediaPlayerSaveAs))),
         )
         .push(
-            button(ui_icon(UiIcon::Close, 14.0, ink3))
-                .padding([4, 7])
-                .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink3, 6.0.into()))
+            button(ui_icon(UiIcon::Close, 14.0, text_mid))
+                .padding([5, 8])
+                .style(flat_button(Color::TRANSPARENT, pill_hover, text_hi, 7.0.into()))
                 .on_press(Message::Hub(A::CloseMediaPlayer)),
         );
 
+    let stage_h = if mp.is_video { 460.0 } else { 200.0 };
     let stage: Element<'_, Message> = if let Some(handle) = &mp.frame_handle {
-        container(
+        let video_view = container(
             image(handle.clone())
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .content_fit(ContentFit::Contain),
         )
         .width(Length::Fill)
-        .height(Length::Fixed(340.0))
+        .height(Length::Fixed(stage_h))
         .center(Length::Fill)
-        .style(move |_| flat_surface(Color::from_rgb8(0x0E, 0x13, 0x11), 10.0.into()))
-        .into()
+        .style(move |_| flat_surface(stage_bg, 10.0.into()));
+
+        let content: Element<'_, Message> = if !playing {
+            let pause_badge = container(
+                text("▶")
+                    .size(24.0)
+                    .font(bold_font())
+                    .color(Color::WHITE),
+            )
+            .width(Length::Fixed(62.0))
+            .height(Length::Fixed(62.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(Color::from_rgba(0.06, 0.10, 0.09, 0.72).into()),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                    width: 1.5,
+                    radius: 999.0.into(),
+                },
+                ..Default::default()
+            });
+            stack![
+                video_view,
+                container(pause_badge)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(stage_h))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            ]
+            .into()
+        } else {
+            video_view.into()
+        };
+
+        mouse_area(content)
+            .on_press(Message::Hub(A::MediaPlayerToggle))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
     } else if let Some(err) = &snap.error {
         container(
             column![
                 text(err)
-                    .size(12.8)
+                    .size(13.0)
                     .shaping(text::Shaping::Advanced)
-                    .color(rgba(p.coral)),
+                    .color(coral),
                 button(
                     text("使用系统默认播放器打开")
-                        .size(12.0)
+                        .size(12.2)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
-                        .color(p.brand_ink),
+                        .color(Color::WHITE),
                 )
-                .padding([7, 14])
-                .style(flat_button(brand, brand_deep, p.brand_ink, 8.0.into()))
-                .on_press(Message::Hub(A::MediaPlayerOpenExternal)),
-            ]
-            .spacing(12)
-            .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(220.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()))
-        .into()
-    } else {
-        container(
-            column![
-                text(if mp.is_video { "正在播放视频…" } else { "QuickAgent 音频播放器" })
-                    .size(13.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-                render_waveform_bars(&[], ratio, brand, rgba(p.ink_4), 48.0),
+                .padding([8, 16])
+                .style(flat_button(brand, brand_deep, Color::WHITE, 8.0.into()))
+                .on_press_maybe(mp.path.is_some().then_some(Message::Hub(A::MediaPlayerOpenExternal))),
             ]
             .spacing(14)
             .align_x(Alignment::Center),
         )
         .width(Length::Fill)
-        .height(Length::Fixed(if mp.is_video { 280.0 } else { 180.0 }))
+        .height(Length::Fixed(280.0))
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
-        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()))
+        .style(move |_| flat_surface(stage_bg, 10.0.into()))
+        .into()
+    } else if loading {
+        container(
+            column![
+                text(if mp.is_video {
+                    "正在高速缓冲视频，完成后自动播放…"
+                } else {
+                    "正在缓冲音频，完成后自动播放…"
+                })
+                .size(13.2)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(text_mid),
+                text("首次加载后会缓存在本地，下次点击秒开")
+                    .size(11.4)
+                    .shaping(text::Shaping::Advanced)
+                    .color(text_dim),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(280.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| flat_surface(stage_bg, 10.0.into()))
+        .into()
+    } else {
+        container(
+            column![
+                text(if mp.is_video { "正在解码首帧…" } else { "QuickAgent 音频播放器" })
+                    .size(13.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(text_mid),
+                render_waveform_bars(&[], ratio, brand_bright, Color::from_rgba(1.0, 1.0, 1.0, 0.16), 48.0),
+            ]
+            .spacing(14)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(if mp.is_video { 320.0 } else { 190.0 }))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| flat_surface(stage_bg, 10.0.into()))
         .into()
     };
 
-    // Clickable segmented scrubber bar (20 segments for clean seeking)
-    let mut scrubber = row![].spacing(2).width(Length::Fill).align_y(Alignment::Center);
-    for idx in 0..20u64 {
-        let seg_ratio = (idx as f32 + 0.5) / 20.0;
-        let filled = ratio >= seg_ratio;
-        let seek_ms = snap.duration_ms.saturating_mul(idx) / 20;
-        scrubber = scrubber.push(
-            button(space().height(Length::Fixed(6.0)))
-                .width(Length::Fill)
-                .padding(0)
-                .style(flat_button(
-                    if filled { brand } else { p.bg_tint_solid },
-                    brand_deep,
-                    brand,
-                    3.0.into(),
-                ))
-                .on_press(Message::Hub(A::MediaPlayerSeek(seek_ms))),
-        );
-    }
+    // Smooth continuous drag scrubber (replaces segmented bar)
+    let dur_max = (snap.duration_ms.max(1)) as f64;
+    let cur_pos = (snap.position_ms as f64).min(dur_max);
+    let scrubber = slider(0.0..=dur_max, cur_pos, |v| {
+        Message::Hub(A::MediaPlayerSeek(v.round().max(0.0) as u64))
+    })
+    .step(50.0)
+    .width(Length::Fill)
+    .style(move |_theme, status| {
+        let active = matches!(status, slider::Status::Hovered | slider::Status::Dragged);
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (
+                    Background::Color(if active { brand_bright } else { brand }),
+                    Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16)),
+                ),
+                width: if active { 6.0 } else { 4.5 },
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle {
+                    radius: if active { 7.5 } else { 5.5 },
+                },
+                background: Background::Color(Color::WHITE),
+                border_width: 2.0,
+                border_color: brand_bright,
+            },
+        }
+    });
 
-    let mut speed_row = row![].spacing(4).align_y(Alignment::Center);
+    let mut speed_row = row![].spacing(3).align_y(Alignment::Center);
     for spd in [0.5_f32, 1.0, 1.25, 1.5, 2.0] {
         let on = (snap.speed - spd).abs() < 0.05;
         speed_row = speed_row.push(
             button(
                 text(format!("{spd}x"))
-                    .size(10.8)
+                    .size(10.6)
                     .font(if on { bold_font() } else { ui_font() })
-                    .color(if on { p.brand_ink } else { ink3 }),
+                    .color(if on { Color::WHITE } else { text_dim }),
             )
             .padding([3, 7])
             .style(flat_button(
-                if on { brand } else { p.bg_tint_solid },
-                p.brand_mist,
-                if on { p.brand_ink } else { ink3 },
+                if on { brand } else { pill_bg },
+                pill_hover,
+                Color::WHITE,
                 6.0.into(),
             ))
             .on_press(Message::Hub(A::MediaPlayerSpeed(spd))),
         );
     }
+
+    let vol_pct = if snap.muted {
+        0.0
+    } else {
+        (snap.volume * 100.0).clamp(0.0, 100.0)
+    };
+    let vol_slider = slider(0.0..=100.0_f32, vol_pct, |v| {
+        Message::Hub(A::MediaPlayerVolume(v / 100.0))
+    })
+    .step(2.0_f32)
+    .width(Length::Fixed(72.0))
+    .style(move |_theme, status| {
+        let active = matches!(status, slider::Status::Hovered | slider::Status::Dragged);
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (
+                    Background::Color(brand_bright),
+                    Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16)),
+                ),
+                width: 3.5,
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle {
+                    radius: if active { 5.5 } else { 4.2 },
+                },
+                background: Background::Color(Color::WHITE),
+                border_width: 1.2,
+                border_color: brand_bright,
+            },
+        }
+    });
 
     let controls = row![
         button(
@@ -633,37 +771,42 @@ pub(crate) fn view_media_player_overlay(h: &Hub, p: Palette) -> Option<Element<'
                 .size(12.2)
                 .font(semibold_font())
                 .shaping(text::Shaping::Advanced)
-                .color(p.brand_ink),
+                .color(Color::WHITE),
         )
-        .padding([6, 14])
-        .style(flat_button(brand, brand_deep, p.brand_ink, 8.0.into()))
-        .on_press(Message::Hub(A::MediaPlayerToggle)),
+        .padding([6, 15])
+        .style(flat_button(brand, brand_deep, Color::WHITE, 8.0.into()))
+        .on_press_maybe(mp.player.is_some().then_some(Message::Hub(A::MediaPlayerToggle))),
         text(format!("{pos_str} / {dur_str}"))
-            .size(11.6)
+            .size(11.8)
             .font(semibold_font())
-            .color(rgba(p.ink_2)),
+            .color(text_mid),
         space::horizontal(),
         speed_row,
         button(
-            text(if snap.muted { "已静音" } else { "声音" })
-                .size(11.2)
+            text(if snap.muted { "🔇" } else { "🔊" })
+                .size(12.0)
                 .shaping(text::Shaping::Advanced)
-                .color(if snap.muted { rgba(p.coral) } else { ink3 }),
+                .color(if snap.muted { coral } else { text_mid }),
         )
-        .padding([4, 9])
-        .style(flat_button(p.bg_tint_solid, p.brand_mist, ink3, 6.0.into()))
+        .padding([4, 7])
+        .style(flat_button(pill_bg, pill_hover, text_hi, 6.0.into()))
         .on_press(Message::Hub(A::MediaPlayerToggleMute)),
+        vol_slider,
         button(
             text(if snap.looping { "循环开" } else { "循环" })
-                .size(11.2)
+                .size(11.0)
                 .shaping(text::Shaping::Advanced)
-                .color(if snap.looping { brand_deep } else { ink3 }),
+                .color(if snap.looping { brand_bright } else { text_dim }),
         )
         .padding([4, 9])
         .style(flat_button(
-            if snap.looping { p.brand_mist } else { p.bg_tint_solid },
-            p.brand_mist,
-            if snap.looping { brand_deep } else { ink3 },
+            if snap.looping {
+                Color::from_rgba(0.18, 0.84, 0.54, 0.16)
+            } else {
+                pill_bg
+            },
+            pill_hover,
+            text_hi,
             6.0.into(),
         ))
         .on_press(Message::Hub(A::MediaPlayerToggleLoop)),
@@ -671,24 +814,43 @@ pub(crate) fn view_media_player_overlay(h: &Hub, p: Palette) -> Option<Element<'
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let card = opaque(
-        container(
-            column![
-                container(header).padding([12, 18]),
-                hairline_h(p),
-                container(column![stage, scrubber, controls].spacing(12)).padding([14, 18]),
-            ],
-        )
-        .max_width(680.0)
+    let sep = container(space())
         .width(Length::Fill)
-        .style(move |_| paper_shadow_style(p, 16.0, 10.0, 32.0)),
+        .height(Length::Fixed(1.0))
+        .style(move |_| flat_surface(hairline, 0.0.into()));
+
+    let card = opaque(
+        container(column![
+            container(header)
+                .padding([12, 18])
+                .style(move |_| flat_surface(header_bg, 0.0.into())),
+            sep,
+            container(column![stage, scrubber, controls].spacing(10)).padding([14, 18]),
+        ])
+        .max_width(840.0)
+        .width(Length::Fill)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(shell_bg.into()),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                width: 1.0,
+                radius: 16.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.52),
+                offset: Vector::new(0.0, 16.0),
+                blur_radius: 42.0,
+            },
+            ..Default::default()
+        }),
     );
 
     Some(
         container(card)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(28)
+            .padding(24)
             .center(Length::Fill)
             .style(move |_| flat_surface(scrim, 0.0.into()))
             .into(),

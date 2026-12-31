@@ -8,6 +8,7 @@
 
 mod audio_decode;
 mod audio_io;
+mod ffmpeg_decode;
 mod player;
 mod video_decode;
 
@@ -219,8 +220,11 @@ pub fn probe_media_file(path: &Path) -> MediaMeta {
         return meta;
     }
 
-    // 2. Pure-Rust MP4/MOV video track probe (width, height, fps, duration)
-    if let Some(vm) = video_decode::probe_mp4_video_meta(path) {
+    // 2. Pure-Rust MP4/MOV video track probe (width, height, fps, duration),
+    //    with optional ffmpeg fallback for H.265/HEVC/VP9/AV1/WebM/MKV.
+    if let Some(vm) = video_decode::probe_mp4_video_meta(path)
+        .or_else(|| ffmpeg_decode::probe_video_meta_ffmpeg(path))
+    {
         meta.duration_ms = vm.duration_ms;
         meta.width = vm.width;
         meta.height = vm.height;
@@ -258,9 +262,10 @@ pub fn probe_media_file(path: &Path) -> MediaMeta {
     meta
 }
 
-/// Extract a first-frame JPEG thumbnail from an MP4/MOV H.264 video (100% self-contained, zero ffmpeg).
+/// Extract a first-frame JPEG thumbnail (pure-Rust H.264 first, with ffmpeg fallback for HEVC/VP9/WebM/MKV).
 pub fn extract_video_thumbnail(video_path: &Path, out_dir: &Path) -> Option<PathBuf> {
-    let (w, h, rgba) = video_decode::decode_first_mp4_frame_rgba(video_path)?;
+    let (w, h, rgba) = video_decode::decode_first_mp4_frame_rgba(video_path)
+        .or_else(|| ffmpeg_decode::decode_first_frame_ffmpeg(video_path))?;
     let img = image::RgbaImage::from_raw(w, h, rgba)?;
     let dyn_img = image::DynamicImage::ImageRgba8(img);
     let thumb = if w > 480 {

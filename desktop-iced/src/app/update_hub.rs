@@ -38,6 +38,8 @@ pub(crate) struct Hub {
     pub confirming: bool,
     pub panel_open: bool,
     pub panel_tab: HubPanelTab,
+    pub room_menu_open: bool,
+    pub room_menu_confirm: Option<HubRoomMenuConfirm>,
     pub inbox: quickagent_bridge::hub_inbox::HubInboxStore,
     pub policy: quickagent_bridge::hub_inbox::HubPolicyStore,
     pub policy_input: String,
@@ -66,6 +68,7 @@ pub(crate) struct Hub {
     pub notified_friend_reqs: std::collections::HashSet<String>,
     pub initial_sync_done: bool,
     pub staged_files: Vec<HubStagedFile>,
+    pub file_drag_hover: bool,
     pub reply_to: HashMap<String, i64>,
     pub highlighted_seq: Option<i64>,
     pub recalled_texts: HashMap<i64, String>,
@@ -312,6 +315,8 @@ impl Hub {
         self.avatar_picker_open = false;
         self.picker_open = false;
         self.msg_menu = None;
+        self.room_menu_open = false;
+        self.room_menu_confirm = None;
     }
 
     pub(super) fn select_room_by_id(&mut self, id: String) {
@@ -611,9 +616,13 @@ impl QuickAgentApp {
             | A::ShareGrantControl { .. }
             | A::ShareDismissRequest(_) => return self.update_hub_share(action),
             A::TogglePanel => {
+                h.room_menu_open = false;
+                h.room_menu_confirm = None;
                 h.panel_open = !h.panel_open;
             }
             A::SetPanelTab(tab) => {
+                h.room_menu_open = false;
+                h.room_menu_confirm = None;
                 h.panel_open = true;
                 h.panel_tab = tab;
                 if tab == HubPanelTab::Contacts
@@ -625,6 +634,23 @@ impl QuickAgentApp {
                     return h.call("contacts/directory", json!({ "query": q }));
                 }
             }
+            A::ToggleRoomMenu => {
+                let next = !h.room_menu_open;
+                if next {
+                    h.picker_open = false;
+                    h.msg_menu = None;
+                    h.avatar_picker_open = false;
+                }
+                h.room_menu_open = next;
+                h.room_menu_confirm = None;
+            }
+            A::CloseRoomMenu => {
+                h.room_menu_open = false;
+                h.room_menu_confirm = None;
+            }
+            A::ArmRoomMenuConfirm(confirm) => {
+                h.room_menu_confirm = confirm;
+            }
             A::Tick => {
                 self.check_due_hub_reminders();
                 let av_task = self.poll_hub_av_state();
@@ -634,10 +660,14 @@ impl QuickAgentApp {
                 return self.poll_hub_av_state();
             }
             A::VoiceLeave => {
+                h.room_menu_open = false;
+                h.room_menu_confirm = None;
                 h.voice = None;
                 h.notice = "已挂断".into();
             }
             A::VoiceMute => {
+                h.room_menu_open = false;
+                h.room_menu_confirm = None;
                 if let Some(c) = &h.voice {
                     c.toggle();
                 }
@@ -921,6 +951,8 @@ impl QuickAgentApp {
                 }
             }
             A::Select(id) => {
+                h.room_menu_open = false;
+                h.room_menu_confirm = None;
                 if h.rooms.iter().any(|r| r.id == id) {
                     h.select(id);
                     h.error.clear();
@@ -1072,10 +1104,15 @@ impl QuickAgentApp {
             | A::MediaPlayerToggle
             | A::MediaPlayerSeek(_)
             | A::MediaPlayerSpeed(_)
+            | A::MediaPlayerVolume(_)
             | A::MediaPlayerToggleMute
             | A::MediaPlayerToggleLoop
             | A::MediaPlayerOpenExternal
             | A::MediaPlayerSaveAs => return self.update_hub_phase4(action),
+            A::FileDragHover(hover) => {
+                h.file_drag_hover = hover && h.open;
+                return Task::none();
+            }
             A::CreatePrivateDrive
             | A::OpenRoomDrive
             | A::CloseRoomDrive
@@ -1112,6 +1149,8 @@ impl QuickAgentApp {
             | A::DriveSyncFinished(_) => return self.update_hub_drive(action),
             _ if !h.rooms.iter().any(|r| r.id == h.selected) => {}
             A::VoiceJoin => {
+                h.room_menu_open = false;
+                h.room_menu_confirm = None;
                 if h.voice.is_none() {
                     let ctrl = std::sync::Arc::new(Control::default());
                     h.voice = Some(Call(ctrl.clone()));
@@ -1365,6 +1404,31 @@ mod tests {
         assert!(app.hub.panel_open);
         assert_eq!(app.hub.panel_tab, HubPanelTab::Contacts);
         assert_eq!(app.hub.directory_query, "赵敏");
+    }
+
+    #[test]
+    fn room_header_menu_toggle_confirm_and_dismiss_rules() {
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+        app.hub.open = true;
+        app.hub.picker_open = true;
+
+        let _ = app.update_hub(A::ToggleRoomMenu);
+        assert!(app.hub.room_menu_open);
+        assert!(!app.hub.picker_open, "opening room menu closes emoji picker");
+        assert!(app.hub.room_menu_confirm.is_none());
+
+        let _ = app.update_hub(A::ArmRoomMenuConfirm(Some(HubRoomMenuConfirm::BlockUser)));
+        assert_eq!(app.hub.room_menu_confirm, Some(HubRoomMenuConfirm::BlockUser));
+
+        let _ = app.update_hub(A::ToggleRoomMenu);
+        assert!(!app.hub.room_menu_open);
+        assert!(app.hub.room_menu_confirm.is_none());
+
+        let _ = app.update_hub(A::ToggleRoomMenu);
+        let _ = app.update_hub(A::ArmRoomMenuConfirm(Some(HubRoomMenuConfirm::RemoveFriend)));
+        app.hub.close_all_modals();
+        assert!(!app.hub.room_menu_open);
+        assert!(app.hub.room_menu_confirm.is_none());
     }
 
     #[test]

@@ -105,13 +105,30 @@ impl QuickAgentApp {
                 })
             }
             A::StageLocalPaths(paths) => {
+                self.hub.file_drag_hover = false;
                 if self.hub.device.is_none() || self.hub.selected.is_empty() {
                     return Task::none();
                 }
                 let mut added = 0usize;
                 let mut skipped_dirs = 0usize;
                 for raw in paths {
-                    let clean = strip_verbatim_prefix(&raw);
+                    let trimmed = raw.trim();
+                    let decoded = if let Some(rest) = trimmed.strip_prefix("file://") {
+                        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+                        let unescaped = urlencoding::decode(rest)
+                            .map(|c| c.into_owned())
+                            .unwrap_or_else(|_| rest.to_owned());
+                        #[cfg(windows)]
+                        let unescaped = unescaped
+                            .strip_prefix('/')
+                            .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+                            .unwrap_or(&unescaped)
+                            .to_owned();
+                        unescaped
+                    } else {
+                        trimmed.to_owned()
+                    };
+                    let clean = strip_verbatim_prefix(&decoded);
                     let path = PathBuf::from(&clean);
                     let Ok(meta) = std::fs::metadata(&path) else {
                         continue;
@@ -133,20 +150,32 @@ impl QuickAgentApp {
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or("file.bin")
                         .to_owned();
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .unwrap_or_default();
                     let is_image = is_image_ext(&path);
+                    let is_video = matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv" | "avi");
+                    let is_audio = matches!(
+                        ext.as_str(),
+                        "mp3" | "wav" | "m4a" | "ogg" | "opus" | "flac"
+                    );
                     self.hub.staged_files.push(HubStagedFile {
                         path,
                         name,
                         size,
                         is_image,
+                        is_video,
+                        is_audio,
                     });
                     added += 1;
                 }
                 if added > 0 {
                     let msg = if skipped_dirs > 0 {
-                        format!("已加入 {added} 个待发文件/图片（已跳过 {skipped_dirs} 个文件夹）")
+                        format!("已加入 {added} 个待发附件（已跳过 {skipped_dirs} 个文件夹）")
                     } else {
-                        format!("已加入 {added} 个待发文件/图片，按 Enter 或点「发送附件」发出")
+                        format!("已加入 {added} 个待发附件，按 Enter 或点「发送」发出")
                     };
                     return self.notify_toast(msg, false);
                 } else if skipped_dirs > 0 {
