@@ -2,18 +2,176 @@
 //! - Uses 8 MiB chunked resumable uploads with SHA-256 instant-upload (`秒传`) and offset resume.
 //! - Streams downloads directly to disk with cross-platform path sanitization (`strip_verbatim_prefix`).
 
-use crate::state::{HubDriveBreadcrumb, HubDriveListing, HubDriveNode};
+use crate::state::{
+    HubDriveBreadcrumb, HubDriveListing, HubDriveNode, HubDriveUpload, HubDriveUploadPhase,
+};
 use quickagent_bridge::hub_local_db::DriveSyncRule;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 const CHUNK_SIZE: usize = 8 * 1024 * 1024;
+
+struct DriveUploadEntry {
+    info: HubDriveUpload,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Thread-safe tracker for in-chat private cloud drive uploads (renders live progress bars
+/// directly inside the chat message timeline without cluttering the composer).
+#[derive(Clone, Default)]
+pub(crate) struct DriveUploadStore {
+    entries: Arc<Mutex<Vec<DriveUploadEntry>>>,
+}
+
+impl DriveUploadStore {
+    pub fn insert(&self, info: HubDriveUpload) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut list) = self.entries.lock() {
+            list.push(DriveUploadEntry {
+                info,
+                cancel: Arc::clone(&cancel),
+            });
+        }
+        cancel
+    }
+
+    pub fn update(&self, id: &str, f: impl FnOnce(&mut HubDriveUpload)) {
+        if let Ok(mut list) = self.entries.lock()
+            && let Some(e) = list.iter_mut().find(|e| e.info.id == id)
+        {
+            f(&mut e.info);
+        }
+    }
+
+    pub fn snapshot(&self) -> Vec<HubDriveUpload> {
+        self.entries
+            .lock()
+            .map(|list| list.iter().map(|e| e.info.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.entries
+            .lock()
+            .map(|list| {
+                list.iter().any(|e| {
+                    matches!(
+                        e.info.phase,
+                        HubDriveUploadPhase::Hashing
+                            | HubDriveUploadPhase::Uploading
+                            | HubDriveUploadPhase::Finalizing
+                    )
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn cancel_or_remove(&self, id: &str) {
+        if let Ok(mut list) = self.entries.lock() {
+            if let Some(pos) = list.iter().position(|e| e.info.id == id) {
+                list[pos].cancel.store(true, Ordering::Release);
+                list.remove(pos);
+            }
+        }
+    }
+
+    pub fn remove(&self, id: &str) {
+        if let Ok(mut list) = self.entries.lock() {
+            list.retain(|e| e.info.id != id);
+        }
+    }
+
+    pub fn take_for_retry(&self, id: &str) -> Option<(String, PathBuf)> {
+        let mut list = self.entries.lock().ok()?;
+        let pos = list.iter().position(|e| e.info.id == id)?;
+        let entry = list.remove(pos);
+        Some((entry.info.room_id, entry.info.local_path))
+    }
+
+    pub fn prune_synced(&self, synced_attachment_ids: &HashSet<String>) {
+        if let Ok(mut list) = self.entries.lock() {
+            list.retain(|e| {
+                if !matches!(e.info.phase, HubDriveUploadPhase::Done) {
+                    return true;
+                }
+                match &e.info.attachment_id {
+                    Some(att_id) => !synced_attachment_ids.contains(att_id),
+                    None => false,
+                }
+            });
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        if let Ok(mut list) = self.entries.lock() {
+            for e in list.iter_mut() {
+                e.cancel.store(true, Ordering::Release);
+            }
+            list.clear();
+        }
+    }
+}
+
+struct ChunkProgressReader {
+    inner: Cursor<Vec<u8>>,
+    base_offset: u64,
+    sent_in_chunk: u64,
+    last_report_bytes: u64,
+    last_report_at: Instant,
+    store: DriveUploadStore,
+    upload_id: String,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Read for ChunkProgressReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消上传"));
+        }
+        let max_slice = out.len().min(64 * 1024);
+        let n = self.inner.read(&mut out[..max_slice])?;
+        if n > 0 {
+            self.sent_in_chunk = self.sent_in_chunk.saturating_add(n as u64);
+            let now = Instant::now();
+            let elapsed = now.duration_since(self.last_report_at);
+            if elapsed >= Duration::from_millis(120)
+                || self.sent_in_chunk.saturating_sub(self.last_report_bytes) >= 256 * 1024
+            {
+                let delta = self.sent_in_chunk.saturating_sub(self.last_report_bytes);
+                let bps = if elapsed.as_secs_f64() > 0.001 {
+                    (delta as f64 / elapsed.as_secs_f64()) as u64
+                } else {
+                    0
+                };
+                self.last_report_bytes = self.sent_in_chunk;
+                self.last_report_at = now;
+                let total_done = self.base_offset.saturating_add(self.sent_in_chunk);
+                self.store.update(&self.upload_id, |u| {
+                    u.phase = HubDriveUploadPhase::Uploading;
+                    u.transferred = total_done.min(u.total_size);
+                    if bps > 0 {
+                        u.bytes_per_sec = if u.bytes_per_sec == 0 {
+                            bps
+                        } else {
+                            (u.bytes_per_sec * 3 + bps) / 4
+                        };
+                    }
+                });
+            }
+        }
+        Ok(n)
+    }
+}
 
 fn drive_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
@@ -192,6 +350,27 @@ pub(crate) fn delete_node(
     Ok(())
 }
 
+pub(crate) fn delete_by_attachment(
+    server: &str,
+    token: &str,
+    room_id: &str,
+    attachment_id: &str,
+    seq: Option<i64>,
+) -> Result<usize, String> {
+    let v = post_json(
+        server,
+        token,
+        "drive/delete-by-attachment",
+        json!({
+            "room_id": room_id,
+            "attachment_id": attachment_id,
+            "seq": seq,
+            "permanent": false,
+        }),
+    )?;
+    Ok(v["deleted_drive_nodes"].as_u64().unwrap_or(0) as usize)
+}
+
 pub(crate) fn restore_node(
     server: &str,
     token: &str,
@@ -244,13 +423,22 @@ pub(crate) fn share_to_chat(
     Ok(v["attachment_id"].as_str().unwrap_or("").to_owned())
 }
 
-fn sha256_file_streaming(path: &Path) -> Result<(String, u64), String> {
+fn sha256_file_streaming(
+    path: &Path,
+    tracker: Option<(&DriveUploadStore, &str, &Arc<AtomicBool>)>,
+) -> Result<(String, u64), String> {
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("无法读取文件 {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut total: u64 = 0;
+    let mut last_report = Instant::now();
     loop {
+        if let Some((_, _, cancel)) = tracker
+            && cancel.load(Ordering::Acquire)
+        {
+            return Err("已取消上传".to_owned());
+        }
         let n = file
             .read(&mut buf)
             .map_err(|e| format!("读取文件失败：{e}"))?;
@@ -259,6 +447,20 @@ fn sha256_file_streaming(path: &Path) -> Result<(String, u64), String> {
         }
         hasher.update(&buf[..n]);
         total = total.saturating_add(n as u64);
+        if let Some((store, uid, _)) = tracker
+            && last_report.elapsed() >= Duration::from_millis(120)
+        {
+            last_report = Instant::now();
+            store.update(uid, |u| {
+                u.phase = HubDriveUploadPhase::Hashing;
+                u.transferred = total.min(u.total_size);
+            });
+        }
+    }
+    if let Some((store, uid, _)) = tracker {
+        store.update(uid, |u| {
+            u.transferred = total.min(u.total_size);
+        });
     }
     let hex: String = hasher
         .finalize()
@@ -269,22 +471,28 @@ fn sha256_file_streaming(path: &Path) -> Result<(String, u64), String> {
 }
 
 /// Upload a local file via SHA-256 instant-upload (`秒传`) or 8 MiB resumable chunks,
-/// returning `(node_id, status_message, instant)`.
+/// returning `(node_id, status_message, instant)` while optionally streaming progress to `tracker`.
 pub(crate) fn upload_file_chunked_meta(
     server: &str,
     token: &str,
     room_id: &str,
     parent_id: &str,
     path: &Path,
+    tracker: Option<(&DriveUploadStore, &str, &Arc<AtomicBool>)>,
 ) -> Result<(String, String, bool), String> {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file.bin")
         .to_owned();
-    let (sha_hex, total_size) = sha256_file_streaming(path)?;
+    let (sha_hex, total_size) = sha256_file_streaming(path, tracker)?;
     if total_size == 0 {
         return Err(format!("跳过空文件：{name}"));
+    }
+    if let Some((_, _, cancel)) = tracker
+        && cancel.load(Ordering::Acquire)
+    {
+        return Err("已取消上传".to_owned());
     }
     let init = post_json(
         server,
@@ -301,6 +509,14 @@ pub(crate) fn upload_file_chunked_meta(
     )?;
     if init["instant"].as_bool().unwrap_or(false) {
         let node_id = init["node"]["id"].as_str().unwrap_or("").to_owned();
+        if let Some((store, uid, _)) = tracker {
+            store.update(uid, |u| {
+                u.phase = HubDriveUploadPhase::Finalizing;
+                u.transferred = total_size;
+                u.bytes_per_sec = 0;
+                u.instant = true;
+            });
+        }
         return Ok((node_id, format!("秒传完成：{name}"), true));
     }
     let upload_id = init["upload_id"]
@@ -314,10 +530,24 @@ pub(crate) fn upload_file_chunked_meta(
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("打开上传文件失败：{e}"))?;
     let mut offset: u64 = init["uploaded_bytes"].as_u64().unwrap_or(0);
+    let resumed = init["resumed"].as_bool().unwrap_or(false) && offset > 0;
     let mut buf = vec![0u8; chunk_size];
     let mut final_node_id = String::new();
 
+    if let Some((store, uid, _)) = tracker {
+        store.update(uid, |u| {
+            u.phase = HubDriveUploadPhase::Uploading;
+            u.resumed = resumed;
+            u.transferred = offset.min(total_size);
+        });
+    }
+
     while offset < total_size {
+        if let Some((_, _, cancel)) = tracker
+            && cancel.load(Ordering::Acquire)
+        {
+            return Err("已取消上传".to_owned());
+        }
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| format!("文件定位失败：{e}"))?;
         let want = ((total_size - offset) as usize).min(chunk_size);
@@ -337,12 +567,32 @@ pub(crate) fn upload_file_chunked_meta(
         let chunk_url = format!("{}/drive/uploads/{upload_id}/chunk", api_base(server));
         let mut attempts = 0;
         loop {
+            if let Some((_, _, cancel)) = tracker
+                && cancel.load(Ordering::Acquire)
+            {
+                return Err("已取消上传".to_owned());
+            }
             attempts += 1;
+            let body = if let Some((store, uid, cancel)) = tracker {
+                let reader = ChunkProgressReader {
+                    inner: Cursor::new(buf[..filled].to_vec()),
+                    base_offset: offset,
+                    sent_in_chunk: 0,
+                    last_report_bytes: 0,
+                    last_report_at: Instant::now(),
+                    store: store.clone(),
+                    upload_id: uid.to_owned(),
+                    cancel: Arc::clone(cancel),
+                };
+                reqwest::blocking::Body::sized(reader, filled as u64)
+            } else {
+                reqwest::blocking::Body::from(buf[..filled].to_vec())
+            };
             let res = client
                 .put(&chunk_url)
                 .bearer_auth(token)
                 .header("X-Hub-Offset", offset.to_string())
-                .body(buf[..filled].to_vec())
+                .body(body)
                 .send();
             match res {
                 Ok(resp) if resp.status().is_success() => {
@@ -353,9 +603,15 @@ pub(crate) fn upload_file_chunked_meta(
                         final_node_id = nid.to_owned();
                     }
                     offset = offset.saturating_add(filled as u64);
+                    if let Some((store, uid, _)) = tracker {
+                        store.update(uid, |u| {
+                            u.transferred = offset.min(total_size);
+                        });
+                    }
                     break;
                 }
                 Ok(resp) if attempts < 3 && (resp.status().is_server_error() || resp.status().as_u16() == 409) => {
+                    std::thread::sleep(Duration::from_millis(400 * attempts as u64));
                     // Re-sync offset from server before retrying
                     if let Ok(st_resp) = client
                         .get(format!("{}/drive/uploads/{upload_id}", api_base(server)))
@@ -369,10 +625,34 @@ pub(crate) fn upload_file_chunked_meta(
                     }
                 }
                 Ok(resp) => return Err(parse_error(resp)),
-                Err(_) if attempts < 3 => continue,
+                Err(_) if tracker.is_some_and(|(_, _, c)| c.load(Ordering::Acquire)) => {
+                    return Err("已取消上传".to_owned());
+                }
+                Err(_) if attempts < 3 => {
+                    std::thread::sleep(Duration::from_millis(500 * attempts as u64));
+                    if let Ok(st_resp) = client
+                        .get(format!("{}/drive/uploads/{upload_id}", api_base(server)))
+                        .bearer_auth(token)
+                        .send()
+                        && let Ok(st_val) = st_resp.json::<Value>()
+                        && let Some(srv_off) = st_val["uploaded_bytes"].as_u64()
+                        && srv_off != offset
+                    {
+                        offset = srv_off;
+                        break;
+                    }
+                    continue;
+                }
                 Err(e) => return Err(format!("上传分片中断：{e}")),
             }
         }
+    }
+    if let Some((store, uid, _)) = tracker {
+        store.update(uid, |u| {
+            u.phase = HubDriveUploadPhase::Finalizing;
+            u.transferred = total_size;
+            u.bytes_per_sec = 0;
+        });
     }
     Ok((final_node_id, format!("已上传：{name}"), false))
 }
@@ -385,20 +665,30 @@ pub(crate) fn upload_file_chunked(
     parent_id: &str,
     path: &Path,
 ) -> Result<String, String> {
-    upload_file_chunked_meta(server, token, room_id, parent_id, path).map(|(_, msg, _)| msg)
+    upload_file_chunked_meta(server, token, room_id, parent_id, path, None).map(|(_, msg, _)| msg)
 }
 
 /// Upload a file directly to a room's cloud drive (8 MiB chunks + SHA-256 instant-upload)
-/// and zero-copy share it into the room's chat timeline (ideal for large files in personal private drive).
-pub(crate) fn upload_file_chunked_and_share(
+/// with live progress tracking, and zero-copy share it into the room's chat timeline.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn upload_file_chunked_and_share_tracked(
+    store: &DriveUploadStore,
+    upload_id: &str,
+    cancel: &Arc<AtomicBool>,
     server: &str,
     token: &str,
     room_id: &str,
     parent_id: &str,
     path: &Path,
 ) -> Result<(String, String, bool), String> {
-    let (node_id, msg, instant) =
-        upload_file_chunked_meta(server, token, room_id, parent_id, path)?;
+    let (node_id, msg, instant) = upload_file_chunked_meta(
+        server,
+        token,
+        room_id,
+        parent_id,
+        path,
+        Some((store, upload_id, cancel)),
+    )?;
     if node_id.is_empty() {
         return Err("文件已上传到云盘，但服务端未返回文件编号".to_owned());
     }
@@ -425,27 +715,62 @@ pub(crate) fn download_drive_file(
         api_base(server),
         urlencoding::encode(node_id)
     );
-    let mut resp = drive_client(600)?
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .map_err(|e| format!("下载云盘文件失败：{e}"))?;
-    if !resp.status().is_success() {
-        return Err(parse_error(resp));
+    let part_name = format!(
+        "{}.qapart",
+        dest.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("download.bin")
+    );
+    let tmp = dest.with_file_name(part_name);
+    let client = drive_client(600)?;
+
+    for attempt in 0..2 {
+        let existing_len = std::fs::metadata(&tmp)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let mut req = client.get(&url).bearer_auth(token);
+        if existing_len > 0 {
+            req = req.header("Range", format!("bytes={existing_len}-"));
+        }
+        let mut resp = req
+            .send()
+            .map_err(|e| format!("下载云盘文件失败：{e}"))?;
+        let status = resp.status();
+        if status.as_u16() == 416 && existing_len > 0 && attempt == 0 {
+            // Existing `.qapart` exceeded or didn't match remote length; reset and download cleanly.
+            let _ = std::fs::remove_file(&tmp);
+            continue;
+        }
+        if !status.is_success() {
+            return Err(parse_error(resp));
+        }
+        let resuming = status.as_u16() == 206 && existing_len > 0;
+        let mut out = if resuming {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&tmp)
+                .map_err(|e| format!("打开续传临时文件失败：{e}"))?;
+            f.set_len(existing_len)
+                .map_err(|e| format!("定位续传临时文件失败：{e}"))?;
+            f.seek(SeekFrom::Start(existing_len))
+                .map_err(|e| format!("定位续传临时文件失败：{e}"))?;
+            f
+        } else {
+            std::fs::File::create(&tmp).map_err(|e| format!("创建目标文件失败：{e}"))?
+        };
+        // Keep `.qapart` intact on mid-stream interruption so the next download resumes via HTTP Range.
+        std::io::copy(&mut resp, &mut out).map_err(|e| format!("下载中断（已保留断点，重试可续传）：{e}"))?;
+        out.flush().ok();
+        drop(out);
+        if dest.exists() {
+            let _ = std::fs::remove_file(dest);
+        }
+        std::fs::rename(&tmp, dest).map_err(|e| format!("保存文件失败：{e}"))?;
+        return Ok(dest.to_path_buf());
     }
-    let tmp = dest.with_extension("qapart");
-    let mut out = std::fs::File::create(&tmp).map_err(|e| format!("创建目标文件失败：{e}"))?;
-    std::io::copy(&mut resp, &mut out).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("写入下载文件失败：{e}")
-    })?;
-    out.flush().ok();
-    drop(out);
-    if dest.exists() {
-        let _ = std::fs::remove_file(dest);
-    }
-    std::fs::rename(&tmp, dest).map_err(|e| format!("保存文件失败：{e}"))?;
-    Ok(dest.to_path_buf())
+    Err("下载云盘文件失败：断点校验重试次数已用尽".to_owned())
 }
 
 fn ensure_remote_folder_path(
@@ -583,4 +908,67 @@ pub(crate) fn sync_local_folders_to_room(
     Ok(format!(
         "目录同步完成：新上传 {uploaded} 个文件，跳过已存在 {skipped} 个"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    #[test]
+    fn hub_drive_download_resumes_partial_file_via_http_range() {
+        let payload: Vec<u8> = (0u8..=255u8).collect();
+        let payload_srv = payload.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let srv = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut range_start: Option<usize> = None;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(rest) = lower.strip_prefix("range: bytes=")
+                    && let Some(start_str) = rest.trim().strip_suffix('-')
+                {
+                    range_start = start_str.parse::<usize>().ok();
+                }
+            }
+            let start = range_start.expect("expected Range header from resumable download");
+            assert_eq!(start, 100);
+            let slice = &payload_srv[start..];
+            let resp_head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                slice.len(),
+                start,
+                payload_srv.len() - 1,
+                payload_srv.len()
+            );
+            stream.write_all(resp_head.as_bytes()).unwrap();
+            stream.write_all(slice).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "qa_hub_drive_range_resume_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join("sample.bin");
+        let part = dir.join("sample.bin.qapart");
+        std::fs::write(&part, &payload[..100]).unwrap();
+
+        let out = download_drive_file(&format!("http://{addr}"), "tok", "fil_1", &dest).unwrap();
+        assert_eq!(out, dest);
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        assert!(!part.exists());
+
+        srv.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

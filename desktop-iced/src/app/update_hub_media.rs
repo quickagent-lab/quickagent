@@ -334,7 +334,7 @@ impl QuickAgentApp {
                                 .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"]);
                         } else if is_private_drive {
                             dlg = dlg.set_title(
-                                "选择要上传到私密云盘的文件（可多选，大文件自动分片断点续传至云盘）",
+                                "选择文件添加到待发送区（可多选，发送后自动上传到私密云盘）",
                             );
                         } else {
                             dlg = dlg.set_title("选择视频/音频/文件添加到待发送区（可多选，≤20 MB 离线存，>20 MB 自动闪传）");
@@ -397,26 +397,32 @@ impl QuickAgentApp {
 
                 // Large file (> 20 MiB):
                 // - In personal private cloud drive: upload directly via 8 MiB chunked resumable
-                //   cloud drive upload (+ SHA-256 instant-upload) and zero-copy share into chat,
-                //   NEVER wait for a nonexistent peer to accept a live flash transfer!
+                //   cloud drive upload (+ SHA-256 instant-upload) with an in-chat progress bubble,
+                //   never cluttering the composer and never waiting for a peer!
                 // - In DM / multi-person group chat: switch to zero-disk live streaming relay.
                 if size > OFFLINE_ATTACHMENT_LIMIT && (is_private_drive || !force_image) {
                     if is_private_drive {
-                        self.hub.uploading = true;
-                        self.hub.error.clear();
-                        self.hub.notice = format!(
-                            "正在上传「{file_name}」（{}）到私密云盘（支持秒传与 8 MiB 分片续传）…",
-                            crate::views::hub_media::format_bytes(size)
+                        let (upload_id, cancel) = self.register_private_drive_upload(
+                            &room_id,
+                            &file_name,
+                            path.clone(),
+                            size,
+                            HubDriveUploadPhase::Hashing,
                         );
+                        let store = self.hub.drive_upload_store.clone();
                         let srv = dev.server;
                         let tok = dev.token;
                         let rid = room_id.clone();
                         let local_path = path.clone();
                         let fname = file_name.clone();
+                        let uid = upload_id.clone();
                         return Task::perform(
                             async move {
                                 tokio::task::spawn_blocking(move || {
-                                    crate::kernel::hub_drive::upload_file_chunked_and_share(
+                                    crate::kernel::hub_drive::upload_file_chunked_and_share_tracked(
+                                        &store,
+                                        &uid,
+                                        &cancel,
                                         &srv,
                                         &tok,
                                         &rid,
@@ -429,6 +435,7 @@ impl QuickAgentApp {
                             },
                             move |result| {
                                 Message::Hub(A::DriveChatFileUploaded {
+                                    upload_id,
                                     room_id,
                                     name: fname,
                                     local_path,
@@ -458,9 +465,21 @@ impl QuickAgentApp {
                     );
                 }
 
-                self.hub.uploading = true;
-                self.hub.error.clear();
-                self.hub.notice = format!("正在上传 {file_name}…");
+                let drive_upload_id = if is_private_drive {
+                    let (uid, _) = self.register_private_drive_upload(
+                        &room_id,
+                        &file_name,
+                        path.clone(),
+                        size,
+                        HubDriveUploadPhase::Uploading,
+                    );
+                    Some(uid)
+                } else {
+                    self.hub.uploading = true;
+                    self.hub.error.clear();
+                    self.hub.notice = format!("正在上传 {file_name}…");
+                    None
+                };
                 let srv = dev.server;
                 let tok = dev.token;
                 let rid = room_id.clone();
@@ -471,6 +490,7 @@ impl QuickAgentApp {
                         Message::Hub(A::AttachmentUploaded {
                             room_id,
                             local_path,
+                            drive_upload_id,
                             result,
                         })
                     },
@@ -578,12 +598,25 @@ impl QuickAgentApp {
             A::AttachmentUploaded {
                 room_id,
                 local_path,
+                drive_upload_id,
                 result,
             } => {
-                self.hub.uploading = false;
+                if drive_upload_id.is_none() {
+                    self.hub.uploading = false;
+                }
                 match result {
                     Ok(meta) => {
-                        self.hub.notice.clear();
+                        if let Some(uid) = drive_upload_id {
+                            self.hub.drive_upload_store.update(&uid, |u| {
+                                u.phase = HubDriveUploadPhase::Done;
+                                u.transferred = u.total_size;
+                                u.bytes_per_sec = 0;
+                                u.attachment_id = Some(meta.id.clone());
+                            });
+                            self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                        } else {
+                            self.hub.notice.clear();
+                        }
                         let cached = cache_uploaded_local_file(&meta.id, &meta.name, &local_path);
                         self.hub.media_cache.insert(meta.id.clone(), cached);
                         let kind = if meta.is_image { "image" } else { "file" };
@@ -601,8 +634,16 @@ impl QuickAgentApp {
                         ])
                     }
                     Err(err) => {
-                        self.hub.notice.clear();
-                        self.hub.error = err;
+                        if let Some(uid) = drive_upload_id {
+                            self.hub.drive_upload_store.update(&uid, |u| {
+                                u.phase = HubDriveUploadPhase::Failed(err);
+                                u.bytes_per_sec = 0;
+                            });
+                            self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                        } else {
+                            self.hub.notice.clear();
+                            self.hub.error = err;
+                        }
                         Task::none()
                     }
                 }

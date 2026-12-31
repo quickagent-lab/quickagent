@@ -260,11 +260,28 @@ pub(crate) fn view_msg_context_menu(h: &Hub, p: Palette) -> Option<Element<'_, M
         items = items.push(menu_item("撤回消息", UiIcon::Close, coral, A::RecallMsg(seq)));
     }
 
+    let is_private_drive = h
+        .rooms
+        .iter()
+        .find(|r| r.id == mail.room_id)
+        .is_some_and(|r| r.is_personal_drive());
+    let has_drive_media = matches!(
+        mail.kind.as_str(),
+        "image" | "file" | "video" | "audio" | "voice"
+    );
+    let (delete_label, delete_icon, delete_color) = if is_private_drive && has_drive_media {
+        ("删除（同步删云盘）", UiIcon::Trash, coral)
+    } else if is_private_drive {
+        ("删除消息", UiIcon::Trash, coral)
+    } else {
+        ("本地删除", UiIcon::Close, rgba(p.ink_3))
+    };
+
     items = items
         .push(menu_item(
-            "本地删除",
-            UiIcon::Close,
-            rgba(p.ink_3),
+            delete_label,
+            delete_icon,
+            delete_color,
             A::DeleteMsgLocal(seq),
         ))
         .push(hairline_h(p))
@@ -841,38 +858,114 @@ pub(crate) fn view_composer_reply_bar<'a>(
     )
 }
 
-/// Live drop-zone banner shown above the Hub composer while dragging files over the window.
-pub(crate) fn view_drag_drop_banner<'a>(h: &'a Hub, p: Palette) -> Option<Element<'a, Message>> {
-    if !h.file_drag_hover {
-        return None;
-    }
+/// Drop-zone highlight rendered directly INSIDE the bottom Hub composer box
+/// (overlaid inside the input box itself — zero layout shift, not over the top message list).
+pub(crate) fn view_composer_drop_overlay<'a>(
+    room: &'a crate::state::HubRoom,
+    p: Palette,
+) -> Element<'a, Message> {
+    let dark = p.bg_paper.r < 0.25;
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
-    Some(
+    let ink3 = rgba(p.ink_3);
+    let is_private_drive = room.is_personal_drive();
+
+    let title = if is_private_drive {
+        "松开鼠标添加到待发送区，按 Enter 或点「发送」上传到私密云盘"
+    } else {
+        "松开鼠标添加到待发送区，按 Enter 或点「发送」发出"
+    };
+    let subtitle = if is_private_drive {
+        "支持大文件 8 MiB 分片断点续传与秒传"
+    } else {
+        "支持图片 / 视频 / 音频 / 任意文件"
+    };
+
+    let fill_bg = if dark {
+        Color::from_rgba(0.11, 0.19, 0.16, 0.92)
+    } else {
+        Color::from_rgba(0.92, 0.98, 0.95, 0.94)
+    };
+
+    container(
         container(
             row![
-                text("松开鼠标添加到待发送区（支持视频 / 图片 / 音频 / 任意文件，确认后再发送）")
-                    .size(12.2)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
+                container(ui_icon(UiIcon::CloudCheck, 18.0, brand))
+                    .width(Length::Fixed(34.0))
+                    .height(Length::Fixed(34.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(p.brand_mist, 999.0.into())),
+                column![
+                    text(title)
+                        .size(12.8)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                    text(subtitle)
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(2),
             ]
+            .spacing(10)
             .align_y(Alignment::Center),
         )
-        .padding([10, 18])
         .width(Length::Fill)
+        .height(Length::Fill)
         .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_| container::Style {
-            background: Some(p.brand_mist.into()),
+            background: Some(fill_bg.into()),
             border: Border {
                 color: brand,
-                width: 1.5,
-                radius: 8.0.into(),
+                width: 1.8,
+                radius: 10.0.into(),
             },
             ..Default::default()
-        })
-        .into(),
+        }),
     )
+    .padding(Padding::from([8, 14]))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// Shared colorful file-type icon used consistently across staged chips, in-chat uploading
+/// progress bubbles, and completed chat file cards.
+pub(crate) fn hub_file_type_icon<'a>(name: &str, size: f32) -> Element<'a, Message> {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .filter(|e| *e != name)
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let icon_el: Element<'a, Message> = match ext.as_str() {
+        "ppt" | "pptx" | "odp" => crate::icons::material_studio_icon("ppt", size),
+        "doc" | "docx" | "odt" | "rtf" => crate::icons::material_studio_icon("word", size),
+        "xls" | "xlsx" | "csv" | "ods" => crate::icons::material_studio_icon("excel", size),
+        "pdf" => crate::icons::material_studio_icon("pdf", size),
+        "md" | "markdown" | "mdx" => crate::icons::material_studio_icon("markdown", size),
+        "qdesign" | "svg" => crate::icons::material_studio_icon("design", size),
+        "glb" | "gltf" | "obj" | "stl" | "fbx" => {
+            crate::icons::material_studio_icon("studio3d", size)
+        }
+        "dcm" | "dicom" | "nii" => crate::icons::material_studio_icon("medical", size),
+        "sql" | "db" | "sqlite" | "sqlite3" => {
+            crate::icons::material_studio_icon("database", size)
+        }
+        "nes" | "gba" | "gb" | "gbc" => crate::icons::material_studio_icon("nes", size),
+        _ => crate::icons::material_file_icon(name, (size * 0.88).round()),
+    };
+
+    container(icon_el)
+        .width(Length::Fixed(size + 2.0))
+        .height(Length::Fixed(size + 2.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// Reuse QuickAgent's own 2.5D clay Studio icons for Office/Design/3D/Medical/DB/NES files,
@@ -893,33 +986,7 @@ fn staged_file_type_tile<'a>(
         .into();
     }
 
-    let ext = item
-        .path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let icon_el: Element<'a, Message> = match ext.as_str() {
-        "ppt" | "pptx" | "odp" => crate::icons::material_studio_icon("ppt", 32.0),
-        "doc" | "docx" | "odt" | "rtf" => crate::icons::material_studio_icon("word", 32.0),
-        "xls" | "xlsx" | "csv" | "ods" => crate::icons::material_studio_icon("excel", 32.0),
-        "pdf" => crate::icons::material_studio_icon("pdf", 32.0),
-        "md" | "markdown" | "mdx" => crate::icons::material_studio_icon("markdown", 32.0),
-        "qdesign" | "svg" => crate::icons::material_studio_icon("design", 32.0),
-        "glb" | "gltf" | "obj" | "stl" | "fbx" => crate::icons::material_studio_icon("studio3d", 32.0),
-        "dcm" | "dicom" | "nii" => crate::icons::material_studio_icon("medical", 32.0),
-        "sql" | "db" | "sqlite" | "sqlite3" => crate::icons::material_studio_icon("database", 32.0),
-        "nes" | "gba" | "gb" | "gbc" => crate::icons::material_studio_icon("nes", 32.0),
-        _ => crate::icons::material_file_icon(&item.name, 28.0),
-    };
-
-    container(icon_el)
-        .width(Length::Fixed(34.0))
-        .height(Length::Fixed(34.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .into()
+    hub_file_type_icon(&item.name, 32.0)
 }
 
 /// Inline staged file cards displayed directly inside the Hub composer input area
@@ -935,9 +1002,14 @@ pub(crate) fn view_staged_files_bar<'a>(h: &'a Hub, p: Palette) -> Option<Elemen
     let dark = p.bg_paper.r < 0.25;
     let ready = !h.busy && !h.uploading;
 
+    let is_private_drive = h
+        .rooms
+        .iter()
+        .find(|r| r.id == h.selected)
+        .is_some_and(|r| r.is_personal_drive());
     let mut chips = row![].spacing(8).align_y(Alignment::Center);
     for (idx, item) in h.staged_files.iter().take(8).enumerate() {
-        let size_line = if item.size > 20 * 1024 * 1024 {
+        let size_line = if item.size > 20 * 1024 * 1024 && !is_private_drive {
             format!("{} · 闪传", format_bytes(item.size))
         } else {
             format_bytes(item.size)

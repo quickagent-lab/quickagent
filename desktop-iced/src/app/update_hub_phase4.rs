@@ -171,6 +171,12 @@ impl QuickAgentApp {
             return None;
         }
         let dev = self.hub.device.clone()?;
+        let is_private_drive = self
+            .hub
+            .rooms
+            .iter()
+            .find(|r| r.id == room_id)
+            .is_some_and(|r| r.is_personal_drive());
         let file_name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -179,9 +185,21 @@ impl QuickAgentApp {
             .to_owned();
 
         if is_video_ext(path) {
-            self.hub.uploading = true;
-            self.hub.error.clear();
-            self.hub.notice = format!("正在分析封面并上传视频 {file_name}…");
+            let drive_upload_id = if is_private_drive {
+                let (uid, _) = self.register_private_drive_upload(
+                    room_id,
+                    &file_name,
+                    path.to_path_buf(),
+                    size,
+                    HubDriveUploadPhase::Uploading,
+                );
+                Some(uid)
+            } else {
+                self.hub.uploading = true;
+                self.hub.error.clear();
+                self.hub.notice = format!("正在分析封面并上传视频 {file_name}…");
+                None
+            };
             let rid = room_id.to_owned();
             let p_owned = path.to_path_buf();
             let cache_dir = desktop_data_dir().join("hub-cache");
@@ -207,9 +225,9 @@ impl QuickAgentApp {
                     }
                     let p_local = p_owned.clone();
                     let result = upload_attachment(dev.server, dev.token, rid.clone(), p_owned).await;
-                    (rid, file_name, size, meta.duration_ms, meta.width, meta.height, thumb_id, p_local, result)
+                    (rid, file_name, size, meta.duration_ms, meta.width, meta.height, thumb_id, p_local, drive_upload_id, result)
                 },
-                |(room_id, name, size, duration_ms, width, height, thumb_id, local_path, result)| {
+                |(room_id, name, size, duration_ms, width, height, thumb_id, local_path, drive_upload_id, result)| {
                     Message::Hub(A::VideoUploaded {
                         room_id,
                         name,
@@ -219,6 +237,7 @@ impl QuickAgentApp {
                         height,
                         thumb_id,
                         local_path,
+                        drive_upload_id,
                         result,
                     })
                 },
@@ -226,9 +245,21 @@ impl QuickAgentApp {
         }
 
         if is_audio_ext(path) {
-            self.hub.uploading = true;
-            self.hub.error.clear();
-            self.hub.notice = format!("正在提取波形并上传音频 {file_name}…");
+            let drive_upload_id = if is_private_drive {
+                let (uid, _) = self.register_private_drive_upload(
+                    room_id,
+                    &file_name,
+                    path.to_path_buf(),
+                    size,
+                    HubDriveUploadPhase::Uploading,
+                );
+                Some(uid)
+            } else {
+                self.hub.uploading = true;
+                self.hub.error.clear();
+                self.hub.notice = format!("正在提取波形并上传音频 {file_name}…");
+                None
+            };
             let rid = room_id.to_owned();
             let p_owned = path.to_path_buf();
             return Some(Task::perform(
@@ -239,9 +270,9 @@ impl QuickAgentApp {
                         .unwrap_or_default();
                     let p_local = p_owned.clone();
                     let result = upload_attachment(dev.server, dev.token, rid.clone(), p_owned).await;
-                    (rid, file_name, size, meta.duration_ms, meta.peaks, p_local, result)
+                    (rid, file_name, size, meta.duration_ms, meta.peaks, p_local, drive_upload_id, result)
                 },
-                |(room_id, name, size, duration_ms, peaks, local_path, result)| {
+                |(room_id, name, size, duration_ms, peaks, local_path, drive_upload_id, result)| {
                     Message::Hub(A::AudioUploaded {
                         room_id,
                         name,
@@ -249,6 +280,7 @@ impl QuickAgentApp {
                         duration_ms,
                         peaks,
                         local_path,
+                        drive_upload_id,
                         result,
                     })
                 },
@@ -375,12 +407,25 @@ impl QuickAgentApp {
                 height,
                 thumb_id,
                 local_path,
+                drive_upload_id,
                 result,
             } => {
-                self.hub.uploading = false;
+                if drive_upload_id.is_none() {
+                    self.hub.uploading = false;
+                }
                 match result {
                     Ok(meta) => {
-                        self.hub.notice.clear();
+                        if let Some(uid) = drive_upload_id {
+                            self.hub.drive_upload_store.update(&uid, |u| {
+                                u.phase = HubDriveUploadPhase::Done;
+                                u.transferred = u.total_size;
+                                u.bytes_per_sec = 0;
+                                u.attachment_id = Some(meta.id.clone());
+                            });
+                            self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                        } else {
+                            self.hub.notice.clear();
+                        }
                         let cached = super::update_hub_media::cache_uploaded_local_file(
                             &meta.id,
                             &name,
@@ -411,8 +456,17 @@ impl QuickAgentApp {
                         ])
                     }
                     Err(e) => {
-                        self.hub.notice.clear();
-                        self.notify_toast(e, true)
+                        if let Some(uid) = drive_upload_id {
+                            self.hub.drive_upload_store.update(&uid, |u| {
+                                u.phase = HubDriveUploadPhase::Failed(e);
+                                u.bytes_per_sec = 0;
+                            });
+                            self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                            Task::none()
+                        } else {
+                            self.hub.notice.clear();
+                            self.notify_toast(e, true)
+                        }
                     }
                 }
             }
@@ -423,12 +477,25 @@ impl QuickAgentApp {
                 duration_ms,
                 peaks,
                 local_path,
+                drive_upload_id,
                 result,
             } => {
-                self.hub.uploading = false;
+                if drive_upload_id.is_none() {
+                    self.hub.uploading = false;
+                }
                 match result {
                     Ok(meta) => {
-                        self.hub.notice.clear();
+                        if let Some(uid) = drive_upload_id {
+                            self.hub.drive_upload_store.update(&uid, |u| {
+                                u.phase = HubDriveUploadPhase::Done;
+                                u.transferred = u.total_size;
+                                u.bytes_per_sec = 0;
+                                u.attachment_id = Some(meta.id.clone());
+                            });
+                            self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                        } else {
+                            self.hub.notice.clear();
+                        }
                         let cached = super::update_hub_media::cache_uploaded_local_file(
                             &meta.id,
                             &name,
@@ -457,8 +524,17 @@ impl QuickAgentApp {
                         ])
                     }
                     Err(e) => {
-                        self.hub.notice.clear();
-                        self.notify_toast(e, true)
+                        if let Some(uid) = drive_upload_id {
+                            self.hub.drive_upload_store.update(&uid, |u| {
+                                u.phase = HubDriveUploadPhase::Failed(e);
+                                u.bytes_per_sec = 0;
+                            });
+                            self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                            Task::none()
+                        } else {
+                            self.hub.notice.clear();
+                            self.notify_toast(e, true)
+                        }
                     }
                 }
             }

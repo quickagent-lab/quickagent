@@ -855,6 +855,12 @@ impl QuickAgentApp {
                     .map(|_| Message::Hub(HubAction::LiveFilePoll)),
             );
         }
+        if self.hub.drive_upload_store.has_active() {
+            subscriptions.push(
+                time::every(Duration::from_millis(160))
+                    .map(|_| Message::Hub(HubAction::DriveUploadPoll)),
+            );
+        }
         if self.hub.media_player.is_some()
             || self.hub.voice_player.is_some()
             || self.hub.voice_recorder.is_some()

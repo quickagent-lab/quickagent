@@ -346,26 +346,7 @@ pub fn view_media_message<'a>(
         } else {
             "下载并打开"
         };
-        let ext = meta
-            .name
-            .rsplit('.')
-            .next()
-            .filter(|e| e.len() <= 6 && *e != meta.name)
-            .unwrap_or("FILE")
-            .to_ascii_uppercase();
-
-        let badge = container(
-            text(ext)
-                .size(10.0)
-                .font(semibold_font())
-                .wrapping(text::Wrapping::None)
-                .color(brand_deep),
-        )
-        .width(Length::Fixed(40.0))
-        .height(Length::Fixed(40.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| flat_surface(p.brand_mist, 10.0.into()));
+        let badge = crate::views::hub_msg_menu::hub_file_type_icon(&meta.name, 34.0);
 
         let card = container(
             row![

@@ -368,6 +368,35 @@ impl GoogleDriveBackend {
         Err(error(StatusCode::BAD_GATEWAY, "云盘分片写入失败"))
     }
 
+    /// Query the confirmed byte offset of an existing Google Drive Resumable Upload session
+    /// (`PUT` with `Content-Range: bytes */<total_len>`). Returns `None` if expired or invalid.
+    pub(super) async fn query_resumable_offset(
+        &self,
+        upload_uri: &str,
+        total_len: u64,
+    ) -> Option<u64> {
+        let resp = self
+            .client
+            .put(upload_uri)
+            .header(header::CONTENT_LENGTH, "0")
+            .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .ok()?;
+        if resp.status().as_u16() != 308 {
+            return None;
+        }
+        let Some(range_hdr) = resp.headers().get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+            return Some(0);
+        };
+        // Format: `bytes=0-8388607`
+        let end_str = range_hdr.strip_prefix("bytes=0-")?;
+        let end_byte: u64 = end_str.trim().parse().ok()?;
+        let next = end_byte.saturating_add(1);
+        (next < total_len).then_some(next)
+    }
+
     /// Persist a small file (`<= 2 MiB`) into local LRU hot-cache and trim excess entries asynchronously.
     pub(super) async fn store_hot_cache_from_tmp(&self, tmp: &Path, sha256_hex: &str) {
         let dest = self.cache_path(sha256_hex);

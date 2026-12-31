@@ -163,6 +163,10 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/drive/rename", post(drive::rename))
         .route("/drive/move", post(drive::move_node))
         .route("/drive/delete", post(drive::delete_node))
+        .route(
+            "/drive/delete-by-attachment",
+            post(drive::delete_by_attachment),
+        )
         .route("/drive/restore", post(drive::restore_node))
         .route("/drive/save-attachment", post(drive::save_attachment))
         .route("/drive/share-to-chat", post(drive::share_to_chat))

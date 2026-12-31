@@ -140,6 +140,37 @@ impl QuickAgentApp {
         )
     }
 
+    pub(super) fn register_private_drive_upload(
+        &mut self,
+        room_id: &str,
+        name: &str,
+        local_path: PathBuf,
+        total_size: u64,
+        phase: HubDriveUploadPhase,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let id = format!("du-{}-{}", self.hub.serial_next(), now);
+        let cancel = self.hub.drive_upload_store.insert(HubDriveUpload {
+            id: id.clone(),
+            room_id: room_id.to_owned(),
+            name: name.to_owned(),
+            local_path,
+            total_size,
+            transferred: 0,
+            bytes_per_sec: 0,
+            phase,
+            created_at: now,
+            instant: false,
+            resumed: false,
+            attachment_id: None,
+        });
+        self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+        (id, cancel)
+    }
+
     pub(super) fn update_hub_drive(&mut self, action: A) -> Task<Message> {
         match action {
             A::CreatePrivateDrive => {
@@ -158,19 +189,17 @@ impl QuickAgentApp {
                     let already_selected = self.hub.selected == existing.id;
                     self.hub.select(existing.id.clone());
                     self.hub.error.clear();
+                    self.hub.notice.clear();
                     self.hub.read_selected(self.persist_ui_prefs);
                     if already_selected {
                         return self.update_hub_drive(A::OpenRoomDrive);
                     }
-                    self.hub.notice =
-                        format!("已切换到「{}」（仅自己可见，发文件直传云盘）", existing.name);
                     return Task::none();
                 }
                 if self.hub.drive.creating_private {
                     return Task::none();
                 }
                 self.hub.drive.creating_private = true;
-                self.hub.notice = "正在打开个人私密云盘…".into();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -185,15 +214,11 @@ impl QuickAgentApp {
             A::DrivePrivateRoomCreated(res) => {
                 self.hub.drive.creating_private = false;
                 match res {
-                    Ok((room_id, name, existing)) => {
+                    Ok((room_id, _name, _existing)) => {
                         self.hub.select(room_id);
                         self.hub.error.clear();
+                        self.hub.notice.clear();
                         self.hub.read_selected(self.persist_ui_prefs);
-                        self.hub.notice = if existing {
-                            format!("已打开「{name}」（仅自己可见，发文件直传云盘）")
-                        } else {
-                            format!("已创建「{name}」（仅自己可见，大文件支持直接分片上传至云盘）")
-                        };
                         self.hub.sync()
                     }
                     Err(e) => {
@@ -203,32 +228,73 @@ impl QuickAgentApp {
                 }
             }
             A::DriveChatFileUploaded {
+                upload_id,
                 room_id,
-                name,
+                name: _,
                 local_path,
                 result,
             } => {
-                self.hub.uploading = false;
                 match result {
-                    Ok((att_id, msg, _instant)) => {
+                    Ok((att_id, _msg, instant)) => {
                         if !att_id.is_empty() {
-                            self.hub.media_cache.insert(att_id, local_path);
+                            self.hub.media_cache.insert(att_id.clone(), local_path);
                         }
-                        self.hub.error.clear();
-                        self.hub.notice = msg.clone();
-                        let mut tasks = vec![self.hub.sync(), self.notify_toast(msg, false)];
+                        self.hub.drive_upload_store.update(&upload_id, |u| {
+                            u.phase = HubDriveUploadPhase::Done;
+                            u.transferred = u.total_size;
+                            u.bytes_per_sec = 0;
+                            u.instant = instant;
+                            u.attachment_id = (!att_id.is_empty()).then_some(att_id);
+                        });
+                        self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                        let mut tasks = vec![self.hub.sync()];
                         if self.hub.drive.open && self.hub.selected == room_id {
                             tasks.push(self.spawn_drive_refresh());
                         }
                         Task::batch(tasks)
                     }
                     Err(e) => {
-                        self.hub.notice.clear();
-                        let err = format!("{name} 上传私密云盘失败：{e}");
-                        self.hub.error = err.clone();
-                        self.notify_toast(err, true)
+                        if e.contains("已取消") {
+                            self.hub.drive_upload_store.remove(&upload_id);
+                        } else {
+                            self.hub.drive_upload_store.update(&upload_id, |u| {
+                                u.phase = HubDriveUploadPhase::Failed(e);
+                                u.bytes_per_sec = 0;
+                            });
+                        }
+                        self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                        Task::none()
                     }
                 }
+            }
+            A::DriveUploadPoll => {
+                self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                Task::none()
+            }
+            A::DriveUploadCancel(id) => {
+                self.hub.drive_upload_store.cancel_or_remove(&id);
+                self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                Task::none()
+            }
+            A::DriveUploadRetry(id) => {
+                if let Some((room_id, path)) = self.hub.drive_upload_store.take_for_retry(&id) {
+                    self.hub.drive_uploads = self.hub.drive_upload_store.snapshot();
+                    let force_image = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| {
+                            matches!(
+                                e.to_ascii_lowercase().as_str(),
+                                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+                            )
+                        });
+                    return self.update_hub_media(A::SendLocalPath {
+                        room_id,
+                        path,
+                        force_image,
+                    });
+                }
+                Task::none()
             }
             A::OpenRoomDrive => {
                 if self.hub.selected.is_empty() {

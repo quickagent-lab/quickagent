@@ -326,7 +326,7 @@ pub async fn download_attachment(
     } else {
         format!("{id}_{safe_name}")
     };
-    let dest = cache_dir.join(dest_name);
+    let dest = cache_dir.join(&dest_name);
     if tokio::fs::metadata(&dest).await.is_ok() {
         return Ok(dest);
     }
@@ -334,39 +334,79 @@ pub async fn download_attachment(
         .await
         .map_err(|e| format!("无法创建缓存目录：{e}"))?;
 
+    let tmp = cache_dir.join(format!("{dest_name}.part"));
+    let url = format!(
+        "{server}/agent/hub/v2/attachments/{}",
+        urlencoding::encode(&id)
+    );
     let client = hub_async_client(&server, Duration::from_secs(600))?;
-    let mut resp = client
-        .get(format!(
-            "{server}/agent/hub/v2/attachments/{}",
-            urlencoding::encode(&id)
-        ))
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|_| "附件下载失败，请检查网络连接")?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(format!("附件下载失败 (HTTP {status})"));
-    }
-    let tmp = dest.with_extension("part");
-    let mut out = tokio::fs::File::create(&tmp)
-        .await
-        .map_err(|e| format!("创建本地缓存文件失败：{e}"))?;
-    use tokio::io::AsyncWriteExt;
-    while let Some(chunk) = resp.chunk().await.map_err(|_| "下载连接中断")? {
-        if let Err(e) = out.write_all(&chunk).await {
-            drop(out);
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(format!("写入本地缓存失败：{e}"));
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+
+    for attempt in 0..2 {
+        let existing_len = tokio::fs::metadata(&tmp)
+            .await
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let mut req = client.get(&url).bearer_auth(&token);
+        if existing_len > 0 {
+            req = req.header("Range", format!("bytes={existing_len}-"));
         }
+        let mut resp = req
+            .send()
+            .await
+            .map_err(|_| "附件下载失败，请检查网络连接")?;
+        let status = resp.status();
+        if status.as_u16() == 416 && existing_len > 0 && attempt == 0 {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("附件下载失败 (HTTP {status})"));
+        }
+        let resuming = status.as_u16() == 206 && existing_len > 0;
+        let mut out = if resuming {
+            let mut f = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&tmp)
+                .await
+                .map_err(|e| format!("打开续传缓存失败：{e}"))?;
+            f.set_len(existing_len)
+                .await
+                .map_err(|e| format!("定位续传缓存失败：{e}"))?;
+            f.seek(std::io::SeekFrom::Start(existing_len))
+                .await
+                .map_err(|e| format!("定位续传缓存失败：{e}"))?;
+            f
+        } else {
+            tokio::fs::File::create(&tmp)
+                .await
+                .map_err(|e| format!("创建本地缓存文件失败：{e}"))?
+        };
+        // Preserve `.part` on mid-stream disconnect so the next click resumes from `existing_len`.
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|_| "下载连接中断（已保留断点，再次点击可继续下载）")?
+        {
+            if let Err(e) = out.write_all(&chunk).await {
+                let _ = out.flush().await;
+                return Err(format!("写入本地缓存失败：{e}"));
+            }
+        }
+        let _ = out.flush().await;
+        drop(out);
+        if tokio::fs::metadata(&dest).await.is_ok() {
+            let _ = tokio::fs::remove_file(&dest).await;
+        }
+        if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(format!("保存附件失败：{e}"));
+        }
+        return Ok(dest);
     }
-    let _ = out.flush().await;
-    drop(out);
-    if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(format!("保存附件失败：{e}"));
-    }
-    Ok(dest)
+    Err("附件下载失败：断点校验重试次数已用尽".into())
 }
 
 /// Center-crop, resize to 192×192, apply an anti-aliased circular alpha mask, and encode PNG.

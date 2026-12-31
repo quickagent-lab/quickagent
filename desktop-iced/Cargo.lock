@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "codex-workspace-mcp"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "aes 0.9.4",
  "anyhow",
@@ -6326,6 +6326,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qa-iced-ai-dock"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "qa-iced-core",
+]
+
+[[package]]
 name = "qa-iced-core"
 version = "0.1.0"
 dependencies = [
@@ -6352,7 +6360,7 @@ dependencies = [
 
 [[package]]
 name = "qa-iced-kernel"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6495,6 +6503,7 @@ dependencies = [
 name = "qa-media-player"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "cpal",
  "image",
  "libloading",
@@ -6674,7 +6683,7 @@ dependencies = [
 
 [[package]]
 name = "quickagent-iced"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "anyhow",
  "arboard",

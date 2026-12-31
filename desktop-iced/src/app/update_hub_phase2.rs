@@ -60,13 +60,65 @@ impl QuickAgentApp {
             }
             A::MultiSelectDelete => {
                 let seqs: Vec<i64> = self.hub.selected_seqs.iter().copied().collect();
-                for seq in seqs {
-                    self.hub.deleted_seqs.insert(seq);
+                let mut drive_deletes: Vec<(String, String, i64)> = Vec::new();
+                for seq in &seqs {
+                    self.hub.deleted_seqs.insert(*seq);
+                    if let Some(mail) = self.hub.mails.iter().find(|m| m.seq == *seq)
+                        && self
+                            .hub
+                            .rooms
+                            .iter()
+                            .find(|r| r.id == mail.room_id)
+                            .is_some_and(|r| r.is_personal_drive())
+                    {
+                        let att_id = if matches!(
+                            mail.kind.as_str(),
+                            "image" | "file" | "video" | "audio" | "voice"
+                        ) {
+                            serde_json::from_str::<serde_json::Value>(&mail.text)
+                                .ok()
+                                .and_then(|v| v["id"].as_str().map(str::to_owned))
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        drive_deletes.push((mail.room_id.clone(), att_id, *seq));
+                    }
                 }
                 self.hub.selecting = false;
                 self.hub.selected_seqs.clear();
                 if persist {
                     self.hub.persist_local_cache();
+                }
+                if !drive_deletes.is_empty()
+                    && let Some(dev) = self.hub.device.clone()
+                {
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let mut removed_files = 0usize;
+                                for (room_id, att_id, seq) in drive_deletes {
+                                    if let Ok(n) = crate::kernel::hub_drive::delete_by_attachment(
+                                        &dev.server,
+                                        &dev.token,
+                                        &room_id,
+                                        &att_id,
+                                        Some(seq),
+                                    ) {
+                                        removed_files += n;
+                                    }
+                                }
+                                Ok(if removed_files > 0 {
+                                    format!("已删除选中消息并同步移出 {removed_files} 个云盘文件")
+                                } else {
+                                    "已删除选中的消息".to_owned()
+                                })
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("批量同步删除失败：{e}")))
+                        },
+                        |res| Message::Hub(A::DriveOpDone(res)),
+                    );
                 }
                 self.notify_toast("已从本机删除选中的消息", false)
             }

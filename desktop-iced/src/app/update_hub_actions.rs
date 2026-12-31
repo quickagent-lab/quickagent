@@ -267,9 +267,55 @@ impl QuickAgentApp {
             }
             A::DeleteMsgLocal(seq) => {
                 self.hub.msg_menu = None;
+                let mail_opt = self.hub.mails.iter().find(|m| m.seq == seq).cloned();
                 self.hub.deleted_seqs.insert(seq);
                 if persist {
                     self.hub.persist_local_cache();
+                }
+                if let Some(mail) = mail_opt
+                    && let Some(dev) = self.hub.device.clone()
+                    && self
+                        .hub
+                        .rooms
+                        .iter()
+                        .find(|r| r.id == mail.room_id)
+                        .is_some_and(|r| r.is_personal_drive())
+                {
+                    let att_id = if matches!(
+                        mail.kind.as_str(),
+                        "image" | "file" | "video" | "audio" | "voice"
+                    ) {
+                        serde_json::from_str::<serde_json::Value>(&mail.text)
+                            .ok()
+                            .and_then(|v| v["id"].as_str().map(str::to_owned))
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let room_id = mail.room_id;
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                crate::kernel::hub_drive::delete_by_attachment(
+                                    &dev.server,
+                                    &dev.token,
+                                    &room_id,
+                                    &att_id,
+                                    Some(seq),
+                                )
+                                .map(|n| {
+                                    if n > 0 {
+                                        "已删除消息并同步移出私密云盘".to_owned()
+                                    } else {
+                                        "已删除该消息".to_owned()
+                                    }
+                                })
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("同步删除云盘失败：{e}")))
+                        },
+                        |res| Message::Hub(A::DriveOpDone(res)),
+                    );
                 }
                 self.notify_toast("已从本机删除该消息", false)
             }

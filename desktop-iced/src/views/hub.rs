@@ -1113,6 +1113,11 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         history = history.push(msg_row);
     }
 
+    for up in h.drive_uploads.iter().filter(|u| u.room_id == room.id) {
+        empty = false;
+        history = history.push(crate::views::hub_drive::view_drive_upload_row(h, up, p));
+    }
+
     if empty {
         history = history.push(
             container(
@@ -1184,10 +1189,6 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         crate::views::hub_msg_menu::view_composer_reply_bar(h, &room.id, p)
     {
         stage = stage.push(hairline_h(p)).push(reply_bar);
-    }
-
-    if let Some(drop_bar) = crate::views::hub_msg_menu::view_drag_drop_banner(h, p) {
-        stage = stage.push(drop_bar);
     }
 
     if h.picker_open {
@@ -1350,17 +1351,22 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             composer_col = composer_col.push(staged_cards);
         }
         composer_col = composer_col.push(editor_widget).push(composer_footer);
-        stage = stage.push(hairline_h(p)).push(
-            container(composer_col)
-                .padding(Padding {
-                    top: 8.0,
-                    right: 20.0,
-                    bottom: 12.0,
-                    left: 16.0,
-                })
-                .width(Length::Fill)
-                .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
-        );
+        let composer_box = container(composer_col)
+            .padding(Padding {
+                top: 8.0,
+                right: 20.0,
+                bottom: 12.0,
+                left: 16.0,
+            })
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
+        let mut composer_layers = stack![composer_box].width(Length::Fill);
+        if h.file_drag_hover {
+            composer_layers = composer_layers.push(
+                crate::views::hub_msg_menu::view_composer_drop_overlay(room, p),
+            );
+        }
+        stage = stage.push(hairline_h(p)).push(composer_layers);
     }
 
     // Keep `stage` unconditionally at Child[0] of `stack!` so toggling the `···`

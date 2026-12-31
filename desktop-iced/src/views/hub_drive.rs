@@ -6,8 +6,10 @@
 
 use crate::{
     app::Hub,
-    icons::{UiIcon, material_file_icon, material_folder_icon, ui_icon},
-    state::{HubAction as A, HubDriveFilter, HubDriveNode, Message},
+    icons::{UiIcon, material_folder_icon, ui_icon},
+    state::{
+        HubAction as A, HubDriveFilter, HubDriveNode, HubDriveUpload, HubDriveUploadPhase, Message,
+    },
     theme::*,
     views::{
         bold_font,
@@ -15,9 +17,10 @@ use crate::{
         hub_media::format_bytes,
         semibold_font, ui_font,
     },
+    widgets::leaf_dot,
 };
 use iced::{
-    Alignment, Color, Element, Length,
+    Alignment, Border, Color, Element, Length, Shadow, Vector,
     widget::{button, column, container, opaque, row, scrollable, space, text, text_input},
 };
 use quickagent_bridge::hub_local_db::DriveSyncRule;
@@ -502,7 +505,7 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
             let icon_el: Element<'a, Message> = if node.is_dir {
                 material_folder_icon(false, 22.0)
             } else {
-                material_file_icon(&node.name, 22.0)
+                crate::views::hub_msg_menu::hub_file_type_icon(&node.name, 22.0)
             };
             let renaming_this = d.renaming_id.as_deref() == Some(node.id.as_str());
             let name_el: Element<'a, Message> = if renaming_this {
@@ -702,4 +705,249 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
             .style(move |_| flat_surface(scrim, 0.0.into()))
             .into(),
     )
+}
+
+/// Outgoing message bubble rendered directly inside the chat timeline for in-progress
+/// (or failed) personal private drive uploads — displays a real-time progress bar & speed
+/// right in the chat panel instead of cluttering the composer.
+pub(crate) fn view_drive_upload_row<'a>(
+    h: &'a Hub,
+    upload: &'a HubDriveUpload,
+    p: Palette,
+) -> Element<'a, Message> {
+    let dark = p.bg_paper.r < 0.25;
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+
+    let pct = if upload.total_size == 0 {
+        0.0
+    } else {
+        (upload.transferred as f32 / upload.total_size as f32).clamp(0.0, 1.0)
+    };
+    let pct_int = (pct * 100.0).round() as u32;
+
+    let (dot_color, header_label, header_color) = match &upload.phase {
+        HubDriveUploadPhase::Hashing => (brand, "私密云盘 · 正在校验哈希", brand_deep),
+        HubDriveUploadPhase::Uploading => (
+            brand,
+            if upload.resumed {
+                "私密云盘 · 断点续传中"
+            } else {
+                "私密云盘 · 正在上传"
+            },
+            brand_deep,
+        ),
+        HubDriveUploadPhase::Finalizing => (
+            brand,
+            if upload.instant {
+                "私密云盘 · 秒传完成"
+            } else {
+                "私密云盘 · 正在同步"
+            },
+            brand_deep,
+        ),
+        HubDriveUploadPhase::Done => (
+            brand,
+            if upload.instant {
+                "私密云盘 · 秒传完成"
+            } else {
+                "私密云盘 · 已存入云盘"
+            },
+            brand_deep,
+        ),
+        HubDriveUploadPhase::Failed(_) => (coral, "私密云盘 · 上传失败", coral),
+    };
+
+    let header_row = row![
+        leaf_dot(6.5, dot_color),
+        text(header_label)
+            .size(10.8)
+            .font(semibold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(header_color),
+        space::horizontal(),
+        text(format_bytes(upload.total_size))
+            .size(11.0)
+            .color(ink3),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let file_row = row![
+        crate::views::hub_msg_menu::hub_file_type_icon(&upload.name, 34.0),
+        container(
+            text(&upload.name)
+                .size(13.0)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+        )
+        .width(Length::Fill)
+        .clip(true),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let mut body_col = column![header_row, file_row].spacing(8);
+
+    match &upload.phase {
+        HubDriveUploadPhase::Hashing
+        | HubDriveUploadPhase::Uploading
+        | HubDriveUploadPhase::Finalizing
+        | HubDriveUploadPhase::Done => {
+            let filled_w = match upload.phase {
+                HubDriveUploadPhase::Finalizing | HubDriveUploadPhase::Done => 330.0,
+                _ => (330.0 * pct).max(8.0),
+            };
+            let bar = container(
+                container(space())
+                    .width(Length::Fixed(filled_w))
+                    .height(Length::Fixed(6.0))
+                    .style(move |_| flat_surface(brand, 999.0.into())),
+            )
+            .width(Length::Fixed(330.0))
+            .height(Length::Fixed(6.0))
+            .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into()));
+
+            let status_txt = match &upload.phase {
+                HubDriveUploadPhase::Hashing => format!(
+                    "校验中 · {pct_int}% ({} / {})",
+                    format_bytes(upload.transferred),
+                    format_bytes(upload.total_size),
+                ),
+                HubDriveUploadPhase::Uploading => {
+                    if upload.bytes_per_sec > 0 {
+                        format!(
+                            "{pct_int}% · {} / {} · {}/s",
+                            format_bytes(upload.transferred),
+                            format_bytes(upload.total_size),
+                            format_bytes(upload.bytes_per_sec),
+                        )
+                    } else if upload.transferred > 0 {
+                        format!(
+                            "{pct_int}% · {} / {}",
+                            format_bytes(upload.transferred),
+                            format_bytes(upload.total_size),
+                        )
+                    } else {
+                        "正在连接云盘上传…".to_owned()
+                    }
+                }
+                HubDriveUploadPhase::Finalizing => "100% · 正在写入聊天记录…".to_owned(),
+                HubDriveUploadPhase::Done => "✓ 已上传到私密云盘".to_owned(),
+                HubDriveUploadPhase::Failed(_) => unreachable!(),
+            };
+
+            let mut footer = row![
+                text(status_txt)
+                    .size(11.0)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if matches!(upload.phase, HubDriveUploadPhase::Done) {
+                        brand_deep
+                    } else {
+                        ink2
+                    }),
+                space::horizontal(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if matches!(
+                upload.phase,
+                HubDriveUploadPhase::Hashing | HubDriveUploadPhase::Uploading
+            ) {
+                footer = footer.push(
+                    button(
+                        text("取消")
+                            .size(11.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(coral),
+                    )
+                    .padding([3, 9])
+                    .style(flat_button(p.coral_soft, p.coral_soft, coral, 7.0.into()))
+                    .on_press(Message::Hub(A::DriveUploadCancel(upload.id.clone()))),
+                );
+            }
+
+            body_col = body_col.push(bar).push(footer);
+        }
+        HubDriveUploadPhase::Failed(err) => {
+            body_col = body_col
+                .push(
+                    text(err)
+                        .size(11.4)
+                        .shaping(text::Shaping::Advanced)
+                        .color(coral),
+                )
+                .push(
+                    row![
+                        space::horizontal(),
+                        button(
+                            text("重试")
+                                .size(11.2)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .padding([4, 10])
+                        .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 7.0.into()))
+                        .on_press(Message::Hub(A::DriveUploadRetry(upload.id.clone()))),
+                        button(
+                            text("关闭")
+                                .size(11.2)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        )
+                        .padding([4, 9])
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink3, 7.0.into()))
+                        .on_press(Message::Hub(A::DriveUploadCancel(upload.id.clone()))),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+        }
+    }
+
+    let card = container(body_col)
+        .padding([12, 15])
+        .width(Length::Fixed(362.0))
+        .style(move |_| container::Style {
+            background: Some(p.bg_user.into()),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 12.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.05, 0.09, 0.14, if dark { 0.30 } else { 0.075 }),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 11.0,
+            },
+            ..Default::default()
+        });
+
+    let own_id = h.device.as_ref().map(|d| d.id.as_str());
+    let own_name = h.device.as_ref().map(|d| d.name.as_str()).unwrap_or("我");
+    let msg_stack = column![
+        text("刚刚").size(10.5).color(ink3),
+        card,
+    ]
+    .spacing(4)
+    .align_x(Alignment::End);
+
+    row![
+        space::horizontal(),
+        msg_stack,
+        crate::views::hub_avatars::user_avatar(h, own_id, own_name, 30.0, false, p),
+    ]
+    .spacing(10)
+    .width(Length::Fill)
+    .align_y(Alignment::Start)
+    .into()
 }

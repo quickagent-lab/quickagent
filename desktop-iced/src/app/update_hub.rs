@@ -103,9 +103,11 @@ pub(crate) struct Hub {
     pub voice_player: Option<ActiveVoicePlayer>,
     pub voice_recorder: Option<ActiveVoiceRecorder>,
     pub voice_played: std::collections::HashSet<i64>,
-    // Phase 5 state (Room Drive + per-room sync rules)
+    // Phase 5 state (Room Drive + per-room sync rules + in-chat private drive upload progress)
     pub drive: super::update_hub_drive::HubDriveState,
     pub drive_sync_rules: HashMap<String, quickagent_bridge::hub_local_db::DriveSyncRule>,
+    pub drive_upload_store: crate::kernel::hub_drive::DriveUploadStore,
+    pub drive_uploads: Vec<HubDriveUpload>,
     // NES console floating Hub mini-app overlay
     pub nes_overlay_open: bool,
     pub nes_overlay_draft: String,
@@ -447,6 +449,8 @@ impl Hub {
 
     fn sign_out(&mut self, persist: bool, expired: bool) {
         self.live_relay.cancel_all();
+        self.drive_upload_store.cancel_all();
+        self.drive_uploads.clear();
         let Some(d) = self.device.take() else { return };
         self.select(String::new());
         let mut next = Self {
@@ -638,8 +642,14 @@ impl QuickAgentApp {
             A::AttachmentFetched { .. }
             | A::AttachmentUploaded { .. }
             | A::AvatarFetched { .. } => return self.update_hub_media(action),
+            A::VideoUploaded { .. } | A::AudioUploaded { .. } => {
+                return self.update_hub_phase4(action);
+            }
             A::DrivePrivateRoomCreated(_)
             | A::DriveChatFileUploaded { .. }
+            | A::DriveUploadPoll
+            | A::DriveUploadCancel(_)
+            | A::DriveUploadRetry(_)
             | A::DriveUploadDone { .. }
             | A::DriveDownloadDone { .. }
             | A::DriveListingLoaded(_)
@@ -733,6 +743,25 @@ impl QuickAgentApp {
                     Ok(HubReply::Synced(page)) => {
                         let new_mails = page.messages.clone();
                         let more = h.apply_page(page, persist);
+                        if !h.drive_uploads.is_empty() {
+                            let synced_ids: std::collections::HashSet<String> = h
+                                .mails
+                                .iter()
+                                .filter(|m| {
+                                    matches!(
+                                        m.kind.as_str(),
+                                        "file" | "image" | "video" | "audio" | "voice"
+                                    )
+                                })
+                                .filter_map(|m| {
+                                    serde_json::from_str::<serde_json::Value>(&m.text)
+                                        .ok()
+                                        .and_then(|v| v["id"].as_str().map(str::to_owned))
+                                })
+                                .collect();
+                            h.drive_upload_store.prune_synced(&synced_ids);
+                            h.drive_uploads = h.drive_upload_store.snapshot();
+                        }
                         let mut tasks = Vec::new();
                         if more {
                             tasks.push(self.hub.sync());
@@ -1126,8 +1155,6 @@ impl QuickAgentApp {
             | A::CancelVoiceRecord
             | A::FinishVoiceRecord
             | A::VoiceUploaded { .. }
-            | A::VideoUploaded { .. }
-            | A::AudioUploaded { .. }
             | A::ToggleVoicePlay(_)
             | A::TranscribeVoice(_)
             | A::OpenMediaPlayer { .. }
@@ -1632,7 +1659,8 @@ mod tests {
         assert!(!app.hub.drive.creating_private);
         assert!(app.hub.drive.open);
 
-        // Sending a >20 MiB file in the private drive routes to chunked cloud drive upload, NOT live relay!
+        // Dropping/picking a >20 MiB file in private drive stages it in composer first (not auto-uploading),
+        // then clicking Send / pressing Enter sends it as an in-chat upload progress card without composer/footer status!
         let tmp_dir = std::env::temp_dir().join(format!(
             "qa_hub_priv_drive_test_{}",
             std::process::id()
@@ -1643,22 +1671,41 @@ mod tests {
         f.set_len(22 * 1024 * 1024).unwrap();
         drop(f);
 
-        let _ = app.update_hub(A::SendLocalPath {
-            room_id: "drv_abc123".into(),
-            path: big_file.clone(),
-            force_image: false,
-        });
-        assert!(app.hub.uploading);
-        assert!(
-            app.hub.notice.contains("私密云盘"),
-            "expected cloud drive upload notice, got: {}",
-            app.hub.notice
+        app.hub.drive.open = false;
+        let _ = app.update_hub(A::StageLocalPaths(vec![big_file
+            .to_string_lossy()
+            .into_owned()]));
+        assert_eq!(
+            app.hub.staged_files.len(),
+            1,
+            "dropping into private drive must stage file in composer until user clicks Send"
         );
         assert!(
-            !app.hub.notice.contains("在线闪传"),
-            "must NOT trigger live flash transfer in private drive: {}",
+            app.hub.drive_uploads.is_empty(),
+            "must not start uploading before user sends the message"
+        );
+
+        let _ = app.update_hub(A::Send("drv_abc123".into()));
+        assert!(app.hub.staged_files.is_empty());
+        assert!(
+            !app.hub.uploading,
+            "private drive upload must not block or show status in composer toolbar"
+        );
+        assert!(
+            app.hub.notice.is_empty(),
+            "private drive upload must not show status banner below composer, got: {}",
             app.hub.notice
         );
+        assert_eq!(app.hub.drive_uploads.len(), 1);
+        assert_eq!(app.hub.drive_uploads[0].room_id, "drv_abc123");
+        assert_eq!(app.hub.drive_uploads[0].name, "archive.zip");
+        assert_eq!(app.hub.drive_uploads[0].total_size, 22 * 1024 * 1024);
+        assert_eq!(app.hub.drive_uploads[0].phase, HubDriveUploadPhase::Hashing);
+
+        // Cancelling the in-chat upload card removes it cleanly.
+        let uid = app.hub.drive_uploads[0].id.clone();
+        let _ = app.update_hub(A::DriveUploadCancel(uid));
+        assert!(app.hub.drive_uploads.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

@@ -468,6 +468,31 @@ pub struct HubVoiceMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubDriveUploadPhase {
+    Hashing,
+    Uploading,
+    Finalizing,
+    Done,
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct HubDriveUpload {
+    pub id: String,
+    pub room_id: String,
+    pub name: String,
+    pub local_path: std::path::PathBuf,
+    pub total_size: u64,
+    pub transferred: u64,
+    pub bytes_per_sec: u64,
+    pub phase: HubDriveUploadPhase,
+    pub created_at: i64,
+    pub instant: bool,
+    pub resumed: bool,
+    pub attachment_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubLiveTransferStatus {
     Waiting,
     Transferring,
@@ -764,6 +789,7 @@ pub enum HubAction {
         height: u32,
         thumb_id: String,
         local_path: std::path::PathBuf,
+        drive_upload_id: Option<String>,
         result: Result<HubAttachmentMeta, String>,
     },
     AudioUploaded {
@@ -773,6 +799,7 @@ pub enum HubAction {
         duration_ms: u64,
         peaks: Vec<u8>,
         local_path: std::path::PathBuf,
+        drive_upload_id: Option<String>,
         result: Result<HubAttachmentMeta, String>,
     },
     ToggleVoicePlay(i64),
@@ -833,11 +860,15 @@ pub enum HubAction {
     DriveOpDone(Result<String, String>),
     DrivePrivateRoomCreated(Result<(String, String, bool), String>),
     DriveChatFileUploaded {
+        upload_id: String,
         room_id: String,
         name: String,
         local_path: std::path::PathBuf,
         result: Result<(String, String, bool), String>,
     },
+    DriveUploadPoll,
+    DriveUploadCancel(String),
+    DriveUploadRetry(String),
     DriveToggleSyncSettings,
     DriveSyncToggleKind(u8),
     DriveSyncPickFolder,
@@ -891,6 +922,7 @@ pub enum HubAction {
     AttachmentUploaded {
         room_id: String,
         local_path: std::path::PathBuf,
+        drive_upload_id: Option<String>,
         result: Result<HubAttachmentMeta, String>,
     },
     FetchAttachment {

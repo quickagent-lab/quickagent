@@ -1929,3 +1929,177 @@ async fn hub_consolidates_legacy_duplicate_private_drive_rooms_on_startup() {
     node_names.sort();
     assert_eq!(node_names, vec!["notes (1).txt".to_owned(), "notes.txt".to_owned()]);
 }
+
+#[tokio::test]
+async fn hub_drive_resumes_interrupted_upload_across_reinit_and_rejects_corrupted_sha256() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, server) = start(&dir.path().join("hub.db")).await;
+    let client = Client::new();
+    let alice = account(&url, "AliceResume", "desktop").await;
+    let priv_room = post(
+        &url,
+        "drive/private-room",
+        &alice,
+        json!({ "name": "我的私密云盘" }),
+        200,
+    )
+    .await["room_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let chunk1 = vec![0x41u8; 4096];
+    let chunk2 = vec![0x42u8; 2048];
+    let mut full = Vec::new();
+    full.extend_from_slice(&chunk1);
+    full.extend_from_slice(&chunk2);
+    let mut hasher = Sha256::new();
+    hasher.update(&full);
+    let sha_hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+
+    // 1. Initial upload + chunk 1
+    let init1 = post(
+        &url,
+        "drive/uploads/init",
+        &alice,
+        json!({
+            "room_id": priv_room,
+            "parent_id": "",
+            "name": "resume-demo.bin",
+            "total_size": full.len(),
+            "sha256": sha_hex
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(init1["instant"], json!(false));
+    let upload_id = init1["upload_id"].as_str().unwrap().to_owned();
+
+    let r1 = client
+        .put(format!("{url}/drive/uploads/{upload_id}/chunk"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Offset", "0")
+        .body(chunk1.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+
+    // 2. Simulate network drop / app restart / Retry: calling `init` again resumes from 4096!
+    let init2 = post(
+        &url,
+        "drive/uploads/init",
+        &alice,
+        json!({
+            "room_id": priv_room,
+            "parent_id": "",
+            "name": "resume-demo.bin",
+            "total_size": full.len(),
+            "sha256": sha_hex
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(init2["instant"], json!(false));
+    assert_eq!(init2["resumed"], json!(true));
+    assert_eq!(init2["upload_id"], json!(upload_id));
+    assert_eq!(init2["uploaded_bytes"], json!(4096));
+
+    // 3. Upload remaining chunk 2 from resumed offset 4096 -> completes & downloads exact bytes!
+    let r2 = client
+        .put(format!("{url}/drive/uploads/{upload_id}/chunk"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Offset", "4096")
+        .body(chunk2)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+    let j2: Value = r2.json().await.unwrap();
+    assert_eq!(j2["completed"], json!(true));
+    let file_id = j2["node"]["id"].as_str().unwrap().to_owned();
+
+    let downloaded = client
+        .get(format!("{url}/drive/files/{file_id}"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), full.as_slice());
+
+    // 3.5. Right-click delete on a private drive chat message removes both the post and the drive node!
+    let shared = post(
+        &url,
+        "drive/share-to-chat",
+        &alice,
+        json!({ "room_id": priv_room, "node_id": file_id }),
+        200,
+    )
+    .await;
+    let shared_att_id = shared["attachment_id"].as_str().unwrap().to_owned();
+    let shared_seq = shared["seq"].as_i64().unwrap();
+    let del_res = post(
+        &url,
+        "drive/delete-by-attachment",
+        &alice,
+        json!({
+            "room_id": priv_room,
+            "attachment_id": shared_att_id,
+            "seq": shared_seq
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(del_res["deleted_drive_nodes"], json!(1));
+    assert_eq!(del_res["deleted_post"], json!(true));
+    let active_nodes = client
+        .get(format!("{url}/drive/{priv_room}/nodes"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(active_nodes["nodes"].as_array().unwrap().len(), 0);
+    let synced_after = post(&url, "sync", &alice, json!({ "after": 0 }), 200).await;
+    assert!(
+        synced_after["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["seq"].as_i64() != Some(shared_seq)),
+        "deleted private drive post must no longer appear in /sync"
+    );
+
+    // 4. SHA-256 mismatch check: corrupted final chunk must be rejected with 409 Conflict.
+    let bad_init = post(
+        &url,
+        "drive/uploads/init",
+        &alice,
+        json!({
+            "room_id": priv_room,
+            "parent_id": "",
+            "name": "tampered.bin",
+            "total_size": 1024,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }),
+        200,
+    )
+    .await;
+    let bad_uid = bad_init["upload_id"].as_str().unwrap().to_owned();
+    let bad_res = client
+        .put(format!("{url}/drive/uploads/{bad_uid}/chunk"))
+        .bearer_auth(&alice)
+        .header("X-Hub-Offset", "0")
+        .body(vec![0xFFu8; 1024])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_res.status(), StatusCode::CONFLICT);
+
+    server.abort();
+}
