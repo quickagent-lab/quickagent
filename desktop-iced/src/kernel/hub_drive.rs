@@ -56,14 +56,15 @@ pub(crate) fn create_private_room(
     server: &str,
     token: &str,
     name: &str,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, bool), String> {
     let v = post_json(server, token, "drive/private-room", json!({ "name": name }))?;
     let id = v["room_id"]
         .as_str()
         .ok_or_else(|| "服务端未返回私密盘房间号".to_owned())?
         .to_owned();
     let title = v["name"].as_str().unwrap_or(name).to_owned();
-    Ok((id, title))
+    let existing = v["existing"].as_bool().unwrap_or(false);
+    Ok((id, title, existing))
 }
 
 pub(crate) fn list_nodes(
@@ -233,14 +234,14 @@ pub(crate) fn share_to_chat(
     token: &str,
     room_id: &str,
     node_id: &str,
-) -> Result<(), String> {
-    post_json(
+) -> Result<String, String> {
+    let v = post_json(
         server,
         token,
         "drive/share-to-chat",
         json!({ "room_id": room_id, "node_id": node_id }),
     )?;
-    Ok(())
+    Ok(v["attachment_id"].as_str().unwrap_or("").to_owned())
 }
 
 fn sha256_file_streaming(path: &Path) -> Result<(String, u64), String> {
@@ -267,14 +268,15 @@ fn sha256_file_streaming(path: &Path) -> Result<(String, u64), String> {
     Ok((hex, total))
 }
 
-/// Upload a local file via SHA-256 instant-upload (`秒传`) or 8 MiB resumable chunks.
-pub(crate) fn upload_file_chunked(
+/// Upload a local file via SHA-256 instant-upload (`秒传`) or 8 MiB resumable chunks,
+/// returning `(node_id, status_message, instant)`.
+pub(crate) fn upload_file_chunked_meta(
     server: &str,
     token: &str,
     room_id: &str,
     parent_id: &str,
     path: &Path,
-) -> Result<String, String> {
+) -> Result<(String, String, bool), String> {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -298,7 +300,8 @@ pub(crate) fn upload_file_chunked(
         }),
     )?;
     if init["instant"].as_bool().unwrap_or(false) {
-        return Ok(format!("秒传完成：{name}"));
+        let node_id = init["node"]["id"].as_str().unwrap_or("").to_owned();
+        return Ok((node_id, format!("秒传完成：{name}"), true));
     }
     let upload_id = init["upload_id"]
         .as_str()
@@ -312,6 +315,7 @@ pub(crate) fn upload_file_chunked(
         std::fs::File::open(path).map_err(|e| format!("打开上传文件失败：{e}"))?;
     let mut offset: u64 = init["uploaded_bytes"].as_u64().unwrap_or(0);
     let mut buf = vec![0u8; chunk_size];
+    let mut final_node_id = String::new();
 
     while offset < total_size {
         file.seek(SeekFrom::Start(offset))
@@ -342,6 +346,12 @@ pub(crate) fn upload_file_chunked(
                 .send();
             match res {
                 Ok(resp) if resp.status().is_success() => {
+                    if let Ok(v) = resp.json::<Value>()
+                        && let Some(nid) = v["node"]["id"].as_str()
+                        && !nid.is_empty()
+                    {
+                        final_node_id = nid.to_owned();
+                    }
                     offset = offset.saturating_add(filled as u64);
                     break;
                 }
@@ -364,7 +374,41 @@ pub(crate) fn upload_file_chunked(
             }
         }
     }
-    Ok(format!("已上传：{name}"))
+    Ok((final_node_id, format!("已上传：{name}"), false))
+}
+
+/// Upload a local file via SHA-256 instant-upload (`秒传`) or 8 MiB resumable chunks.
+pub(crate) fn upload_file_chunked(
+    server: &str,
+    token: &str,
+    room_id: &str,
+    parent_id: &str,
+    path: &Path,
+) -> Result<String, String> {
+    upload_file_chunked_meta(server, token, room_id, parent_id, path).map(|(_, msg, _)| msg)
+}
+
+/// Upload a file directly to a room's cloud drive (8 MiB chunks + SHA-256 instant-upload)
+/// and zero-copy share it into the room's chat timeline (ideal for large files in personal private drive).
+pub(crate) fn upload_file_chunked_and_share(
+    server: &str,
+    token: &str,
+    room_id: &str,
+    parent_id: &str,
+    path: &Path,
+) -> Result<(String, String, bool), String> {
+    let (node_id, msg, instant) =
+        upload_file_chunked_meta(server, token, room_id, parent_id, path)?;
+    if node_id.is_empty() {
+        return Err("文件已上传到云盘，但服务端未返回文件编号".to_owned());
+    }
+    let att_id = share_to_chat(server, token, room_id, &node_id)?;
+    let full_msg = if instant {
+        format!("{msg}（已秒存至私密云盘）")
+    } else {
+        format!("{msg}（已存至私密云盘，随时可下载）")
+    };
+    Ok((att_id, full_msg, instant))
 }
 
 pub(crate) fn download_drive_file(

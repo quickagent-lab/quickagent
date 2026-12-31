@@ -89,6 +89,17 @@ impl QuickAgentApp {
                     if self.hub.selected.is_empty() {
                         return self.notify_toast("请先在左侧选择一个聊天会话，再拖入文件", true);
                     }
+                    if self.hub.drive.open {
+                        let file_paths: Vec<std::path::PathBuf> = paths
+                            .into_iter()
+                            .map(|raw| std::path::PathBuf::from(strip_verbatim_prefix(raw.trim())))
+                            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0))
+                            .collect();
+                        if file_paths.is_empty() {
+                            return self.notify_toast("请拖入非空文件到云盘上传", true);
+                        }
+                        return self.update_hub(HubAction::DriveUploadPaths(file_paths));
+                    }
                     return self.update_hub(HubAction::StageLocalPaths(paths));
                 }
                 if self.state.active_dock == ActiveDock::Nes

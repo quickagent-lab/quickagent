@@ -119,7 +119,7 @@ pub(crate) fn view_room_drive_overlay<'a>(h: &'a Hub, p: Palette) -> Option<Elem
     let room_id = h.selected.as_str();
     let room = h.rooms.iter().find(|r| r.id == room_id);
     let room_name = room.map(|r| r.name.as_str()).unwrap_or("当前群云盘");
-    let is_private_drive = room.is_some_and(|r| r.kind == "meeting" && r.members <= 1);
+    let is_private_drive = room.is_some_and(|r| r.is_personal_drive());
     let dark = p.bg_paper.r < 0.25;
     let scrim = Color::from_rgba(0.0, 0.0, 0.0, if dark { 0.68 } else { 0.44 });
     let ink1 = rgba(p.ink_1);

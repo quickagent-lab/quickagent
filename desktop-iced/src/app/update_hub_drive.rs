@@ -18,6 +18,7 @@ pub(crate) struct HubDriveState {
     pub open: bool,
     pub loading: bool,
     pub busy: bool,
+    pub creating_private: bool,
     pub syncing: bool,
     pub sync_panel_open: bool,
     pub current_parent: String,
@@ -86,7 +87,8 @@ impl QuickAgentApp {
         )
     }
 
-    /// Background zero-copy auto-archive when a room's sync policy enables archiving this attachment kind.
+    /// Background zero-copy auto-archive when a room's sync policy enables archiving this attachment kind,
+    /// OR automatically for personal private cloud drive rooms so chat files and drive stay unified.
     pub(super) fn maybe_auto_archive_room_attachment(
         &self,
         room_id: &str,
@@ -97,16 +99,22 @@ impl QuickAgentApp {
         let Some(dev) = self.hub.device.clone() else {
             return Task::none();
         };
-        let Some(rule) = self.hub.drive_sync_rules.get(room_id) else {
-            return Task::none();
-        };
-        let enabled = match kind {
-            "image" => rule.auto_images,
-            "video" => rule.auto_videos,
-            "audio" | "voice" => rule.auto_audios,
-            "file" => rule.auto_files,
-            _ => false,
-        };
+        let is_private_drive = self
+            .hub
+            .rooms
+            .iter()
+            .find(|r| r.id == room_id)
+            .is_some_and(|r| r.is_personal_drive());
+        let enabled = is_private_drive
+            || self.hub.drive_sync_rules.get(room_id).is_some_and(|rule| {
+                match kind {
+                    "image" => rule.auto_images,
+                    "video" => rule.auto_videos,
+                    "audio" | "voice" => rule.auto_audios,
+                    "file" => rule.auto_files,
+                    _ => false,
+                }
+            });
         if !enabled || attachment_id.is_empty() {
             return Task::none();
         }
@@ -136,34 +144,92 @@ impl QuickAgentApp {
         match action {
             A::CreatePrivateDrive => {
                 let Some(dev) = self.hub.device.clone() else {
-                    return self.notify_toast("请先登录 Hub 后创建私密云盘", true);
+                    return self.notify_toast("请先登录 Hub 后打开私密云盘", true);
                 };
-                self.hub.notice = "正在创建个人私密云盘…".into();
+                // Singleton personal private drive (like WeChat File Transfer Assistant):
+                // reuse existing private drive room immediately instead of creating duplicates.
+                if let Some(existing) = self
+                    .hub
+                    .rooms
+                    .iter()
+                    .find(|r| r.is_personal_drive())
+                    .cloned()
+                {
+                    let already_selected = self.hub.selected == existing.id;
+                    self.hub.select(existing.id.clone());
+                    self.hub.error.clear();
+                    self.hub.read_selected(self.persist_ui_prefs);
+                    if already_selected {
+                        return self.update_hub_drive(A::OpenRoomDrive);
+                    }
+                    self.hub.notice =
+                        format!("已切换到「{}」（仅自己可见，发文件直传云盘）", existing.name);
+                    return Task::none();
+                }
+                if self.hub.drive.creating_private {
+                    return Task::none();
+                }
+                self.hub.drive.creating_private = true;
+                self.hub.notice = "正在打开个人私密云盘…".into();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             hub_drive::create_private_room(&dev.server, &dev.token, "我的私密云盘")
                         })
                         .await
-                        .unwrap_or_else(|e| Err(format!("创建私密云盘失败：{e}")))
+                        .unwrap_or_else(|e| Err(format!("打开私密云盘失败：{e}")))
                     },
                     |res| Message::Hub(A::DrivePrivateRoomCreated(res)),
                 )
             }
-            A::DrivePrivateRoomCreated(res) => match res {
-                Ok((room_id, name)) => {
-                    self.hub.selected = room_id.clone();
-                    self.hub.drive.open = true;
-                    self.hub.drive.current_parent.clear();
-                    self.hub.drive.filter = HubDriveFilter::All;
-                    self.hub.drive.search.clear();
-                    self.hub.drive.status_note = Some(format!("已创建「{name}」（仅你自己可访问，拉人进群即可变共享盘）"));
-                    let sync_task = self.hub.sync();
-                    let list_task = self.spawn_drive_refresh();
-                    Task::batch([sync_task, list_task])
+            A::DrivePrivateRoomCreated(res) => {
+                self.hub.drive.creating_private = false;
+                match res {
+                    Ok((room_id, name, existing)) => {
+                        self.hub.select(room_id);
+                        self.hub.error.clear();
+                        self.hub.read_selected(self.persist_ui_prefs);
+                        self.hub.notice = if existing {
+                            format!("已打开「{name}」（仅自己可见，发文件直传云盘）")
+                        } else {
+                            format!("已创建「{name}」（仅自己可见，大文件支持直接分片上传至云盘）")
+                        };
+                        self.hub.sync()
+                    }
+                    Err(e) => {
+                        self.hub.notice.clear();
+                        self.notify_toast(e, true)
+                    }
                 }
-                Err(e) => self.notify_toast(e, true),
-            },
+            }
+            A::DriveChatFileUploaded {
+                room_id,
+                name,
+                local_path,
+                result,
+            } => {
+                self.hub.uploading = false;
+                match result {
+                    Ok((att_id, msg, _instant)) => {
+                        if !att_id.is_empty() {
+                            self.hub.media_cache.insert(att_id, local_path);
+                        }
+                        self.hub.error.clear();
+                        self.hub.notice = msg.clone();
+                        let mut tasks = vec![self.hub.sync(), self.notify_toast(msg, false)];
+                        if self.hub.drive.open && self.hub.selected == room_id {
+                            tasks.push(self.spawn_drive_refresh());
+                        }
+                        Task::batch(tasks)
+                    }
+                    Err(e) => {
+                        self.hub.notice.clear();
+                        let err = format!("{name} 上传私密云盘失败：{e}");
+                        self.hub.error = err.clone();
+                        self.notify_toast(err, true)
+                    }
+                }
+            }
             A::OpenRoomDrive => {
                 if self.hub.selected.is_empty() {
                     return self.notify_toast("请先选择一个群聊或私密盘会话", true);

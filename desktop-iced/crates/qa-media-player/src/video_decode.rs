@@ -12,8 +12,11 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-const MAX_DISPLAY_WIDTH: usize = 960;
-const MAX_DISPLAY_HEIGHT: usize = 720;
+const MAX_DISPLAY_WIDTH: usize = 864;
+const MAX_DISPLAY_HEIGHT: usize = 656;
+/// Keep every decoded RGBA frame strictly below iced_wgpu's 2 MiB `MAX_SYNC_SIZE`
+/// threshold so GPU texture uploads stay synchronous (zero async worker stutter).
+const MAX_DISPLAY_PIXELS: usize = 420_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct VideoMeta {
@@ -25,10 +28,9 @@ pub struct VideoMeta {
 
 #[derive(Debug, Clone)]
 pub struct VideoSampleEntry {
-    pub sample_id: u32,
+    pub dts_ms: u64,
     pub pts_ms: u64,
     pub duration_ms: u64,
-    pub is_sync: bool,
 }
 
 pub struct Mp4H264Stream {
@@ -40,6 +42,10 @@ pub struct Mp4H264Stream {
     pub height: u32,
     pub fps: f32,
     pub sample_count: u32,
+    /// True when the MP4 track contains a `ctts` composition-offset table (B-frames / frame reordering).
+    pub has_b_frames: bool,
+    /// H.264 `profile_idc` from `avcC` (66 = Baseline, 77 = Main, 100+ = High).
+    pub avc_profile: u8,
     nal_length_size: usize,
     annexb_param_sets: Vec<u8>,
 }
@@ -54,7 +60,7 @@ impl Mp4H264Stream {
         let reader = Mp4Reader::read_header(BufReader::new(file), size)
             .map_err(|e| format!("无法解析 MP4/MOV 容器（请确认是标准 H.264 MP4）：{e}"))?;
 
-        let mut chosen: Option<(u32, u32, u64, u32, u32, f32, u32, usize, Vec<u8>)> = None;
+        let mut chosen: Option<(u32, u32, u64, u32, u32, f32, u32, bool, u8, usize, Vec<u8>)> = None;
         for (&tid, track) in reader.tracks() {
             if track.track_type().ok() != Some(TrackType::Video) {
                 continue;
@@ -68,6 +74,24 @@ impl Mp4H264Stream {
             let height = track.height() as u32;
             let fps = (track.frame_rate() as f32).clamp(1.0, 240.0);
             let sample_count = track.sample_count();
+            let has_b_frames = track
+                .trak
+                .mdia
+                .minf
+                .stbl
+                .ctts
+                .as_ref()
+                .is_some_and(|c| !c.entries.is_empty());
+            let avc_profile = track
+                .trak
+                .mdia
+                .minf
+                .stbl
+                .stsd
+                .avc1
+                .as_ref()
+                .map(|a| a.avcc.avc_profile_indication)
+                .unwrap_or(66);
             let nal_len = track
                 .trak
                 .mdia
@@ -109,6 +133,8 @@ impl Mp4H264Stream {
                 height,
                 fps,
                 sample_count,
+                has_b_frames,
+                avc_profile,
                 nal_len,
                 param_sets,
             ));
@@ -123,6 +149,8 @@ impl Mp4H264Stream {
             height,
             fps,
             sample_count,
+            has_b_frames,
+            avc_profile,
             nal_length_size,
             annexb_param_sets,
         )) = chosen
@@ -140,6 +168,8 @@ impl Mp4H264Stream {
             height,
             fps,
             sample_count,
+            has_b_frames,
+            avc_profile,
             nal_length_size,
             annexb_param_sets,
         })
@@ -171,14 +201,14 @@ impl Mp4H264Stream {
         }
         avcc_to_annexb(&sample.bytes, self.nal_length_size, out_buf);
 
+        let dts_ms = sample.start_time.saturating_mul(1000) / self.timescale as u64;
         let pts_ticks = (sample.start_time as i64).saturating_add(sample.rendering_offset as i64);
         let pts_ms = (pts_ticks.max(0) as u64).saturating_mul(1000) / self.timescale as u64;
         let duration_ms = (sample.duration as u64).saturating_mul(1000) / self.timescale as u64;
         Ok(Some(VideoSampleEntry {
-            sample_id,
+            dts_ms,
             pts_ms,
             duration_ms: duration_ms.max(1),
-            is_sync: sample.is_sync,
         }))
     }
 
@@ -254,13 +284,16 @@ pub fn yuv420_to_rgba8<Y: YUVSource>(yuv: &Y) -> (u32, u32, Vec<u8>) {
     let u_plane = yuv.u();
     let v_plane = yuv.v();
 
-    let step = if src_w > 2400 || src_h > 1800 {
-        3
-    } else if src_w > MAX_DISPLAY_WIDTH || src_h > MAX_DISPLAY_HEIGHT {
-        2
-    } else {
-        1
-    };
+    let mut step = 1usize;
+    while (src_w / step) > MAX_DISPLAY_WIDTH
+        || (src_h / step) > MAX_DISPLAY_HEIGHT
+        || (src_w / step).saturating_mul(src_h / step) > MAX_DISPLAY_PIXELS
+    {
+        step += 1;
+        if step >= 8 {
+            break;
+        }
+    }
     let out_w = (src_w / step).max(1);
     let out_h = (src_h / step).max(1);
     let mut rgba = vec![255u8; out_w * out_h * 4];

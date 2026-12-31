@@ -185,6 +185,8 @@ impl QuickAgentApp {
     pub(super) fn update_hub_share(&mut self, action: A) -> Task<Message> {
         match action {
             A::ShareStart { room_id, mode } => {
+                self.hub.room_menu_open = false;
+                self.hub.room_menu_confirm = None;
                 let Some(device) = self.hub.device.clone() else {
                     self.hub.error = "请先登录 Hub".into();
                     return Task::none();
@@ -233,6 +235,8 @@ impl QuickAgentApp {
                 self.notify_toast(self.hub.notice.clone(), false)
             }
             A::ShareStop => {
+                self.hub.room_menu_open = false;
+                self.hub.room_menu_confirm = None;
                 if self.hub.host_share.take().is_some() {
                     self.hub.notice = "已结束实时会话共享".into();
                     return self.notify_toast("已结束实时会话共享", false);

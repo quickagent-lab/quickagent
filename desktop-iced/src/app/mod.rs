@@ -35,6 +35,7 @@ mod update_hub_contacts;
 mod update_hub_drive;
 mod update_hub_inbox;
 mod update_hub_media;
+mod update_hub_nes;
 mod update_hub_phase2;
 mod update_hub_phase3;
 mod update_hub_phase4;

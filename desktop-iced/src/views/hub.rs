@@ -603,6 +603,8 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
             format!("● 语音中 · {} 人", room.voice.len())
         } else if let Some(m) = last_mail {
             crate::views::hub_msg_menu::summarize_mail_snippet(m, 20)
+        } else if room.is_personal_drive() {
+            "私密云盘 · 仅自己可见".into()
         } else if room.kind == "meeting" {
             format!(
                 "{} · {} 人",
@@ -781,7 +783,9 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
     };
 
     let device = h.device.as_ref();
-    let meta_desc = if room.kind == "meeting" {
+    let meta_desc = if room.is_personal_drive() {
+        "私密云盘 · 仅自己可见".into()
+    } else if room.kind == "meeting" {
         let kind_word = if room.project.is_some() { "项目群" } else { "群聊" };
         if room.agents.is_empty() {
             format!("{kind_word} · {} 人", room.members)
@@ -985,6 +989,8 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         let bubble: Element<'_, Message> =
             if let Some(fwd_el) = crate::views::hub_msg_menu::view_forward_card(h, mail, own, p) {
                 fwd_el
+            } else if let Some(inv_el) = crate::views::hub_nes_overlay::view_game_invite_card(h, mail, own, false, p) {
+                inv_el
             } else if let Some(av_el) = crate::views::hub_av::view_av_message(h, mail, own, p) {
                 av_el
             } else if let Some(media_el) = crate::views::hub_media::view_media_message(h, mail, own, p) {
@@ -1184,10 +1190,6 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
         stage = stage.push(drop_bar);
     }
 
-    if let Some(staged_bar) = crate::views::hub_msg_menu::view_staged_files_bar(h, p) {
-        stage = stage.push(hairline_h(p)).push(staged_bar);
-    }
-
     if h.picker_open {
         stage = stage.push(crate::views::hub_media::view_picker_popover(h, p));
     }
@@ -1264,10 +1266,15 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
     .align_y(Alignment::Center);
 
     let send_room_id = room.id.clone();
+    let editor_h = if h.staged_files.is_empty() { 68 } else { 44 };
     let editor_widget = text_editor(&h.editor)
-        .placeholder("输入消息，或直接 Ctrl+V 粘贴图片/文件、拖入文件发送…")
+        .placeholder(if h.staged_files.is_empty() {
+            "输入消息，或直接 Ctrl+V 粘贴图片/文件、拖入文件发送…"
+        } else {
+            "可附带一句说明，按 Enter 或点右下角「发送」一并发出…"
+        })
         .size(13.5)
-        .height(68)
+        .height(editor_h)
         .on_action(move |edit| Message::Hub(A::Draft(h.selected.clone(), edit)))
         .key_binding(move |key_press| {
             let mods = key_press.modifiers;
@@ -1309,10 +1316,17 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             selection: p.brand_soft,
         });
 
+    let send_label = if h.staged_files.is_empty() {
+        "发送".to_string()
+    } else if h.staged_files.len() == 1 {
+        "发送".to_string()
+    } else {
+        format!("发送 ({})", h.staged_files.len())
+    };
     let composer_footer = row![
         space::horizontal(),
         btn(
-            "发送",
+            send_label,
             Some(UiIcon::ArrowUp),
             A::Send(room.id.clone()),
             can_send,
@@ -1331,8 +1345,13 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
             .push(hairline_h(p))
             .push(crate::views::hub_av::view_voice_recorder_bar(rec, p));
     } else {
+        let mut composer_col = column![composer_toolbar].spacing(6);
+        if let Some(staged_cards) = crate::views::hub_msg_menu::view_staged_files_bar(h, p) {
+            composer_col = composer_col.push(staged_cards);
+        }
+        composer_col = composer_col.push(editor_widget).push(composer_footer);
         stage = stage.push(hairline_h(p)).push(
-            container(column![composer_toolbar, editor_widget, composer_footer].spacing(6))
+            container(composer_col)
                 .padding(Padding {
                     top: 8.0,
                     right: 20.0,

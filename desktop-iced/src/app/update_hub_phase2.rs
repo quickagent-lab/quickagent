@@ -393,10 +393,14 @@ impl QuickAgentApp {
                 Task::none()
             }
             A::RemoveFriend { peer_id, name } => {
+                self.hub.room_menu_open = false;
+                self.hub.room_menu_confirm = None;
                 self.hub.notice = format!("正在删除好友 {name}…");
                 self.hub.call("friends/remove", json!({ "peer_id": peer_id }))
             }
             A::BlockUser { target_id, name } => {
+                self.hub.room_menu_open = false;
+                self.hub.room_menu_confirm = None;
                 self.hub.notice = format!("正在拉黑 {name}…");
                 self.hub
                     .call("contacts/block", json!({ "target_id": target_id }))
@@ -406,6 +410,8 @@ impl QuickAgentApp {
                     .call("contacts/unblock", json!({ "target_id": target_id }))
             }
             A::ToggleRoomPin(room_id) => {
+                self.hub.room_menu_open = false;
+                self.hub.room_menu_confirm = None;
                 let next = !self
                     .hub
                     .room_prefs
@@ -422,6 +428,8 @@ impl QuickAgentApp {
                 )
             }
             A::ToggleRoomMute(room_id) => {
+                self.hub.room_menu_open = false;
+                self.hub.room_menu_confirm = None;
                 let next = !self
                     .hub
                     .room_prefs

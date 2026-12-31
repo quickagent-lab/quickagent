@@ -64,6 +64,34 @@ fn install_crash_log_hook() {
     }));
 }
 
+#[cfg(target_os = "linux")]
+fn prefer_x11_when_available_for_dnd() {
+    // `winit 0.30` (used by `iced 0.14`) does not implement Wayland `wl_data_device`
+    // file drag-and-drop (`HoveredFile` / `DroppedFile` are X11-only on Linux).
+    // When XWayland (`DISPLAY`) is available and the user did not opt into native Wayland
+    // (`QA_FORCE_WAYLAND=1`), prefer X11/XWayland so OS file drag-and-drop, window pin,
+    // and screen capture work reliably on KDE Plasma / GNOME Wayland sessions.
+    let force_wayland = std::env::var("QA_FORCE_WAYLAND")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
+    let has_x11_display = std::env::var("DISPLAY")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if !force_wayland && has_x11_display {
+        // SAFETY: Called once at the very start of `main()` before spawning threads.
+        unsafe {
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::remove_var("WAYLAND_SOCKET");
+            if std::env::var("EGL_PLATFORM")
+                .ok()
+                .is_some_and(|v| v.eq_ignore_ascii_case("wayland"))
+            {
+                std::env::remove_var("EGL_PLATFORM");
+            }
+        }
+    }
+}
+
 fn main() -> iced::Result {
     quickagent_bridge::memory_trim::configure_allocator();
     qa_iced_kernel::register_restart_command_hook(gpu_guard::reset_command);
@@ -78,6 +106,9 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+
+    #[cfg(target_os = "linux")]
+    prefer_x11_when_available_for_dnd();
 
     gpu_guard::prepare_gui_backend(&desktop_data_dir());
 
@@ -636,6 +667,9 @@ impl QuickAgentApp {
         use keyboard::key::{Code, Physical};
         if pressed {
             match (physical_key, key) {
+                (Physical::Code(Code::F2), _) | (_, Key::Named(Named::F2)) => {
+                    return Some(Message::Hub(HubAction::NesOverlayToggle));
+                }
                 (Physical::Code(Code::F5), _) | (_, Key::Named(Named::F5)) => {
                     return Some(Message::Nes(NesMessage::SaveSlot(0)));
                 }
@@ -800,7 +834,13 @@ impl QuickAgentApp {
 
         let mut subscriptions = vec![win_and_keys, ticker, mem_ticker];
         if self.hub.device.is_some() {
-            let seconds = if self.hub.open { 2 } else { 8 };
+            let seconds = if self.hub.open
+                || (self.state.active_dock == ActiveDock::Nes && self.hub.nes_overlay_open)
+            {
+                2
+            } else {
+                8
+            };
             subscriptions.push(time::every(Duration::from_secs(seconds)).map(|_| Message::Hub(HubAction::Tick)));
         }
         if self.hub.share_active() {
@@ -819,19 +859,21 @@ impl QuickAgentApp {
             || self.hub.voice_player.is_some()
             || self.hub.voice_recorder.is_some()
         {
-            let av_ms = if let Some(m) = self.hub.media_player.as_ref()
-                && m.is_video
-                && m.player.is_some()
-                && m.snap.state == qa_media_player::PlayerState::Playing
-            {
-                if m.snap.fps > 36.0 { 16 } else { 25 }
+            let playing_video = self.hub.media_player.as_ref().is_some_and(|m| {
+                m.is_video
+                    && m.player.is_some()
+                    && m.snap.state == qa_media_player::PlayerState::Playing
+            });
+            if playing_video {
+                // VSync-locked presentation (matches NES/Studio3D): eliminates timer-beat judder
+                // on 24/30/60 FPS video without altering native source cadence.
+                subscriptions.push(window::frames().map(|_| Message::Hub(HubAction::AvTick)));
             } else {
-                50 // 20 FPS smooth waveform / scrubber / voice level meter
-            };
-            subscriptions.push(
-                time::every(Duration::from_millis(av_ms))
-                    .map(|_| Message::Hub(HubAction::AvTick)),
-            );
+                subscriptions.push(
+                    time::every(Duration::from_millis(50))
+                        .map(|_| Message::Hub(HubAction::AvTick)),
+                );
+            }
         }
         if self.state.client.as_ref().is_some_and(|c| c.is_embedded()) {
             // No polling or mirrored document: hand each RPC to the ordinary Elm update loop.
@@ -1094,6 +1136,12 @@ impl QuickAgentApp {
 
         if self.state.supports_code_chat_dock() && !self.state.code_chat.open {
             layers.push(views::right_panel::view_code_chat_launcher(&self.state, p));
+        }
+        if self.state.active_dock == ActiveDock::Nes
+            && let Some(nes_hub) =
+                views::hub_nes_overlay::view_nes_hub_overlay(&self.hub, &self.state.nes_studio, p)
+        {
+            layers.push(nes_hub);
         }
 
         if let Some(mp) = views::chat::view_model_picker_overlay(&self.state, p) {

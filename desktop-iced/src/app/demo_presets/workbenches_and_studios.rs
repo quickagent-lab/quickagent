@@ -1256,11 +1256,29 @@ impl QuickAgentApp {
                             ..Default::default()
                         });
                     }
-                    Some("nes_studio" | "nes_studio_cinema" | "nes_studio_netplay_host" | "nes_studio_arcade") => {
+                    Some(
+                        "nes_studio"
+                        | "nes_studio_cinema"
+                        | "nes_studio_netplay_host"
+                        | "nes_studio_arcade"
+                        | "nes_hub_overlay"
+                        | "nes_hub_collapsed"
+                        | "hub_game_invite",
+                    ) => {
                         let cinema = shot_state == Some("nes_studio_cinema");
-                        let demo_host = shot_state == Some("nes_studio_netplay_host");
+                        let demo_host = matches!(
+                            shot_state,
+                            Some("nes_studio_netplay_host" | "nes_hub_overlay" | "nes_hub_collapsed")
+                        );
                         let demo_arcade = shot_state == Some("nes_studio_arcade");
-                        self.state.active_dock = ActiveDock::Nes;
+                        let demo_hub_overlay = shot_state == Some("nes_hub_overlay");
+                        let demo_hub_collapsed = shot_state == Some("nes_hub_collapsed");
+                        let demo_full_hub = shot_state == Some("hub_game_invite");
+                        self.state.active_dock = if demo_full_hub {
+                            ActiveDock::Hub
+                        } else {
+                            ActiveDock::Nes
+                        };
                         let w = 240u32;
                         let h = 160u32;
                         let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -1418,17 +1436,191 @@ impl QuickAgentApp {
                                 },
                                 ..NesSnapshot::default()
                             },
-                            frame_handle: Some(iced::widget::image::Handle::from_rgba(w, h, rgba)),
+                            frame_handle: Some(iced::widget::image::Handle::from_rgba(w, h, rgba.clone())),
                             library_gba_dir: Some("D:/gbaRoms/Binaries".into()),
                             library_arcade_dir: Some("D:/arcadeRoms".into()),
                             library_system_filter: if demo_arcade { "all".into() } else { "gba".into() },
                             library_roms: roms,
                             library_lower_names: lower,
-                            library_open: true,
+                            library_open: !demo_hub_overlay && !demo_hub_collapsed,
                             cinema_mode: cinema,
                             easy_combo_mode: demo_arcade,
                             ..NesStudioState::default()
                         };
+                        if demo_hub_overlay || demo_hub_collapsed || demo_full_hub {
+                            let cover_path = std::env::temp_dir().join("qa_demo_nes_invite_cover.png");
+                            if let Some(img) = image::RgbaImage::from_raw(w, h, rgba) {
+                                let _ = img.save(&cover_path);
+                            }
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as i64;
+                            let inv = crate::views::hub_nes_overlay::HubGameInvite {
+                                v: 1,
+                                system: "nes".into(),
+                                title: "双截龙 2 · 复仇".into(),
+                                addr: "10.254.0.12:49321".into(),
+                                pin: "4829".into(),
+                                host: "梁辰".into(),
+                                max_players: 2,
+                                players: 1,
+                                cover_id: "demo_cover_1".into(),
+                                note: "2P 空位，点卡片直接开打！".into(),
+                            };
+                            let inv_text = crate::views::hub_nes_overlay::format_game_invite_text(&inv);
+                            self.hub.device = Some(HubDevice {
+                                server: "http://10.254.0.1:41201".into(),
+                                id: "u_me".into(),
+                                name: "梁辰".into(),
+                                token: "demo_tok".into(),
+                            });
+                            self.hub.status = "已连接".into();
+                            self.hub.open = demo_full_hub;
+                            self.hub.nes_overlay_open = demo_hub_overlay;
+                            self.hub.media_cache.insert("demo_cover_1".into(), cover_path);
+                            self.hub.rooms = vec![
+                                HubRoom {
+                                    id: "r_group".into(),
+                                    name: "午休开黑群".into(),
+                                    kind: "meeting".into(),
+                                    online: true,
+                                    members: 3,
+                                    host: true,
+                                    project: None,
+                                    agents: Vec::new(),
+                                    peer_id: None,
+                                    is_private_drive: false,
+                                    voice: Vec::new(),
+                                    shares: Vec::new(),
+                                },
+                                HubRoom {
+                                    id: "r_zhao".into(),
+                                    name: "zhaowh".into(),
+                                    kind: "direct".into(),
+                                    online: true,
+                                    members: 2,
+                                    host: false,
+                                    project: None,
+                                    agents: Vec::new(),
+                                    peer_id: Some("u_zhao".into()),
+                                    is_private_drive: false,
+                                    voice: Vec::new(),
+                                    shares: Vec::new(),
+                                },
+                                HubRoom {
+                                    id: "r_ma".into(),
+                                    name: "mahaiqing".into(),
+                                    kind: "direct".into(),
+                                    online: true,
+                                    members: 2,
+                                    host: false,
+                                    project: None,
+                                    agents: Vec::new(),
+                                    peer_id: Some("u_ma".into()),
+                                    is_private_drive: false,
+                                    voice: Vec::new(),
+                                    shares: Vec::new(),
+                                },
+                            ];
+                            self.hub.selected = "r_group".into();
+                            self.hub.mails = vec![
+                                HubMail {
+                                    seq: 1,
+                                    from: "u_zhao".into(),
+                                    room_id: "r_group".into(),
+                                    sender: "zhaowh".into(),
+                                    created_at: now_ms - 180_000,
+                                    kind: "text".into(),
+                                    text: "午休了，双截龙 2 谁建个房？".into(),
+                                    agent_id: None,
+                                    agent_owner: None,
+                                    agent_name: None,
+                                    reply_to_seq: None,
+                                    recalled_at: None,
+                                },
+                                HubMail {
+                                    seq: 2,
+                                    from: "u_me".into(),
+                                    room_id: "r_group".into(),
+                                    sender: "梁辰".into(),
+                                    created_at: now_ms - 90_000,
+                                    kind: "text".into(),
+                                    text: inv_text,
+                                    agent_id: None,
+                                    agent_owner: None,
+                                    agent_name: None,
+                                    reply_to_seq: None,
+                                    recalled_at: None,
+                                },
+                                HubMail {
+                                    seq: 3,
+                                    from: "u_ma".into(),
+                                    room_id: "r_group".into(),
+                                    sender: "mahaiqing".into(),
+                                    created_at: now_ms - 35_000,
+                                    kind: "sticker".into(),
+                                    text: r#"{"id":"hc_rush","label":"火速赶来"}"#.into(),
+                                    agent_id: None,
+                                    agent_owner: None,
+                                    agent_name: None,
+                                    reply_to_seq: None,
+                                    recalled_at: None,
+                                },
+                                HubMail {
+                                    seq: 4,
+                                    from: "u_zhao".into(),
+                                    room_id: "r_zhao".into(),
+                                    sender: "zhaowh".into(),
+                                    created_at: now_ms - 15_000,
+                                    kind: "text".into(),
+                                    text: "我点卡片上车了，2P 等我！".into(),
+                                    agent_id: None,
+                                    agent_owner: None,
+                                    agent_name: None,
+                                    reply_to_seq: None,
+                                    recalled_at: None,
+                                },
+                            ];
+                            if demo_hub_overlay {
+                                self.hub.room_prefs.insert(
+                                    "r_group".into(),
+                                    HubRoomPref {
+                                        read_seq: 3,
+                                        pinned: false,
+                                        muted: false,
+                                    },
+                                );
+                            }
+                            if demo_full_hub {
+                                self.hub.staged_files = vec![
+                                    HubStagedFile {
+                                        path: std::path::PathBuf::from("/tmp/智慧机房监测与数字化指挥平台.pptx"),
+                                        name: "智慧机房监测与数字化指挥平台.pptx".into(),
+                                        size: 3_774_873,
+                                        is_image: false,
+                                        is_video: false,
+                                        is_audio: false,
+                                    },
+                                    HubStagedFile {
+                                        path: std::path::PathBuf::from("/tmp/叶片巡检二次报价.xlsx"),
+                                        name: "叶片巡检二次报价.xlsx".into(),
+                                        size: 248_320,
+                                        is_image: false,
+                                        is_video: false,
+                                        is_audio: false,
+                                    },
+                                    HubStagedFile {
+                                        path: std::path::PathBuf::from("/tmp/双截龙实录.mp4"),
+                                        name: "双截龙实录.mp4".into(),
+                                        size: 3_040_870,
+                                        is_image: false,
+                                        is_video: true,
+                                        is_audio: false,
+                                    },
+                                ];
+                            }
+                        }
                     }
                     Some("collapsed") => {
                         self.state.sidebar_collapsed = true;

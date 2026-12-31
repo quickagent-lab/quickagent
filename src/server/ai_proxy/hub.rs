@@ -510,7 +510,8 @@ fn rooms(
         (SELECT COUNT(*) FROM members m WHERE m.room=r.id),r.owner=?1,r.project,
         (SELECT json_group_array(json_object('id',g.id,'name',g.name,'owner',g.owner,'account',a2.name))
          FROM agents g JOIN accounts a2 ON a2.id=g.owner WHERE g.room=r.id AND g.enabled=1),
-        CASE WHEN r.kind='direct' THEN a.id ELSE NULL END
+        CASE WHEN r.kind='direct' THEN a.id ELSE NULL END,
+        (r.kind='meeting' AND (r.id LIKE 'drv_%' OR r.code LIKE 'priv_%'))
         FROM members m JOIN rooms r ON r.id=m.room
         JOIN accounts a ON a.id=CASE WHEN r.kind='direct' AND r.owner=?1 THEN r.other ELSE r.owner END
         WHERE m.account=?1 ORDER BY r.rowid DESC").map_err(internal)?;
@@ -521,6 +522,7 @@ fn rooms(
             "project":r.get::<_,Option<String>>(6)?,
             "agents":serde_json::from_str::<Value>(&r.get::<_,String>(7)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
             "peer_id":r.get::<_,Option<String>>(8)?,
+            "is_private_drive":r.get::<_,bool>(9)?,
             "voice":calls.names(&room_id),
             "shares":shares.summaries_for_room(&room_id)}))
     }).map_err(internal)?.collect::<rusqlite::Result<_>>().map_err(internal)

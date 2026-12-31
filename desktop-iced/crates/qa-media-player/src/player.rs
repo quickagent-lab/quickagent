@@ -414,6 +414,24 @@ fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
     ctrl.video_fps_x100
         .store((stream.fps * 100.0).round() as u32, Ordering::Relaxed);
 
+    // OpenH264 only supports Baseline / Constrained-Main cleanly; High-Profile or B-frame
+    // (`ctts`) H.264 streams drop frames / reorder poorly under OpenH264. When `ffmpeg` is
+    // available on the host, route High/B-frame streams directly to the native SIMD ffmpeg pipe
+    // for exact presentation-order 30/60 FPS playback!
+    if (stream.has_b_frames || stream.avc_profile >= 100)
+        && crate::ffmpeg_decode::ffmpeg_path().is_some()
+    {
+        let meta = crate::video_decode::VideoMeta {
+            duration_ms: stream.duration_ms,
+            width: stream.width,
+            height: stream.height,
+            fps: stream.fps,
+        };
+        drop(stream);
+        run_ffmpeg_video_worker(path, meta, ctrl);
+        return;
+    }
+
     let mut decoder = match Decoder::new() {
         Ok(d) => d,
         Err(e) => {
@@ -505,10 +523,15 @@ fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
         };
         sample_id += 1;
 
+        // Use monotonic DTS for B-frame streams when falling back to pure-Rust OpenH264 so
+        // out-of-order decode timestamps never trigger false lag drops.
+        let pace_ms = if stream.has_b_frames {
+            entry.dts_ms
+        } else {
+            entry.pts_ms
+        };
         let clock_ms = ctrl.interpolated_clock_ms();
-        // If we are lagging > 65ms behind clock on a non-sync frame, decode to keep reference state
-        // intact, but skip the YUV->RGBA conversion to catch up effortlessly!
-        let lagging = rendered_first && clock_ms > entry.pts_ms.saturating_add(65);
+        let lagging = rendered_first && clock_ms > pace_ms.saturating_add(65);
 
         let decoded_rgba = match decoder.decode(&packet_buf) {
             Ok(Some(yuv)) if !lagging => Some(yuv420_to_rgba8(&yuv)),
@@ -519,7 +542,7 @@ fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
             continue;
         };
 
-        // 5. Pace frame presentation precisely to `entry.pts_ms` (sub-ms sleep, wakes immediately on seek/stop)
+        // 5. Pace frame presentation precisely to `pace_ms` (sub-ms sleep, wakes immediately on seek/stop)
         if rendered_first {
             loop {
                 if ctrl.stop.load(Ordering::Acquire)
@@ -532,16 +555,18 @@ fn run_video_worker(path: &Path, ctrl: Arc<SharedCtrl>) {
                     continue;
                 }
                 let now_ms = ctrl.interpolated_clock_ms();
-                if now_ms >= entry.pts_ms {
+                if now_ms >= pace_ms {
                     break;
                 }
-                let wait_ms = ((entry.pts_ms - now_ms) as f64 / ctrl.speed()).round() as u64;
+                let wait_ms = ((pace_ms - now_ms) as f64 / ctrl.speed()).round() as u64;
                 if wait_ms > 2 {
                     std::thread::sleep(Duration::from_millis((wait_ms - 1).min(8)));
                 } else {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
+        } else if !ctrl.has_audio.load(Ordering::Acquire) {
+            ctrl.set_clock_anchor(pace_ms as f64, !ctrl.paused.load(Ordering::Acquire));
         }
 
         if ctrl.stop.load(Ordering::Acquire) {
@@ -643,6 +668,8 @@ fn run_ffmpeg_video_worker(path: &Path, meta: crate::video_decode::VideoMeta, ct
                 let wait_ms = ((pts_ms - now_ms) as f64 / ctrl.speed()).round() as u64;
                 std::thread::sleep(Duration::from_millis(wait_ms.saturating_sub(1).clamp(1, 8)));
             }
+        } else if !ctrl.has_audio.load(Ordering::Acquire) {
+            ctrl.set_clock_anchor(base_pts_ms, !ctrl.paused.load(Ordering::Acquire));
         }
 
         if ctrl.stop.load(Ordering::Acquire) {

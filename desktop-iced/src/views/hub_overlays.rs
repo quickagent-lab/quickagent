@@ -9,7 +9,10 @@
 use crate::{
     app::Hub,
     icons::{UiIcon, ui_icon},
-    state::{HubAction as A, HubForwardMode, HubMail, HubSearchTab, Message},
+    state::{
+        HubAction as A, HubForwardMode, HubMail, HubRoom, HubRoomMenuConfirm, HubSearchTab,
+        HubShareMode, Message,
+    },
     theme::*,
     views::{
         bold_font,
@@ -23,7 +26,7 @@ use crate::{
     },
 };
 use iced::{
-    Alignment, Border, Color, Element, Length,
+    Alignment, Border, Color, Element, Length, Padding, Shadow, Vector,
     widget::{button, column, container, mouse_area, opaque, row, scrollable, space, text, text_input},
 };
 
@@ -917,4 +920,352 @@ fn view_favorites_modal(h: &Hub, p: Palette) -> Element<'_, Message> {
         580.0,
         p,
     )
+}
+
+/// Option A grouped `···` dropdown menu anchored to the top-right of the Hub chat stage.
+/// Pure-Paper × TIM borderless shadow card with three sections:
+/// 1. 协作与语音 (共享仅看 / 共享协作 / 发起语音 or active share/voice controls)
+/// 2. 消息与内容 (我的收藏 / 置顶会话 / 消息免打扰)
+/// 3. 关系管理 (private chats only: 删除好友 / 拉黑此联系人, each with inline 2-click confirm)
+pub(crate) fn view_room_header_menu<'a>(
+    h: &'a Hub,
+    room: &'a HubRoom,
+    p: Palette,
+) -> Element<'a, Message> {
+    let dark = p.bg_paper.r < 0.25;
+    let ready = !h.busy;
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let ink4 = rgba(p.ink_4);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+
+    let section_title = |label: &'static str| -> Element<'a, Message> {
+        container(
+            text(label)
+                .size(10.5)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink4),
+        )
+        .padding([4, 10])
+        .into()
+    };
+
+    let menu_row = |label: String,
+                    badge: Option<&'static str>,
+                    icon: UiIcon,
+                    fg: Color,
+                    hover_bg: Color,
+                    enabled: bool,
+                    event: A|
+     -> Element<'a, Message> {
+        let eff_fg = if enabled { fg } else { ink4 };
+        let mut r = row![
+            ui_icon(icon, 13.0, eff_fg),
+            text(label)
+                .size(12.2)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(eff_fg),
+            space::horizontal(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        if let Some(tag) = badge {
+            r = r.push(
+                text(tag)
+                    .size(10.5)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if enabled { brand_deep } else { ink4 }),
+            );
+        }
+
+        button(r)
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(flat_button(
+                Color::TRANSPARENT,
+                if enabled { hover_bg } else { Color::TRANSPARENT },
+                eff_fg,
+                8.0.into(),
+            ))
+            .on_press_maybe(enabled.then_some(Message::Hub(event)))
+            .into()
+    };
+
+    let sharing_here = h
+        .host_share
+        .as_ref()
+        .is_some_and(|s| s.room_id == room.id);
+    let can_start_share = ready && h.host_share.is_none();
+    let has_voice = !room.voice.is_empty();
+    let pref = h.room_prefs.get(&room.id);
+    let is_pinned = pref.is_some_and(|pr| pr.pinned);
+    let is_muted = pref.is_some_and(|pr| pr.muted);
+    let is_private_drive = room.is_personal_drive();
+
+    let mut items = column![]
+        .spacing(2)
+        .width(Length::Fixed(224.0));
+
+    if !is_private_drive {
+        items = items.push(section_title("协作与语音"));
+        if sharing_here {
+            items = items.push(menu_row(
+                "结束当前共享".into(),
+                None,
+                UiIcon::Close,
+                coral,
+                p.coral_soft,
+                true,
+                A::ShareStop,
+            ));
+        } else {
+            items = items
+                .push(menu_row(
+                    "共享仅看".into(),
+                    None,
+                    UiIcon::Layers,
+                    ink1,
+                    p.bg_tint_solid,
+                    can_start_share,
+                    A::ShareStart {
+                        room_id: room.id.clone(),
+                        mode: HubShareMode::Observe,
+                    },
+                ))
+                .push(menu_row(
+                    "共享协作".into(),
+                    None,
+                    UiIcon::Bolt,
+                    brand_deep,
+                    p.brand_mist,
+                    can_start_share,
+                    A::ShareStart {
+                        room_id: room.id.clone(),
+                        mode: HubShareMode::Control,
+                    },
+                ));
+        }
+
+        if let Some(call) = &h.voice {
+            items = items
+                .push(menu_row(
+                    if call.muted() {
+                        "取消语音静音".into()
+                    } else {
+                        "语音静音".into()
+                    },
+                    None,
+                    UiIcon::Chat,
+                    ink1,
+                    p.bg_tint_solid,
+                    true,
+                    A::VoiceMute,
+                ))
+                .push(menu_row(
+                    "挂断语音".into(),
+                    None,
+                    UiIcon::Close,
+                    coral,
+                    p.coral_soft,
+                    true,
+                    A::VoiceLeave,
+                ));
+        } else {
+            items = items.push(menu_row(
+                if has_voice {
+                    "加入语音".into()
+                } else {
+                    "发起语音".into()
+                },
+                has_voice.then_some("通话中"),
+                UiIcon::Chat,
+                if has_voice { brand_deep } else { ink1 },
+                if has_voice {
+                    p.brand_mist
+                } else {
+                    p.bg_tint_solid
+                },
+                ready,
+                A::VoiceJoin,
+            ));
+        }
+
+        items = items.push(container(hairline_h(p)).padding([3, 6]));
+    }
+
+    items = items
+        .push(section_title("消息与内容"))
+        .push(menu_row(
+            "我的收藏".into(),
+            None,
+            UiIcon::Doc,
+            ink1,
+            p.bg_tint_solid,
+            ready,
+            A::OpenFavorites,
+        ))
+        .push(menu_row(
+            if is_pinned {
+                "取消置顶会话".into()
+            } else {
+                "置顶此会话".into()
+            },
+            is_pinned.then_some("已置顶"),
+            UiIcon::Pin,
+            if is_pinned { brand_deep } else { ink1 },
+            p.bg_tint_solid,
+            ready,
+            A::ToggleRoomPin(room.id.clone()),
+        ))
+        .push(menu_row(
+            if is_muted {
+                "恢复消息提醒".into()
+            } else {
+                "消息免打扰".into()
+            },
+            is_muted.then_some("已静音"),
+            UiIcon::ShieldAsk,
+            if is_muted { brand_deep } else { ink1 },
+            p.bg_tint_solid,
+            ready,
+            A::ToggleRoomMute(room.id.clone()),
+        ));
+
+    if room.kind != "meeting"
+        && let Some(peer_id) = &room.peer_id
+    {
+        items = items
+            .push(container(hairline_h(p)).padding([3, 6]))
+            .push(section_title("关系管理"));
+
+        let confirm_box = |prompt: &'static str, confirm_label: &'static str, confirm_action: A| -> Element<'a, Message> {
+            container(
+                column![
+                    text(prompt)
+                        .size(11.4)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(coral),
+                    row![
+                        space::horizontal(),
+                        button(
+                            text("取消")
+                                .size(11.2)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        )
+                        .padding([4, 9])
+                        .style(flat_button(Color::TRANSPARENT, p.bg_paper, ink2, 6.0.into()))
+                        .on_press(Message::Hub(A::ArmRoomMenuConfirm(None))),
+                        button(
+                            text(confirm_label)
+                                .size(11.2)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(p.brand_ink),
+                        )
+                        .padding([4, 9])
+                        .style(flat_button(coral, coral, p.brand_ink, 6.0.into()))
+                        .on_press_maybe(ready.then_some(Message::Hub(confirm_action))),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.coral_soft, 8.0.into()))
+            .into()
+        };
+
+        if h.room_menu_confirm == Some(HubRoomMenuConfirm::RemoveFriend) {
+            items = items.push(confirm_box(
+                "确认删除该好友？",
+                "确认删除",
+                A::RemoveFriend {
+                    peer_id: peer_id.clone(),
+                    name: room.name.clone(),
+                },
+            ));
+        } else {
+            items = items.push(menu_row(
+                "删除好友".into(),
+                None,
+                UiIcon::Trash,
+                ink2,
+                p.bg_tint_solid,
+                ready,
+                A::ArmRoomMenuConfirm(Some(HubRoomMenuConfirm::RemoveFriend)),
+            ));
+        }
+
+        if h.room_menu_confirm == Some(HubRoomMenuConfirm::BlockUser) {
+            items = items.push(confirm_box(
+                "拉黑后将不再接收对方消息",
+                "确认拉黑",
+                A::BlockUser {
+                    target_id: peer_id.clone(),
+                    name: room.name.clone(),
+                },
+            ));
+        } else {
+            items = items.push(menu_row(
+                "拉黑此联系人".into(),
+                None,
+                UiIcon::Close,
+                coral,
+                p.coral_soft,
+                ready,
+                A::ArmRoomMenuConfirm(Some(HubRoomMenuConfirm::BlockUser)),
+            ));
+        }
+    }
+
+    let popup_bg = if dark { p.bg_tint_solid } else { p.bg_paper };
+    let popup_shadow = if dark { 0.44 } else { 0.14 };
+    let popup = opaque(
+        container(items)
+            .padding(7)
+            .style(move |_| container::Style {
+                background: Some(popup_bg.into()),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 12.0.into(),
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.04, 0.08, 0.12, popup_shadow),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 26.0,
+                },
+                ..Default::default()
+            }),
+    );
+
+    mouse_area(
+        container(popup)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                top: 48.0,
+                right: 16.0,
+                bottom: 12.0,
+                left: 12.0,
+            }),
+    )
+    .on_press(Message::Hub(A::CloseRoomMenu))
+    .into()
 }

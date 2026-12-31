@@ -334,8 +334,8 @@ pub async fn download_attachment(
         .await
         .map_err(|e| format!("无法创建缓存目录：{e}"))?;
 
-    let client = hub_async_client(&server, Duration::from_secs(60))?;
-    let resp = client
+    let client = hub_async_client(&server, Duration::from_secs(600))?;
+    let mut resp = client
         .get(format!(
             "{server}/agent/hub/v2/attachments/{}",
             urlencoding::encode(&id)
@@ -348,11 +348,20 @@ pub async fn download_attachment(
     if !status.is_success() {
         return Err(format!("附件下载失败 (HTTP {status})"));
     }
-    let bytes = resp.bytes().await.map_err(|_| "下载连接中断")?;
     let tmp = dest.with_extension("part");
-    tokio::fs::write(&tmp, &bytes)
+    let mut out = tokio::fs::File::create(&tmp)
         .await
-        .map_err(|e| format!("写入本地缓存失败：{e}"))?;
+        .map_err(|e| format!("创建本地缓存文件失败：{e}"))?;
+    use tokio::io::AsyncWriteExt;
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "下载连接中断")? {
+        if let Err(e) = out.write_all(&chunk).await {
+            drop(out);
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(format!("写入本地缓存失败：{e}"));
+        }
+    }
+    let _ = out.flush().await;
+    drop(out);
     if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(format!("保存附件失败：{e}"));

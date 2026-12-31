@@ -400,4 +400,45 @@ mod tests {
         assert_eq!(format_duration_mmss(65_400), "01:05");
         assert_eq!(format_duration_mmss(65_600), "01:06");
     }
+
+    #[test]
+    fn scaled_display_dims_stays_below_2mib_sync_limit() {
+        for (sw, sh) in [(1024, 1048), (1920, 1080), (2560, 1440), (3840, 2160), (960, 720)] {
+            let (dw, dh) = ffmpeg_decode::scaled_display_dims(sw, sh);
+            assert_eq!(dw % 2, 0);
+            assert_eq!(dh % 2, 0);
+            let bytes = (dw as usize) * (dh as usize) * 4;
+            assert!(
+                bytes < 1_800_000,
+                "{sw}x{sh} -> {dw}x{dh} ({bytes} bytes) exceeded iced_wgpu sync texture budget"
+            );
+        }
+    }
+
+    #[test]
+    fn real_video_playback_delivers_steady_frames_when_env_set() {
+        let Ok(path) = std::env::var("QA_TEST_VIDEO") else {
+            return;
+        };
+        let player = MediaPlayer::open(std::path::PathBuf::from(path), true);
+        let start = std::time::Instant::now();
+        let mut last_seq = 0u64;
+        let mut received = 0u64;
+        let mut dims = (0u32, 0u32, 0usize);
+        while start.elapsed() < std::time::Duration::from_millis(1200) {
+            if let Some(frame) = player.latest_frame_if_newer(last_seq) {
+                last_seq = frame.seq;
+                received += 1;
+                dims = (frame.width, frame.height, frame.rgba.len());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let snap = player.snapshot();
+        eprintln!(
+            "VIDEO BENCH: received={received} frames in 1.2s, frame_seq={}, dims={}x{} ({} bytes), fps={:.1}, pos={}ms",
+            snap.frame_seq, dims.0, dims.1, dims.2, snap.fps, snap.position_ms
+        );
+        assert!(received >= 25, "expected steady ~30fps delivery, got only {received} frames");
+        assert!(dims.2 < 1_800_000, "frame exceeded 1.8MB sync upload budget: {}", dims.2);
+    }
 }

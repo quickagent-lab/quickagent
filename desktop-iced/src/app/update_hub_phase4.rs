@@ -398,8 +398,17 @@ impl QuickAgentApp {
                             "thumb_id": thumb_id,
                         })
                         .to_string();
+                        let archive_task = self.maybe_auto_archive_room_attachment(
+                            &room_id,
+                            "video",
+                            &meta.id,
+                            &name,
+                        );
                         let cid = format!("vid-{}-{}", self.hub.serial_next(), meta.id);
-                        self.hub.send_custom_message(&room_id, &cid, "video", body)
+                        Task::batch([
+                            self.hub.send_custom_message(&room_id, &cid, "video", body),
+                            archive_task,
+                        ])
                     }
                     Err(e) => {
                         self.hub.notice.clear();
@@ -435,8 +444,17 @@ impl QuickAgentApp {
                             "peaks": peaks,
                         })
                         .to_string();
+                        let archive_task = self.maybe_auto_archive_room_attachment(
+                            &room_id,
+                            "audio",
+                            &meta.id,
+                            &name,
+                        );
                         let cid = format!("aud-{}-{}", self.hub.serial_next(), meta.id);
-                        self.hub.send_custom_message(&room_id, &cid, "audio", body)
+                        Task::batch([
+                            self.hub.send_custom_message(&room_id, &cid, "audio", body),
+                            archive_task,
+                        ])
                     }
                     Err(e) => {
                         self.hub.notice.clear();

@@ -173,7 +173,23 @@ pub(super) async fn offer(
             "在线闪传文件大小必须在 1 B 至 10 GiB 之间",
         ));
     }
-    let (me, _) = authenticate_and_check_room(db, &headers, input.room_id.clone()).await?;
+    let (me, _) = authenticate_and_check_room(db.clone(), &headers, input.room_id.clone()).await?;
+    {
+        let db_check = db.clone();
+        let rid_check = input.room_id.clone();
+        let is_priv = tokio::task::spawn_blocking(move || {
+            let conn = db_check.lock().map_err(internal)?;
+            super::drive::is_private_drive_room(&conn, &rid_check)
+        })
+        .await
+        .map_err(internal)??;
+        if is_priv {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "私密云盘仅自己可见，不支持在线闪传，请直接上传到云盘",
+            ));
+        }
+    }
     security.check_rate("file_relay", &me, 20, 60)?;
     hub.sweep();
 

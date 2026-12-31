@@ -100,9 +100,19 @@ pub struct HubRoom {
     #[serde(default)]
     pub peer_id: Option<String>,
     #[serde(default)]
+    pub is_private_drive: bool,
+    #[serde(default)]
     pub voice: Vec<String>,
     #[serde(default)]
     pub shares: Vec<HubShareSummary>,
+}
+
+impl HubRoom {
+    /// True when this room is the user's personal singleton private cloud drive
+    /// (works with both updated Hub servers exposing `is_private_drive` and older servers using `drv_` IDs).
+    pub fn is_personal_drive(&self) -> bool {
+        self.is_private_drive || (self.kind == "meeting" && self.members <= 1 && self.id.starts_with("drv_"))
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -821,7 +831,13 @@ pub enum HubAction {
     DriveSaveAttachment(i64),
     DriveListingLoaded(Result<HubDriveListing, String>),
     DriveOpDone(Result<String, String>),
-    DrivePrivateRoomCreated(Result<(String, String), String>),
+    DrivePrivateRoomCreated(Result<(String, String, bool), String>),
+    DriveChatFileUploaded {
+        room_id: String,
+        name: String,
+        local_path: std::path::PathBuf,
+        result: Result<(String, String, bool), String>,
+    },
     DriveToggleSyncSettings,
     DriveSyncToggleKind(u8),
     DriveSyncPickFolder,
@@ -928,6 +944,28 @@ pub enum HubAction {
     ToggleKind,
     Send(String),
     Stage(i64),
+    // NES console floating Hub mini-app & game netplay invite cards
+    NesOverlayToggle,
+    NesOverlayClose,
+    NesOverlayDraft(String),
+    NesOverlayNote(String),
+    NesOverlaySend,
+    NesOverlayToggleStickers,
+    NesOverlayStickerPack(usize),
+    NesOverlaySendInvite,
+    NesOverlayCaptureScreenshot,
+    NesInviteCoverUploaded {
+        room_id: String,
+        invite_json: String,
+        local_path: std::path::PathBuf,
+        result: Result<HubAttachmentMeta, String>,
+    },
+    NesJoinInvite {
+        addr: String,
+        pin: String,
+        title: String,
+        spectate: bool,
+    },
     Tick,
     AvTick,
     Finished {

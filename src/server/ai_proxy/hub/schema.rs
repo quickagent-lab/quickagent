@@ -6,6 +6,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version == 9 {
+        super::drive::consolidate_all_duplicate_private_rooms(&tx)?;
         return tx.commit();
     }
     if version == 8 {

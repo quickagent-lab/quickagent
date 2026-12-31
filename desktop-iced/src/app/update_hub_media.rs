@@ -71,7 +71,11 @@ pub(super) fn find_cached_hub_media(id: &str, name: &str) -> Option<PathBuf> {
 
 /// Copy a locally uploaded media file into `hub-cache/<id>_<safe_name>` (or fall back to `src`)
 /// so the sender can play their own video/audio immediately without re-downloading.
+/// Skips duplicating files larger than `OFFLINE_ATTACHMENT_LIMIT` onto disk.
 pub(super) fn cache_uploaded_local_file(id: &str, name: &str, src: &std::path::Path) -> PathBuf {
+    if std::fs::metadata(src).is_ok_and(|m| m.len() > OFFLINE_ATTACHMENT_LIMIT) {
+        return src.to_path_buf();
+    }
     let cache_dir = hub_media_cache_dir();
     let safe_name = sanitize_cache_name(name);
     let dest_name = if safe_name.trim().is_empty() {
@@ -115,6 +119,10 @@ impl QuickAgentApp {
                 && let Some(meta) = crate::views::hub_av::parse_voice_meta(mail)
             {
                 wanted.push((meta.id, format!("voice_{}.wav", mail.seq)));
+            } else if let Some(inv) = crate::views::hub_nes_overlay::parse_game_invite(mail)
+                && !inv.cover_id.is_empty()
+            {
+                wanted.push((inv.cover_id, format!("nes_cover_{}.png", mail.seq)));
             }
         }
         for (id, name) in wanted {
@@ -295,6 +303,7 @@ impl QuickAgentApp {
             }
             A::SendSticker { id, label } => {
                 self.hub.picker_open = false;
+                self.hub.nes_overlay_stickers = false;
                 let room_id = self.hub.selected.clone();
                 if room_id.is_empty() || self.hub.device.is_none() {
                     return Task::none();
@@ -310,6 +319,12 @@ impl QuickAgentApp {
                     return Task::none();
                 }
                 let is_img = matches!(action, A::PickImage);
+                let is_private_drive = self
+                    .hub
+                    .rooms
+                    .iter()
+                    .find(|r| r.id == room_id)
+                    .is_some_and(|r| r.is_personal_drive());
                 Task::perform(
                     async move {
                         let mut dlg = rfd::AsyncFileDialog::new();
@@ -317,6 +332,10 @@ impl QuickAgentApp {
                             dlg = dlg
                                 .set_title("选择图片添加到待发送区（可多选，按 Enter 或点发送发出）")
                                 .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"]);
+                        } else if is_private_drive {
+                            dlg = dlg.set_title(
+                                "选择要上传到私密云盘的文件（可多选，大文件自动分片断点续传至云盘）",
+                            );
                         } else {
                             dlg = dlg.set_title("选择视频/音频/文件添加到待发送区（可多选，≤20 MB 离线存，>20 MB 自动闪传）");
                         }
@@ -348,11 +367,17 @@ impl QuickAgentApp {
                         return Task::none();
                     }
                 };
+                let is_private_drive = self
+                    .hub
+                    .rooms
+                    .iter()
+                    .find(|r| r.id == room_id)
+                    .is_some_and(|r| r.is_personal_drive());
                 if size == 0 {
                     self.hub.error = "不能发送空文件".into();
                     return Task::none();
                 }
-                if size > LIVE_FILE_LIMIT {
+                if !is_private_drive && size > LIVE_FILE_LIMIT {
                     self.hub.error = "单个文件不能超过 10 GiB".into();
                     return Task::none();
                 }
@@ -370,8 +395,48 @@ impl QuickAgentApp {
                     return av_task;
                 }
 
-                // Large file (> 20 MiB): switch automatically to zero-disk live streaming relay!
-                if !force_image && size > OFFLINE_ATTACHMENT_LIMIT {
+                // Large file (> 20 MiB):
+                // - In personal private cloud drive: upload directly via 8 MiB chunked resumable
+                //   cloud drive upload (+ SHA-256 instant-upload) and zero-copy share into chat,
+                //   NEVER wait for a nonexistent peer to accept a live flash transfer!
+                // - In DM / multi-person group chat: switch to zero-disk live streaming relay.
+                if size > OFFLINE_ATTACHMENT_LIMIT && (is_private_drive || !force_image) {
+                    if is_private_drive {
+                        self.hub.uploading = true;
+                        self.hub.error.clear();
+                        self.hub.notice = format!(
+                            "正在上传「{file_name}」（{}）到私密云盘（支持秒传与 8 MiB 分片续传）…",
+                            crate::views::hub_media::format_bytes(size)
+                        );
+                        let srv = dev.server;
+                        let tok = dev.token;
+                        let rid = room_id.clone();
+                        let local_path = path.clone();
+                        let fname = file_name.clone();
+                        return Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    crate::kernel::hub_drive::upload_file_chunked_and_share(
+                                        &srv,
+                                        &tok,
+                                        &rid,
+                                        "",
+                                        &path,
+                                    )
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("上传任务异常：{e}")))
+                            },
+                            move |result| {
+                                Message::Hub(A::DriveChatFileUploaded {
+                                    room_id,
+                                    name: fname,
+                                    local_path,
+                                    result,
+                                })
+                            },
+                        );
+                    }
                     self.hub.error.clear();
                     self.hub.notice = format!(
                         "正在发起大文件在线闪传：{file_name}（{}，不占服务器空间）…",

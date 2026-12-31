@@ -55,6 +55,9 @@ pub(crate) fn summarize_mail_snippet(mail: &HubMail, max_graphemes: usize) -> St
     if mail.recalled_at.is_some() {
         return "[已撤回一条消息]".into();
     }
+    if let Some(inv) = crate::views::hub_nes_overlay::game_invite_snippet(mail, max_graphemes) {
+        return inv;
+    }
     if let Some(fwd) = parse_forward_card(mail) {
         return format!("[聊天记录] {}", truncate_graphemes(&fwd.title, max_graphemes));
     }
@@ -872,7 +875,55 @@ pub(crate) fn view_drag_drop_banner<'a>(h: &'a Hub, p: Palette) -> Option<Elemen
     )
 }
 
-/// Staged clipboard / picker / drag-and-drop file queue strip shown above the Hub composer.
+/// Reuse QuickAgent's own 2.5D clay Studio icons for Office/Design/3D/Medical/DB/NES files,
+/// live thumbnails for images, and Material file icons for all other formats.
+fn staged_file_type_tile<'a>(
+    item: &'a crate::state::HubStagedFile,
+    p: Palette,
+) -> Element<'a, Message> {
+    if item.is_image {
+        return container(
+            iced::widget::image(iced::widget::image::Handle::from_path(&item.path))
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0))
+                .content_fit(iced::ContentFit::Cover),
+        )
+        .clip(true)
+        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into()))
+        .into();
+    }
+
+    let ext = item
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let icon_el: Element<'a, Message> = match ext.as_str() {
+        "ppt" | "pptx" | "odp" => crate::icons::material_studio_icon("ppt", 32.0),
+        "doc" | "docx" | "odt" | "rtf" => crate::icons::material_studio_icon("word", 32.0),
+        "xls" | "xlsx" | "csv" | "ods" => crate::icons::material_studio_icon("excel", 32.0),
+        "pdf" => crate::icons::material_studio_icon("pdf", 32.0),
+        "md" | "markdown" | "mdx" => crate::icons::material_studio_icon("markdown", 32.0),
+        "qdesign" | "svg" => crate::icons::material_studio_icon("design", 32.0),
+        "glb" | "gltf" | "obj" | "stl" | "fbx" => crate::icons::material_studio_icon("studio3d", 32.0),
+        "dcm" | "dicom" | "nii" => crate::icons::material_studio_icon("medical", 32.0),
+        "sql" | "db" | "sqlite" | "sqlite3" => crate::icons::material_studio_icon("database", 32.0),
+        "nes" | "gba" | "gb" | "gbc" => crate::icons::material_studio_icon("nes", 32.0),
+        _ => crate::icons::material_file_icon(&item.name, 28.0),
+    };
+
+    container(icon_el)
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// Inline staged file cards displayed directly inside the Hub composer input area
+/// (WeChat / TIM desktop style — press Enter or click the bottom-right 发送 button to send).
 pub(crate) fn view_staged_files_bar<'a>(h: &'a Hub, p: Palette) -> Option<Element<'a, Message>> {
     if h.staged_files.is_empty() {
         return None;
@@ -881,156 +932,127 @@ pub(crate) fn view_staged_files_bar<'a>(h: &'a Hub, p: Palette) -> Option<Elemen
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
+    let dark = p.bg_paper.r < 0.25;
     let ready = !h.busy && !h.uploading;
 
     let mut chips = row![].spacing(8).align_y(Alignment::Center);
-    for (idx, item) in h.staged_files.iter().take(6).enumerate() {
-        let (tier, badge_bg, badge_fg) = if item.is_video {
-            (
-                "▶ 视频",
-                Color::from_rgb8(0x16, 0x24, 0x20),
-                Color::from_rgb8(0x34, 0xD3, 0x99),
-            )
-        } else if item.is_image {
-            ("图片", p.brand_soft, brand_deep)
-        } else if item.is_audio {
-            ("音频", p.brand_mist, brand_deep)
-        } else if item.size > 20 * 1024 * 1024 {
-            ("闪传", p.brand_soft, brand_deep)
+    for (idx, item) in h.staged_files.iter().take(8).enumerate() {
+        let size_line = if item.size > 20 * 1024 * 1024 {
+            format!("{} · 闪传", format_bytes(item.size))
         } else {
-            ("文件", p.bg_tint_solid, ink3)
+            format_bytes(item.size)
         };
 
-        let mut inner = row![].spacing(6).align_y(Alignment::Center);
-        if item.is_image {
-            inner = inner.push(
-                container(
-                    iced::widget::image(iced::widget::image::Handle::from_path(&item.path))
-                        .width(Length::Fixed(26.0))
-                        .height(Length::Fixed(26.0))
-                        .content_fit(iced::ContentFit::Cover),
-                )
-                .clip(true)
-                .style(move |_| flat_surface(p.bg_tint_solid, 5.0.into())),
-            );
-        } else {
-            inner = inner.push(
-                container(
-                    text(tier)
-                        .size(10.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(badge_fg),
-                )
-                .padding([2, 6])
-                .style(move |_| flat_surface(badge_bg, 5.0.into())),
-            );
-        }
-
-        inner = inner
-            .push(
-                column![
-                    text(truncate_graphemes(&item.name, 18))
-                        .size(11.3)
-                        .font(semibold_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                    text(format_bytes(item.size))
-                        .size(10.0)
-                        .color(ink3),
-                ]
-                .spacing(1),
+        let inner = row![
+            staged_file_type_tile(item, p),
+            column![
+                text(truncate_graphemes(&item.name, 22))
+                    .size(12.0)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                text(size_line)
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if item.size > 20 * 1024 * 1024 {
+                        brand_deep
+                    } else {
+                        ink3
+                    }),
+            ]
+            .spacing(2),
+            button(
+                text("×")
+                    .size(13.0)
+                    .font(semibold_font())
+                    .color(ink3),
             )
-            .push(
-                button(
-                    text("×")
-                        .size(12.5)
-                        .font(semibold_font())
-                        .color(ink3),
-                )
-                .padding([1, 5])
-                .style(flat_button(
-                    Color::TRANSPARENT,
-                    p.bg_tint_solid,
-                    ink3,
-                    4.0.into(),
-                ))
-                .on_press(Message::Hub(A::RemoveStagedFile(idx))),
-            );
+            .padding([2, 6])
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_solid,
+                ink1,
+                5.0.into(),
+            ))
+            .on_press(Message::Hub(A::RemoveStagedFile(idx))),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
 
+        let card_bg = if dark {
+            p.bg_tint_solid
+        } else {
+            p.bg_tint_hover
+        };
         chips = chips.push(
             container(inner)
-                .padding([5, 8])
+                .padding([6, 10])
                 .style(move |_| container::Style {
-                    background: Some(p.bg_paper.into()),
+                    background: Some(card_bg.into()),
                     border: Border {
                         color: if item.is_video {
-                            brand
+                            Color::from_rgba(brand.r, brand.g, brand.b, 0.45)
                         } else {
-                            Color::TRANSPARENT
+                            Color::from_rgba(ink3.r, ink3.g, ink3.b, 0.16)
                         },
-                        width: if item.is_video { 1.0 } else { 0.0 },
-                        radius: 9.0.into(),
+                        width: 1.0,
+                        radius: 10.0.into(),
                     },
                     ..Default::default()
                 }),
         );
     }
-    if h.staged_files.len() > 6 {
+    if h.staged_files.len() > 8 {
         chips = chips.push(
-            text(format!("+{} 项", h.staged_files.len() - 6))
+            text(format!("+{} 项", h.staged_files.len() - 8))
                 .size(11.0)
                 .color(ink3),
         );
     }
 
-    Some(
-        container(
-            row![
-                text(format!("待发送 ({})", h.staged_files.len()))
-                    .size(11.5)
-                    .font(semibold_font())
+    let mut strip = row![
+        iced::widget::scrollable(chips)
+            .direction(iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(3)
+                    .scroller_width(3),
+            ))
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if h.staged_files.len() > 1 {
+        strip = strip.push(
+            button(
+                text("清空")
+                    .size(11.2)
                     .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
-                container(chips).width(Length::Fill).clip(true),
-                button(
-                    text("清空")
-                        .size(11.2)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink3),
-                )
-                .padding([4, 8])
-                .style(flat_button(
-                    Color::TRANSPARENT,
-                    p.bg_paper,
-                    ink3,
-                    6.0.into(),
-                ))
-                .on_press_maybe(ready.then_some(Message::Hub(A::ClearStagedFiles))),
-                button(
-                    text("发送附件")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(Color::WHITE),
-                )
-                .padding([5, 11])
-                .style(flat_button(
-                    brand,
-                    brand_deep,
-                    Color::WHITE,
-                    7.0.into(),
-                ))
-                .on_press_maybe(ready.then_some(Message::Hub(A::SendStagedFiles))),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding([8, 18])
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.brand_mist, 0.0.into()))
-        .into(),
+                    .color(ink3),
+            )
+            .padding([4, 8])
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_hover,
+                ink1,
+                6.0.into(),
+            ))
+            .on_press_maybe(ready.then_some(Message::Hub(A::ClearStagedFiles))),
+        );
+    }
+
+    Some(
+        container(strip)
+            .padding(Padding {
+                top: 4.0,
+                right: 0.0,
+                bottom: 2.0,
+                left: 0.0,
+            })
+            .width(Length::Fill)
+            .into(),
     )
 }
 

@@ -238,6 +238,13 @@ impl QuickAgentApp {
             self.state.sidebar_search_open = false;
             self.state.sidebar_search.clear();
             self.state.search_snippets.clear();
+        } else if self.state.active_dock == ActiveDock::Nes && self.hub.nes_overlay_open {
+            self.hub.nes_overlay_open = false;
+            self.hub.nes_overlay_stickers = false;
+            return iced::widget::operation::focus(iced::widget::Id::new("nes-stage-unfocus"));
+        } else if self.hub.room_menu_open {
+            self.hub.room_menu_open = false;
+            self.hub.room_menu_confirm = None;
         } else if self.state.workspace_menu_open {
             self.state.workspace_menu_open = false;
         } else if self.state.model_menu_open {

@@ -106,6 +106,14 @@ pub(crate) struct Hub {
     // Phase 5 state (Room Drive + per-room sync rules)
     pub drive: super::update_hub_drive::HubDriveState,
     pub drive_sync_rules: HashMap<String, quickagent_bridge::hub_local_db::DriveSyncRule>,
+    // NES console floating Hub mini-app overlay
+    pub nes_overlay_open: bool,
+    pub nes_overlay_draft: String,
+    pub nes_overlay_note: String,
+    pub nes_overlay_stickers: bool,
+    pub nes_overlay_sticker_pack: usize,
+    pub nes_pending_invite_room: Option<String>,
+    pub nes_sending_invite: bool,
     polling: bool,
     serial: u64,
     cursor: i64,
@@ -402,8 +410,8 @@ impl Hub {
                 .any(|r| r.id == room && r.kind == "meeting")
     }
 
-    fn read_selected(&mut self, persist: bool) {
-        if self.open && !self.confirming && self.unread(&self.selected) {
+    pub(super) fn read_selected(&mut self, persist: bool) {
+        if (self.open || self.nes_overlay_open) && !self.confirming && self.unread(&self.selected) {
             self.seen.insert(self.key(&self.selected), self.cursor);
             if persist {
                 let _ = fs::write(
@@ -414,7 +422,7 @@ impl Hub {
         }
     }
 
-    fn select(&mut self, id: String) {
+    pub(super) fn select(&mut self, id: String) {
         if id == self.selected {
             return;
         }
@@ -577,6 +585,7 @@ impl QuickAgentApp {
                 self.state.open_row_menu = None;
                 let h = &mut self.hub;
                 h.open = true;
+                h.nes_overlay_open = false;
                 h.panel_open = h.rooms.is_empty()
                     || !h.invitations.is_empty()
                     || !h.friend_requests.is_empty()
@@ -615,6 +624,32 @@ impl QuickAgentApp {
             | A::ShareSetMode(_)
             | A::ShareGrantControl { .. }
             | A::ShareDismissRequest(_) => return self.update_hub_share(action),
+            A::NesOverlayToggle
+            | A::NesOverlayClose
+            | A::NesOverlayDraft(_)
+            | A::NesOverlayNote(_)
+            | A::NesOverlaySend
+            | A::NesOverlayToggleStickers
+            | A::NesOverlayStickerPack(_)
+            | A::NesOverlaySendInvite
+            | A::NesOverlayCaptureScreenshot
+            | A::NesInviteCoverUploaded { .. }
+            | A::NesJoinInvite { .. } => return self.update_hub_nes(action),
+            A::AttachmentFetched { .. }
+            | A::AttachmentUploaded { .. }
+            | A::AvatarFetched { .. } => return self.update_hub_media(action),
+            A::DrivePrivateRoomCreated(_)
+            | A::DriveChatFileUploaded { .. }
+            | A::DriveUploadDone { .. }
+            | A::DriveDownloadDone { .. }
+            | A::DriveListingLoaded(_)
+            | A::DriveOpDone(_)
+            | A::DriveSyncFinished(_) => return self.update_hub_drive(action),
+            A::FileDragHover(hover) => {
+                h.file_drag_hover = hover && h.open;
+                return Task::none();
+            }
+            A::StageLocalPaths(_) => return self.update_hub_actions(action),
             A::TogglePanel => {
                 h.room_menu_open = false;
                 h.room_menu_confirm = None;
@@ -861,7 +896,7 @@ impl QuickAgentApp {
                     }
                 }
             }
-            _ if h.busy || !h.open => {}
+            _ if h.busy || (!h.open && !h.nes_overlay_open) => {}
             A::Server(v) => {
                 if v != h.server {
                     h.password.clear();
@@ -979,15 +1014,12 @@ impl QuickAgentApp {
             | A::PickCustomAvatar
             | A::UploadCustomAvatar(_)
             | A::AvatarUploaded(_)
-            | A::AvatarFetched { .. }
             | A::InsertEmoji(_)
             | A::SendSticker { .. }
             | A::PickImage
             | A::PickFile
             | A::SendLocalPath { .. }
-            | A::AttachmentUploaded { .. }
             | A::FetchAttachment { .. }
-            | A::AttachmentFetched { .. }
             | A::PreviewImage { .. }
             | A::LiveFileOfferCreated { .. }
             | A::LiveFileAccept { .. }
@@ -1017,7 +1049,6 @@ impl QuickAgentApp {
             | A::PolicyRemove(_) => return self.update_hub_inbox(action),
             A::PasteClipboard
             | A::PasteResolved { .. }
-            | A::StageLocalPaths(_)
             | A::RemoveStagedFile(_)
             | A::ClearStagedFiles
             | A::SendStagedFiles
@@ -1109,10 +1140,6 @@ impl QuickAgentApp {
             | A::MediaPlayerToggleLoop
             | A::MediaPlayerOpenExternal
             | A::MediaPlayerSaveAs => return self.update_hub_phase4(action),
-            A::FileDragHover(hover) => {
-                h.file_drag_hover = hover && h.open;
-                return Task::none();
-            }
             A::CreatePrivateDrive
             | A::OpenRoomDrive
             | A::CloseRoomDrive
@@ -1130,14 +1157,9 @@ impl QuickAgentApp {
             | A::DriveRestore(_)
             | A::DrivePickUpload
             | A::DriveUploadPaths(_)
-            | A::DriveUploadDone { .. }
             | A::DriveDownload { .. }
-            | A::DriveDownloadDone { .. }
             | A::DriveShareToChat(_)
             | A::DriveSaveAttachment(_)
-            | A::DriveListingLoaded(_)
-            | A::DriveOpDone(_)
-            | A::DrivePrivateRoomCreated(_)
             | A::DriveToggleSyncSettings
             | A::DriveSyncToggleKind(_)
             | A::DriveSyncPickFolder
@@ -1145,8 +1167,7 @@ impl QuickAgentApp {
             | A::DriveSyncRemoveFolder(_)
             | A::DriveSyncExtsInput(_)
             | A::DriveSyncExcludesInput(_)
-            | A::DriveSyncRunNow
-            | A::DriveSyncFinished(_) => return self.update_hub_drive(action),
+            | A::DriveSyncRunNow => return self.update_hub_drive(action),
             _ if !h.rooms.iter().any(|r| r.id == h.selected) => {}
             A::VoiceJoin => {
                 h.room_menu_open = false;
@@ -1495,6 +1516,7 @@ mod tests {
             project: Some("QA".into()),
             agents: vec![],
             peer_id: None,
+            is_private_drive: false,
             voice: vec![],
             shares: vec![],
         }];
@@ -1552,5 +1574,92 @@ mod tests {
         };
         let _ = app.process_new_hub_messages(&[mail_ai]);
         assert_eq!(app.hub.inbox.tasks[0].status, InboxStatus::AiReviewing);
+    }
+
+    #[test]
+    fn hub_private_drive_is_singleton_and_uploads_large_files_directly_to_drive() {
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+        app.persist_ui_prefs = false;
+        app.hub.open = true;
+        app.hub.device = Some(HubDevice {
+            server: "http://127.0.0.1:41201".into(),
+            name: "zhaowh".into(),
+            id: "u_zhao".into(),
+            token: "tok".into(),
+        });
+        let priv_room = HubRoom {
+            id: "drv_abc123".into(),
+            name: "我的私密云盘".into(),
+            kind: "meeting".into(),
+            online: true,
+            members: 1,
+            host: true,
+            project: Some("我的私密云盘".into()),
+            agents: vec![],
+            peer_id: None,
+            is_private_drive: false, // Even against an older server, `drv_` + 1 member is recognized.
+            voice: vec![],
+            shares: vec![],
+        };
+        let dm_room = HubRoom {
+            id: "dm:u_a:u_b".into(),
+            name: "梁辰".into(),
+            kind: "direct".into(),
+            online: true,
+            members: 2,
+            host: false,
+            project: None,
+            agents: vec![],
+            peer_id: Some("u_b".into()),
+            is_private_drive: false,
+            voice: vec![],
+            shares: vec![],
+        };
+        assert!(priv_room.is_personal_drive());
+        assert!(!dm_room.is_personal_drive());
+        app.hub.rooms = vec![dm_room, priv_room];
+        app.hub.selected = "dm:u_a:u_b".into();
+
+        // Clicking `私密盘` when a private drive already exists switches to it without creating a duplicate.
+        let _ = app.update_hub(A::CreatePrivateDrive);
+        assert_eq!(app.hub.selected, "drv_abc123");
+        assert!(!app.hub.drive.creating_private);
+        assert!(!app.hub.drive.open);
+
+        // Clicking `私密盘` again while already inside opens the drive browser instead of creating a duplicate.
+        let _ = app.update_hub(A::CreatePrivateDrive);
+        assert_eq!(app.hub.selected, "drv_abc123");
+        assert!(!app.hub.drive.creating_private);
+        assert!(app.hub.drive.open);
+
+        // Sending a >20 MiB file in the private drive routes to chunked cloud drive upload, NOT live relay!
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "qa_hub_priv_drive_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let big_file = tmp_dir.join("archive.zip");
+        let f = std::fs::File::create(&big_file).unwrap();
+        f.set_len(22 * 1024 * 1024).unwrap();
+        drop(f);
+
+        let _ = app.update_hub(A::SendLocalPath {
+            room_id: "drv_abc123".into(),
+            path: big_file.clone(),
+            force_image: false,
+        });
+        assert!(app.hub.uploading);
+        assert!(
+            app.hub.notice.contains("私密云盘"),
+            "expected cloud drive upload notice, got: {}",
+            app.hub.notice
+        );
+        assert!(
+            !app.hub.notice.contains("在线闪传"),
+            "must NOT trigger live flash transfer in private drive: {}",
+            app.hub.notice
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

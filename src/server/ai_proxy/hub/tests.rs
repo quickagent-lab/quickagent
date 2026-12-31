@@ -1795,5 +1795,137 @@ async fn hub_phase5_room_drive_chunked_upload_instant_dedup_and_chat_bridge() {
     .await;
     assert_eq!(saved["node"]["size"], json!(full.len()));
 
+    // 7. Calling `drive/private-room` repeatedly returns the EXACT same singleton room (no duplicates!)
+    let priv_room_2 = post(
+        &url,
+        "drive/private-room",
+        &alice,
+        json!({ "name": "我的私密云盘" }),
+        200,
+    )
+    .await;
+    assert_eq!(priv_room_2["room_id"], json!(priv_room));
+    assert_eq!(priv_room_2["existing"], json!(true));
+
+    // 8. `/sync` marks the private drive room with `is_private_drive: true` and only lists one.
+    let synced = post(&url, "sync", &alice, json!({ "after": 0 }), 200).await;
+    let priv_rooms: Vec<&Value> = synced["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["is_private_drive"] == json!(true))
+        .collect();
+    assert_eq!(priv_rooms.len(), 1);
+    assert_eq!(priv_rooms[0]["id"], json!(priv_room));
+
+    // 9. `file-relay/offer` refuses 1-person private drive rooms (must upload directly to drive).
+    let relay_err = post(
+        &url,
+        "file-relay/offer",
+        &alice,
+        json!({ "room_id": priv_room, "name": "big.zip", "size": 500_000_000u64 }),
+        400,
+    )
+    .await;
+    assert!(
+        relay_err["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("私密云盘"),
+        "expected private drive guidance, got: {relay_err}"
+    );
+
     server.abort();
+}
+
+#[tokio::test]
+async fn hub_consolidates_legacy_duplicate_private_drive_rooms_on_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hub-dup-private.db");
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        super::schema::init(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts(id, name, salt, digest) VALUES('u_zhao', 'zhaowh', 's', X'00')",
+            [],
+        )
+        .unwrap();
+        // Simulate two legacy duplicate private drive rooms created by clicking `私密盘` twice.
+        conn.execute(
+            "INSERT INTO rooms(id, kind, owner, code, expires, project)
+             VALUES('drv_old_empty', 'meeting', 'u_zhao', 'priv_old_1', 0, '我的私密云盘')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members(room, account) VALUES('drv_old_empty', 'u_zhao')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO rooms(id, kind, owner, code, expires, project)
+             VALUES('drv_newer_active', 'meeting', 'u_zhao', 'priv_new_2', 0, '我的私密云盘')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members(room, account) VALUES('drv_newer_active', 'u_zhao')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO posts(room, sender, client_id, kind, body, created)
+             VALUES('drv_newer_active', 'u_zhao', 'c1', 'text', 'hello drive', 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO room_drive_nodes(id, room, parent_id, name, is_dir, size, mime, sha256, remote_ref, uploader, created, updated)
+             VALUES('fil_1', 'drv_old_empty', '', 'notes.txt', 0, 12, 'text/plain', X'01', '', 'u_zhao', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO room_drive_nodes(id, room, parent_id, name, is_dir, size, mime, sha256, remote_ref, uploader, created, updated)
+             VALUES('fil_2', 'drv_newer_active', '', 'notes.txt', 0, 24, 'text/plain', X'02', '', 'u_zhao', 1001, 1001)",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Re-opening via `schema::init` consolidates duplicates without losing any files or posts.
+    let mut conn = Connection::open(&db_path).unwrap();
+    super::schema::init(&mut conn).unwrap();
+
+    let room_ids: Vec<String> = {
+        let mut st = conn
+            .prepare("SELECT id FROM rooms WHERE owner='u_zhao' ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(room_ids, vec!["drv_newer_active".to_owned()]);
+
+    let post_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM posts WHERE room='drv_newer_active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(post_count, 1);
+
+    let mut node_names: Vec<String> = {
+        let mut st = conn
+            .prepare("SELECT name FROM room_drive_nodes WHERE room='drv_newer_active' ORDER BY name")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    node_names.sort();
+    assert_eq!(node_names, vec!["notes (1).txt".to_owned(), "notes.txt".to_owned()]);
 }

@@ -308,8 +308,166 @@ fn find_existing_blob_by_sha256(
     Ok(exists_local.then(String::new))
 }
 
-/// Create a 1-person private room owned solely by the caller (`expires = 0`, private code)
-/// that acts as a personal cloud drive and can later become a shared group drive if desired.
+/// Check whether a room is a 1-person personal private cloud drive room.
+pub(super) fn is_private_drive_room(db: &Connection, room_id: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM rooms r
+            WHERE r.id=?1
+              AND r.kind='meeting'
+              AND (r.id LIKE 'drv_%' OR r.code LIKE 'priv_%')
+              AND (SELECT COUNT(*) FROM members m WHERE m.room=r.id) <= 1
+        )",
+        params![room_id],
+        |r| r.get(0),
+    )
+    .map_err(internal)
+}
+
+/// Merge any duplicate 1-person personal private drive rooms belonging to `owner`
+/// into a single canonical room (preserving all files, uploads, attachments, and chat messages).
+pub(super) fn consolidate_private_rooms_for_owner(
+    db: &Connection,
+    owner: &str,
+) -> std::result::Result<Option<(String, String)>, rusqlite::Error> {
+    let mut stmt = db.prepare(
+        "SELECT r.id, COALESCE(NULLIF(TRIM(r.project), ''), '我的私密云盘'),
+                (SELECT COUNT(*) FROM room_drive_nodes n WHERE n.room=r.id)
+                + (SELECT COUNT(*) FROM posts p WHERE p.room=r.id) AS activity,
+                r.rowid
+         FROM rooms r
+         WHERE r.kind='meeting'
+           AND r.owner=?1
+           AND (r.id LIKE 'drv_%' OR r.code LIKE 'priv_%')
+           AND (SELECT COUNT(*) FROM members m WHERE m.room=r.id) <= 1
+         ORDER BY activity DESC, r.rowid ASC",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map(params![owner], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let Some((primary_id, primary_name)) = rows.first().cloned() else {
+        return Ok(None);
+    };
+    db.execute(
+        "INSERT OR IGNORE INTO members(room, account) VALUES(?1, ?2)",
+        params![primary_id, owner],
+    )?;
+
+    for (dup_id, _) in rows.iter().skip(1) {
+        let has_agents: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE room=?1)",
+            params![dup_id],
+            |r| r.get(0),
+        )?;
+        if has_agents {
+            continue;
+        }
+        // Re-unique top-level drive node names in `dup_id` before moving them into `primary_id`.
+        let mut root_stmt = db.prepare(
+            "SELECT id, name FROM room_drive_nodes WHERE room=?1 AND parent_id='' AND deleted_at IS NULL",
+        )?;
+        let root_nodes: Vec<(String, String)> = root_stmt
+            .query_map(params![dup_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(root_stmt);
+        for (nid, orig_name) in root_nodes {
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM room_drive_nodes WHERE room=?1 AND parent_id='' AND name=?2 COLLATE NOCASE AND deleted_at IS NULL)",
+                params![primary_id, orig_name],
+                |r| r.get(0),
+            )?;
+            if exists {
+                let (stem, ext) = match orig_name.rfind('.') {
+                    Some(dot) if dot > 0 => (&orig_name[..dot], &orig_name[dot..]),
+                    _ => (orig_name.as_str(), ""),
+                };
+                for idx in 1..=999 {
+                    let cand = format!("{stem} ({idx}){ext}");
+                    let taken: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM room_drive_nodes WHERE room=?1 AND parent_id='' AND name=?2 COLLATE NOCASE AND deleted_at IS NULL)",
+                        params![primary_id, cand],
+                        |r| r.get(0),
+                    )?;
+                    if !taken {
+                        db.execute(
+                            "UPDATE room_drive_nodes SET name=?1 WHERE id=?2",
+                            params![cand, nid],
+                        )?;
+                        break;
+                    }
+                }
+            }
+        }
+        db.execute(
+            "UPDATE room_drive_nodes SET room=?1 WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute(
+            "UPDATE room_drive_uploads SET room=?1 WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute(
+            "UPDATE attachments SET room=?1 WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute(
+            "UPDATE posts SET room=?1 WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute(
+            "UPDATE room_events SET room=?1 WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute(
+            "INSERT OR IGNORE INTO room_pins(room, seq, pinned_by, pinned_at)
+             SELECT ?1, seq, pinned_by, pinned_at FROM room_pins WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute("DELETE FROM room_pins WHERE room=?1", params![dup_id])?;
+        db.execute(
+            "INSERT OR IGNORE INTO post_reactions(room, seq, account, emoji, created)
+             SELECT ?1, seq, account, emoji, created FROM post_reactions WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute("DELETE FROM post_reactions WHERE room=?1", params![dup_id])?;
+        db.execute(
+            "UPDATE forward_bundles SET room=?1 WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute(
+            "UPDATE user_favorites SET room=?1 WHERE room=?2",
+            params![primary_id, dup_id],
+        )?;
+        db.execute("DELETE FROM user_room_prefs WHERE room=?1", params![dup_id])?;
+        db.execute("DELETE FROM invites WHERE room=?1", params![dup_id])?;
+        db.execute("DELETE FROM members WHERE room=?1", params![dup_id])?;
+        db.execute("DELETE FROM rooms WHERE id=?1", params![dup_id])?;
+    }
+
+    Ok(Some((primary_id, primary_name)))
+}
+
+/// Startup cleanup: consolidate duplicate personal private drive rooms across all accounts.
+pub(super) fn consolidate_all_duplicate_private_rooms(db: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = db.prepare(
+        "SELECT owner FROM rooms
+         WHERE kind='meeting'
+           AND (id LIKE 'drv_%' OR code LIKE 'priv_%')
+         GROUP BY owner
+         HAVING COUNT(*) > 1",
+    )?;
+    let owners: Vec<String> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+    for owner in owners {
+        let _ = consolidate_private_rooms_for_owner(db, &owner)?;
+    }
+    Ok(())
+}
+
+/// Get or create the caller's singleton 1-person personal private cloud drive room
+/// (analogous to WeChat's File Transfer Assistant: strictly one per user).
 pub(super) async fn create_private_room(
     State(db): State<Store>,
     Extension(security): Extension<HubSecurity>,
@@ -318,6 +476,15 @@ pub(super) async fn create_private_room(
 ) -> Result<Json<Value>> {
     run(db, Some(headers), move |db, me, _now| {
         security.check_rate("drive_private_room", me, 10, 60)?;
+        if let Some((existing_id, existing_name)) =
+            consolidate_private_rooms_for_owner(db, me).map_err(internal)?
+        {
+            return Ok(json!({
+                "room_id": existing_id,
+                "name": existing_name,
+                "existing": true,
+            }));
+        }
         let title = {
             let trimmed = req.name.trim();
             if trimmed.is_empty() {
@@ -341,6 +508,7 @@ pub(super) async fn create_private_room(
         Ok(json!({
             "room_id": room_id,
             "name": title,
+            "existing": false,
         }))
     })
     .await

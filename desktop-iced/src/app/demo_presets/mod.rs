@@ -536,6 +536,12 @@ impl QuickAgentApp {
                 self.apply_bootstrap_shot_preset(Some("hub_contacts"), tasks_out);
                 self.hub.avatar_picker_open = true;
             }
+            Some("hub_room_menu") => {
+                self.apply_bootstrap_shot_preset(Some("hub_logged_in"), tasks_out);
+                self.hub.selected = "room_dm_online".into();
+                self.hub.room_menu_open = true;
+                self.hub.room_menu_confirm = None;
+            }
             Some("hub_stickers_24") => {
                 self.apply_bootstrap_shot_preset(Some("hub_rich_media"), tasks_out);
                 self.hub.picker_open = true;
@@ -628,6 +634,7 @@ impl QuickAgentApp {
                             },
                         ],
                         peer_id: None,
+                        is_private_drive: false,
                         voice: vec!["李明".into(), "王芳".into()],
                         shares: vec![HubShareSummary {
                             share_id: "sh_li_01".into(),
@@ -651,6 +658,7 @@ impl QuickAgentApp {
                         project: None,
                         agents: vec![],
                         peer_id: Some("dev_li".into()),
+                        is_private_drive: false,
                         voice: vec![],
                         shares: vec![],
                     },
@@ -664,6 +672,7 @@ impl QuickAgentApp {
                         project: None,
                         agents: vec![],
                         peer_id: Some("dev_wang".into()),
+                        is_private_drive: false,
                         voice: vec![],
                         shares: vec![],
                     },

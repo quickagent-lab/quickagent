@@ -546,15 +546,22 @@ impl QuickAgentApp {
                         }
                         self.state.nes_studio.snapshot = snap;
                         self.state.nes_studio.error = None;
+                        let invite_task = if self.hub.nes_pending_invite_room.is_some() {
+                            self.finish_pending_nes_invite()
+                        } else {
+                            Task::none()
+                        };
                         if loaded {
-                            return self.fetch_nes_frame_task();
+                            return Task::batch([self.fetch_nes_frame_task(), invite_task]);
                         }
                         self.state.nes_studio.frame_handle = None;
                         self.state.nes_studio.frame_strips.clear();
                         self.state.nes_studio.frame_size = (0, 0);
-                        Task::none()
+                        invite_task
                     }
                     Err(err) => {
+                        self.hub.nes_pending_invite_room = None;
+                        self.hub.nes_sending_invite = false;
                         let clean = clean_http_error_message(&err);
                         self.state.nes_studio.error = Some(clean.clone());
                         self.notify_toast(format!("红白机操作失败：{clean}"), true)
@@ -803,6 +810,8 @@ impl QuickAgentApp {
     }
 
     pub(super) fn on_leave_nes_dock(&mut self) -> Task<Message> {
+        self.hub.nes_overlay_open = false;
+        self.hub.nes_overlay_stickers = false;
         let mut tasks = Vec::new();
         if self.state.nes_studio.p1_local_mask != 0 {
             self.state.nes_studio.p1_local_mask = 0;
@@ -842,7 +851,7 @@ impl QuickAgentApp {
         }
     }
 
-    fn run_nes_action(&mut self, payload: Value) -> Task<Message> {
+    pub(super) fn run_nes_action(&mut self, payload: Value) -> Task<Message> {
         let Some(client) = self.state.client.clone() else {
             let msg = "本地内核尚未连接完成，请稍候片刻重试".to_string();
             self.state.nes_studio.error = Some(msg.clone());

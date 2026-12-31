@@ -9,6 +9,7 @@ pub mod hub_emoji;
 pub mod hub_inbox;
 pub mod hub_media;
 pub mod hub_msg_menu;
+pub mod hub_nes_overlay;
 pub mod hub_overlays;
 pub mod hub_screenshot;
 pub mod hub_share;

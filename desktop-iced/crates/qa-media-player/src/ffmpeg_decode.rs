@@ -5,13 +5,16 @@
 //! when the pure-Rust demuxer/decoder cannot open a file and `ffmpeg` exists on the host machine.
 
 use crate::video_decode::VideoMeta;
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::OnceLock;
 
-const MAX_FFMPEG_W: u32 = 960;
-const MAX_FFMPEG_H: u32 = 720;
+const MAX_FFMPEG_W: u32 = 864;
+const MAX_FFMPEG_H: u32 = 656;
+/// Strict pixel budget (< 2 MiB RGBA = 524,288 px) so iced_wgpu ALWAYS uploads
+/// video frames synchronously on the same GPU frame without async worker stutter.
+const MAX_FFMPEG_PIXELS: f64 = 420_000.0;
 
 fn configure_bg_cmd(cmd: &mut Command) {
     #[cfg(windows)]
@@ -117,16 +120,22 @@ pub fn probe_video_meta_ffmpeg(path: &Path) -> Option<VideoMeta> {
     })
 }
 
-/// Compute smooth scaled display dimensions (even width & height, bounded to 960x720).
+/// Compute smooth scaled display dimensions (even width & height, strictly < 2 MiB RGBA).
 pub fn scaled_display_dims(src_w: u32, src_h: u32) -> (u32, u32) {
     if src_w == 0 || src_h == 0 {
         return (640, 360);
     }
-    let scale_w = MAX_FFMPEG_W as f32 / src_w as f32;
-    let scale_h = MAX_FFMPEG_H as f32 / src_h as f32;
-    let scale = scale_w.min(scale_h).min(1.0);
-    let w = (((src_w as f32 * scale).round() as u32) & !1).max(2);
-    let h = (((src_h as f32 * scale).round() as u32) & !1).max(2);
+    let scale_w = MAX_FFMPEG_W as f64 / src_w as f64;
+    let scale_h = MAX_FFMPEG_H as f64 / src_h as f64;
+    let area = (src_w as f64) * (src_h as f64);
+    let scale_area = if area > MAX_FFMPEG_PIXELS {
+        (MAX_FFMPEG_PIXELS / area).sqrt()
+    } else {
+        1.0
+    };
+    let scale = scale_w.min(scale_h).min(scale_area).min(1.0);
+    let w = (((src_w as f64 * scale).floor() as u32) & !1).max(2);
+    let h = (((src_h as f64 * scale).floor() as u32) & !1).max(2);
     (w, h)
 }
 
@@ -199,9 +208,10 @@ pub fn decode_audio_ffmpeg(path: &Path) -> Result<Option<(Vec<i16>, u32, u16)>, 
     Ok(Some((samples, 48_000, 2)))
 }
 
-/// Streaming RGBA frame pipe backed by `ffmpeg` for universal video playback (HEVC/VP9/AV1/MKV/WebM).
+/// Streaming RGBA frame pipe backed by `ffmpeg` for universal & High-Profile/B-frame video playback.
 pub struct FfmpegVideoPipe {
     child: Child,
+    reader: BufReader<ChildStdout>,
     pub width: u32,
     pub height: u32,
     pub fps: f32,
@@ -215,15 +225,17 @@ impl FfmpegVideoPipe {
                 .to_owned()
         })?;
         let (w, h) = scaled_display_dims(meta.width, meta.height);
-        let fps = meta.fps.clamp(1.0, 60.0);
+        let fps = meta.fps.clamp(1.0, 120.0);
         let start_sec = format!("{:.3}", start_ms as f64 / 1000.0);
         let mut cmd = Command::new(ffmpeg);
         cmd.args(["-v", "error", "-ss", &start_sec, "-i"])
             .arg(path)
             .args([
                 "-an",
+                "-sn",
+                "-dn",
                 "-vf",
-                &format!("scale={w}:{h}"),
+                &format!("scale={w}:{h}:flags=fast_bilinear"),
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
@@ -234,29 +246,28 @@ impl FfmpegVideoPipe {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         configure_bg_cmd(&mut cmd);
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("无法启动 ffmpeg 解码视频：{e}"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法连接 ffmpeg 视频输出流".to_owned())?;
+        let frame_bytes = (w as usize) * (h as usize) * 4;
+        let reader = BufReader::with_capacity((frame_bytes * 2).min(4 * 1024 * 1024), stdout);
         Ok(Self {
             child,
+            reader,
             width: w,
             height: h,
             fps,
-            frame_bytes: (w as usize) * (h as usize) * 4,
+            frame_bytes,
         })
     }
 
     pub fn read_next_frame(&mut self) -> Option<Vec<u8>> {
-        let stdout = self.child.stdout.as_mut()?;
         let mut buf = vec![0u8; self.frame_bytes];
-        let mut read = 0usize;
-        while read < self.frame_bytes {
-            match stdout.read(&mut buf[read..]) {
-                Ok(0) => return None,
-                Ok(n) => read += n,
-                Err(_) => return None,
-            }
-        }
+        self.reader.read_exact(&mut buf).ok()?;
         Some(buf)
     }
 }
