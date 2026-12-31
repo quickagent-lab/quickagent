@@ -558,6 +558,13 @@ impl Runtime {
                             }
                             Effect::Call(name, args) => {
                                 let args = vm_args(&args, locals, &mut self.heap)?;
+                                if name == "$$awaitPromise"
+                                    && args.len() == 1
+                                    && self.is_fast_await_value(&args[0])
+                                {
+                                    self.store(destination, args[0].clone())?;
+                                    return Ok(None);
+                                }
                                 let function = self
                                     .program
                                     .functions
@@ -857,6 +864,45 @@ impl Runtime {
             .unwrap_or_else(|| State::Returned(self.result.clone()))
     }
 
+    /// Zero-frame Rust fast path for `$$awaitPromise(value)`:
+    /// primitives and unmodified native `Promise` instances resolve directly without
+    /// pushing a `prelude.js` VM frame or allocating a lexical environment.
+    fn is_fast_await_value(&self, value: &VmValue) -> bool {
+        let VmValue::Reference(id) = value else {
+            return true;
+        };
+        if !matches!(self.heap.get(*id), Ok(HeapNode::Promise { .. })) {
+            return false;
+        }
+        if self.heap.own_property(*id, "constructor").ok().flatten().is_some() {
+            return false;
+        }
+        let Some(VmValue::Reference(proto)) = self.heap.intrinsic("Promise.prototype") else {
+            return false;
+        };
+        if self.heap.prototype_of(*id) != Some(proto) {
+            return false;
+        }
+        if self
+            .heap
+            .own_descriptor(proto, "constructor")
+            .ok()
+            .flatten()
+            .is_some_and(|d| d.accessor.is_some())
+        {
+            return false;
+        }
+        let Ok(Some(proto_ctor)) = self.heap.own_property(proto, "constructor") else {
+            return false;
+        };
+        let Some(module_env) = self.module_env else {
+            return false;
+        };
+        self.heap
+            .lookup_binding(module_env, "Promise")
+            .ok()
+            .is_some_and(|binding| binding == proto_ctor)
+    }
 }
 
 /// Async `.promises` tool calls that are safe to coalesce and execute concurrently
