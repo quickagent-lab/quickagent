@@ -366,7 +366,7 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                       (totalH - 12).clamp(200.0, totalH) * aspect;
                   final sideW =
                       ((totalW - idealScreenW) / 2).clamp(160.0, 232.0);
-                  final dpadSize = (sideW - 30).clamp(118.0, 136.0);
+                  final dpadSize = (sideW - 6).clamp(148.0, 170.0);
 
                   final miniW = (totalW * 0.48).clamp(310.0, 410.0);
                   final miniH = (totalH - 18).clamp(250.0, 390.0);
@@ -447,18 +447,21 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                           ),
                                           const SizedBox(height: 8),
                                         ],
-                                        _MultiTouchDpad(
-                                          palette: p,
-                                          size: dpadSize,
-                                          translucent: true,
-                                          onMaskChanged: (mask) {
-                                            if (mask != _dpadMask) {
-                                              _dpadMask = mask;
-                                              _syncButtons();
-                                            }
-                                          },
+                                        FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: _MultiTouchDpad(
+                                            palette: p,
+                                            size: dpadSize,
+                                            translucent: true,
+                                            onMaskChanged: (mask) {
+                                              if (mask != _dpadMask) {
+                                                _dpadMask = mask;
+                                                _syncButtons();
+                                              }
+                                            },
+                                          ),
                                         ),
-                                        const SizedBox(height: 36),
+                                        const SizedBox(height: 22),
                                       ],
                                     ),
                                   ),
@@ -928,7 +931,7 @@ class _MultiTouchDpadState extends State<_MultiTouchDpad> {
             ),
             child: Icon(
               icon,
-              size: 20,
+              size: 23,
               color: on ? Colors.white : Colors.white70,
             ),
           ),
