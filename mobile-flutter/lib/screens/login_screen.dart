@@ -443,24 +443,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       fullWidth: true,
                       onTap: s.loginBusy ? null : _submit,
                     ),
-                    const SizedBox(height: 12),
-                    ShadowPaperCard(
-                      palette: p,
-                      color: p.bgPaper,
-                      radius: 999,
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      onTap: s.enterDemoMode,
-                      child: Center(
-                        child: Text(
-                          '先看演示界面（离线体验全部页面）',
-                          style: TextStyle(
-                            color: p.ink2,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ),
                   ],
                 ),
               ),

@@ -5,9 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:quickagent_mobile/main.dart';
 import 'package:quickagent_mobile/models/game_models.dart';
 import 'package:quickagent_mobile/models/hub_models.dart';
+import 'package:quickagent_mobile/screens/home_shell.dart';
 import 'package:quickagent_mobile/services/emu_engine.dart';
 import 'package:quickagent_mobile/services/hub_client.dart';
 import 'package:quickagent_mobile/services/netplay_transport.dart';
+import 'package:quickagent_mobile/state/app_state.dart';
 import 'package:quickagent_mobile/widgets/common_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -116,11 +118,18 @@ void main() {
     await tester.pumpWidget(const QuickAgentMobileApp());
     await tester.pumpAndSettle();
 
-    // Login screen shows server switcher & demo entry
+    // Login screen shows server switcher and no longer shows the removed demo button
     expect(find.text('QuickAgent'), findsOneWidget);
-    expect(find.text('先看演示界面（离线体验全部页面）'), findsOneWidget);
+    expect(find.text('先看演示界面（离线体验全部页面）'), findsNothing);
 
-    await tester.tap(find.text('先看演示界面（离线体验全部页面）'));
+    final state = AppState()..enterDemoMode();
+    addTearDown(state.dispose);
+    await tester.pumpWidget(
+      AnimatedBuilder(
+        animation: state,
+        builder: (_, __) => MaterialApp(home: HomeShell(state: state)),
+      ),
+    );
     await tester.pumpAndSettle();
 
     // Switch between Cloud and Remote PC via top header switcher!
