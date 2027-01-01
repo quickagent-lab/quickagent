@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' as io;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -87,16 +88,27 @@ class VlessEndpoint {
     );
   }
 
-  /// Generates a minimal sing-box 1.13+ client config using an app-local mixed
+  /// Generates a minimal sing-box 1.13/1.14+ client config using an app-local mixed
   /// HTTP/SOCKS5 inbound (`127.0.0.1:<localPort>`) so it never hijacks or
   /// conflicts with the phone's system VPN.
-  Map<String, dynamic> toSingBoxConfig({int localPort = 17890}) {
+  ///
+  /// Includes explicit UDP DNS servers (`223.5.5.5` / `119.29.29.29`) and accepts
+  /// an optional pre-resolved [resolvedServerIp] because Android has no `/etc/resolv.conf`.
+  Map<String, dynamic> toSingBoxConfig({
+    int localPort = 17890,
+    String? resolvedServerIp,
+  }) {
+    final dialServer =
+        (resolvedServerIp != null && resolvedServerIp.isNotEmpty)
+            ? resolvedServerIp
+            : host;
     final outbound = <String, dynamic>{
       'type': 'vless',
       'tag': 'vless-out',
-      'server': host,
+      'server': dialServer,
       'server_port': port,
       'uuid': uuid,
+      'domain_resolver': 'dns-ali',
     };
     if (flow.isNotEmpty) {
       outbound['flow'] = flow;
@@ -121,7 +133,14 @@ class VlessEndpoint {
     }
 
     return {
-      'log': {'level': 'warn'},
+      'log': {'level': 'info'},
+      'dns': {
+        'servers': [
+          {'tag': 'dns-ali', 'type': 'udp', 'server': '223.5.5.5'},
+          {'tag': 'dns-dnspod', 'type': 'udp', 'server': '119.29.29.29'},
+        ],
+        'final': 'dns-ali',
+      },
       'inbounds': [
         {
           'type': 'mixed',
@@ -132,9 +151,10 @@ class VlessEndpoint {
       ],
       'outbounds': [
         outbound,
-        {'type': 'direct', 'tag': 'direct'},
+        {'type': 'direct', 'tag': 'direct', 'domain_resolver': 'dns-ali'},
       ],
       'route': {
+        'default_domain_resolver': 'dns-ali',
         'rules': [
           {
             'ip_cidr': ['10.254.0.0/16', '192.168.99.0/24'],
@@ -189,8 +209,29 @@ class QuickBoxService {
       return snapshot;
     }
 
+    // On native Android/iOS, pre-resolve server hostname via OS DNS (5G/WiFi)
+    // because Android has no /etc/resolv.conf for pure-Go DNS fallback.
+    String? resolvedIp;
+    if (!kIsWeb) {
+      try {
+        final addrs = await io.InternetAddress.lookup(parsed.host)
+            .timeout(const Duration(seconds: 4));
+        final ipv4 = addrs
+            .where((a) => a.type == io.InternetAddressType.IPv4)
+            .toList();
+        if (ipv4.isNotEmpty) {
+          resolvedIp = ipv4.first.address;
+        } else if (addrs.isNotEmpty) {
+          resolvedIp = addrs.first.address;
+        }
+      } catch (_) {}
+    }
+
     final cfgJson = jsonEncode(
-      parsed.toSingBoxConfig(localPort: defaultLocalPort),
+      parsed.toSingBoxConfig(
+        localPort: defaultLocalPort,
+        resolvedServerIp: resolvedIp,
+      ),
     );
 
     if (kIsWeb) {

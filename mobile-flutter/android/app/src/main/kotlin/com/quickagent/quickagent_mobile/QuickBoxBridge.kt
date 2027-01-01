@@ -1,9 +1,12 @@
 package com.quickagent.quickagent_mobile
 
 import android.content.Context
+import android.util.Log
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -17,6 +20,7 @@ import java.net.Socket
 class QuickBoxBridge(private val context: Context) : MethodChannel.MethodCallHandler {
     private var proc: Process? = null
     private var activePort: Int = 17890
+    private val recentLogs = ArrayDeque<String>(20)
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -49,11 +53,12 @@ class QuickBoxBridge(private val context: Context) : MethodChannel.MethodCallHan
     @Synchronized
     private fun startTunnel(configJson: String, port: Int): Map<String, Any> {
         stopTunnel()
+        recentLogs.clear()
         val bin = File(context.applicationInfo.nativeLibraryDir, "libsingbox.so")
         if (!bin.exists()) {
             return mapOf(
                 "ok" to false,
-                "error" to "未打包 libsingbox.so（请将 Android arm64 sing-box 放入 jniLibs/arm64-v8a/libsingbox.so）"
+                "error" to "未打包 libsingbox.so（路径 ${bin.absolutePath} 不存在）"
             )
         }
         return try {
@@ -62,13 +67,35 @@ class QuickBoxBridge(private val context: Context) : MethodChannel.MethodCallHan
             val pb = ProcessBuilder(bin.absolutePath, "run", "-c", cfgFile.absolutePath)
             pb.directory(context.filesDir)
             pb.redirectErrorStream(true)
-            proc = pb.start()
+            val started = pb.start()
+            proc = started
             activePort = port
 
-            // Wait up to 3s for local proxy port to accept connections
+            // Drain stdout/stderr asynchronously to prevent pipe buffer deadlock and capture logcat diagnostics
+            Thread {
+                try {
+                    BufferedReader(InputStreamReader(started.inputStream)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val text = line ?: continue
+                            Log.i("QuickBox", text)
+                            synchronized(recentLogs) {
+                                if (recentLogs.size >= 20) recentLogs.removeFirst()
+                                recentLogs.addLast(text)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            // Wait up to 3.5s for local proxy port to accept connections
             var ready = false
-            for (i in 0 until 30) {
-                if (proc?.isAlive != true) break
+            for (i in 0 until 35) {
+                if (started.isAlive != true) break
                 try {
                     Socket().use { s ->
                         s.connect(InetSocketAddress("127.0.0.1", port), 100)
@@ -82,8 +109,12 @@ class QuickBoxBridge(private val context: Context) : MethodChannel.MethodCallHan
             if (ready) {
                 mapOf("ok" to true, "port" to port, "engine" to "native-singbox")
             } else {
+                val tail = synchronized(recentLogs) { recentLogs.takeLast(3).joinToString(" | ") }
                 stopTunnel()
-                mapOf("ok" to false, "error" to "sing-box 启动超时或配置有误")
+                mapOf(
+                    "ok" to false,
+                    "error" to if (tail.isNotEmpty()) "sing-box 启动失败：$tail" else "sing-box 启动超时或配置有误"
+                )
             }
         } catch (e: Exception) {
             stopTunnel()
