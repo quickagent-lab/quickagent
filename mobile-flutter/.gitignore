@@ -49,4 +49,7 @@ app.*.map.json
 
 # Optional local sing-box binary for Web preview bridge
 /bin/
+# Bundled Android arm64 sing-box native binary (downloaded during build/setup)
+/android/app/src/main/jniLibs/
+
 

@@ -36,6 +36,13 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    packaging {
+        jniLibs {
+            // Extract bundled libsingbox.so to nativeLibraryDir so QuickBoxBridge can execute it on Android 10+.
+            useLegacyPackaging = true
+        }
+    }
 }
 
 kotlin {
