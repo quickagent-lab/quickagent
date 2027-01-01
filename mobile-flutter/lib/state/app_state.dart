@@ -45,6 +45,10 @@ class AppState extends ChangeNotifier {
   String hubStatus = '未连接';
   int _syncCursor = 0;
   int _eventCursor = 0;
+  int _lastReadHubSeq = 0;
+  bool _hubInitialSynced = false;
+  int unreadHubMessages = 0;
+  int get unreadChatBadgeCount => unreadHubMessages + friendRequests.length;
   Timer? _syncTimer;
   String meAvatar = '';
   Map<String, String> userAvatars = {};
@@ -292,6 +296,17 @@ class AppState extends ChangeNotifier {
 
   void setBottomTab(int idx) {
     bottomTabIndex = idx;
+    if (idx == 1) {
+      markHubRead();
+    }
+    notifyListeners();
+  }
+
+  void markHubRead() {
+    unreadHubMessages = 0;
+    if (_syncCursor > _lastReadHubSeq) {
+      _lastReadHubSeq = _syncCursor;
+    }
     notifyListeners();
   }
 
@@ -934,6 +949,9 @@ class AppState extends ChangeNotifier {
       _clearDemoRemoteData();
       _syncCursor = 0;
       _eventCursor = 0;
+      _lastReadHubSeq = 0;
+      _hubInitialSynced = false;
+      unreadHubMessages = 0;
       meAvatar = '';
       userAvatars = {};
       rooms = [];
@@ -993,6 +1011,7 @@ class AppState extends ChangeNotifier {
     _seedInitialAiContent();
     loginError = null;
     hubStatus = '演示模式（随时可切真服）';
+    unreadHubMessages = 3;
     _seedDemoHubData();
     notifyListeners();
   }
@@ -1043,6 +1062,7 @@ class AppState extends ChangeNotifier {
       userAvatars = page.avatars;
       onlineUsers = page.onlineUsers;
       friendRequests = page.friendRequests;
+      var newlyArrivedFromOthers = 0;
       for (final m in page.messages) {
         final list = _messagesByRoom.putIfAbsent(m.roomId, () => []);
         final idx = list.indexWhere((x) => x.seq == m.seq);
@@ -1050,6 +1070,13 @@ class AppState extends ChangeNotifier {
           list[idx] = m;
         } else {
           list.add(m);
+          if (_hubInitialSynced &&
+              bottomTabIndex != 1 &&
+              m.from != d.id &&
+              m.seq > _lastReadHubSeq &&
+              m.recalledAt == null) {
+            newlyArrivedFromOthers++;
+          }
         }
       }
       for (final list in _messagesByRoom.values) {
@@ -1057,6 +1084,15 @@ class AppState extends ChangeNotifier {
       }
       _syncCursor = page.cursor;
       _eventCursor = page.eventCursor;
+      if (!_hubInitialSynced) {
+        _hubInitialSynced = true;
+        _lastReadHubSeq = _syncCursor;
+      } else if (bottomTabIndex == 1) {
+        unreadHubMessages = 0;
+        _lastReadHubSeq = _syncCursor;
+      } else if (newlyArrivedFromOthers > 0) {
+        unreadHubMessages += newlyArrivedFromOthers;
+      }
       hubStatus = '已连接 · ${page.onlineUserCount} 人在线';
 
       if (activeRoomId == null && rooms.isNotEmpty) {

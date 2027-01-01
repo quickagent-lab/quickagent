@@ -72,8 +72,9 @@ void main() {
     await tester.tap(find.byIcon(Icons.chevron_left_rounded));
     await tester.pumpAndSettle();
 
-    // Tab 1: 聊天 (Chat + Drive)
-    await tester.tap(find.text('聊天'));
+    // Open 聊天 (Chat + Drive) via top-right chat icon with unread badge
+    expect(find.byKey(const Key('header_chat_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('header_chat_btn')));
     await tester.pumpAndSettle();
     expect(find.text('我的私密云盘'), findsOneWidget);
 
@@ -86,8 +87,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('同服同事 (3)'), findsOneWidget);
 
-    // Tab 2: Redesigned borderless Me screen, Avatar picker & PaperTone switch
-    await tester.tap(find.text('我的'));
+    // Open redesigned borderless Me screen via top-right Avatar, Avatar picker & PaperTone switch
+    await tester.tap(find.byKey(const Key('hub_avatar_btn')));
     await tester.pumpAndSettle();
     expect(find.text('复古游戏机'), findsOneWidget);
 

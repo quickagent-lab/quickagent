@@ -26,17 +26,35 @@ class MeScreen extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
         children: [
-          // Airy Header Title
+          // Airy Header Title with Back button to AI Work
           Padding(
-            padding: const EdgeInsets.only(left: 4, bottom: 14),
-            child: Text(
-              '我的',
-              style: TextStyle(
-                color: p.ink1,
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.4,
-              ),
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Row(
+              children: [
+                InkWell(
+                  key: const Key('me_back_btn'),
+                  onTap: () => s.setBottomTab(0),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.chevron_left_rounded,
+                      size: 26,
+                      color: p.ink1,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '我的',
+                  style: TextStyle(
+                    color: p.ink1,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.4,
+                  ),
+                ),
+              ],
             ),
           ),
 

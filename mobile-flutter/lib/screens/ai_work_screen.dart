@@ -521,20 +521,20 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                if (isRemote)
+                if (isRemote) ...[
                   ShadowPaperCard(
                     palette: p,
                     radius: 999,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5.5,
+                      horizontal: 9,
+                      vertical: 5,
                     ),
                     onTap: () => _openRemoteCode(initialTab: 0),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.code_rounded, size: 15, color: p.ink1),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 3),
                         Text(
                           '代码',
                           style: TextStyle(
@@ -545,20 +545,59 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                         ),
                       ],
                     ),
-                  )
-                else
-                  IconButton(
-                    tooltip: '新会话',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(
-                      Icons.edit_note_rounded,
-                      size: 23,
-                      color: p.ink1,
-                    ),
-                    onPressed: () => s.startNewAiSession(),
                   ),
+                  const SizedBox(width: 6),
+                ],
+                // Top-right 聊天 icon with live unread count badge
+                InkWell(
+                  key: const Key('header_chat_btn'),
+                  onTap: () => s.setBottomTab(1),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        const QaAssetIcon('assets/dock/hub.png', size: 25),
+                        if (s.unreadChatBadgeCount > 0)
+                          Positioned(
+                            right: -6,
+                            top: -5,
+                            child: Container(
+                              constraints: const BoxConstraints(
+                                minWidth: 16,
+                                minHeight: 16,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.coral,
+                                borderRadius: BorderRadius.circular(999),
+                                boxShadow: p.cardShadow,
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                s.unreadChatBadgeCount > 99
+                                    ? '99+'
+                                    : '${s.unreadChatBadgeCount}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.0,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(width: 6),
                 InkWell(
+                  key: const Key('header_avatar_btn'),
                   onTap: () => s.setBottomTab(2),
                   borderRadius: BorderRadius.circular(999),
                   child: QaAvatar(

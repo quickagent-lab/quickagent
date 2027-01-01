@@ -420,13 +420,19 @@ class _HubScreenState extends State<HubScreen> {
       bottomMist: false,
       child: Column(
         children: [
-          // Borderless Top Header: 消息 / 云盘 / 好友
+          // Borderless Top Header: Back + 消息 / 云盘 / 好友 + Avatar
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+            padding: const EdgeInsets.fromLTRB(6, 8, 12, 8),
             child: Row(
               children: [
-                const QaAssetIcon('assets/dock/hub.png', size: 25),
-                const SizedBox(width: 8),
+                IconButton(
+                  key: const Key('hub_back_btn'),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '返回 AI 工作',
+                  icon: Icon(Icons.chevron_left_rounded, size: 26, color: p.ink1),
+                  onPressed: () => s.setBottomTab(0),
+                ),
+                const SizedBox(width: 2),
                 Container(
                   padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
@@ -476,10 +482,15 @@ class _HubScreenState extends State<HubScreen> {
                   },
                 ),
                 const SizedBox(width: 2),
-                QaAvatar(
-                  avatarKey: s.meAvatar,
-                  name: s.device?.name ?? '梁辰',
-                  size: 29,
+                InkWell(
+                  key: const Key('hub_avatar_btn'),
+                  onTap: () => s.setBottomTab(2),
+                  borderRadius: BorderRadius.circular(999),
+                  child: QaAvatar(
+                    avatarKey: s.meAvatar,
+                    name: s.device?.name ?? '梁辰',
+                    size: 29,
+                  ),
                 ),
               ],
             ),

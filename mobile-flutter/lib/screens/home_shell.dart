@@ -27,63 +27,27 @@ class _HomeShellState extends State<HomeShell> {
     final p = s.palette;
     final idx = s.bottomTabIndex;
 
-    return Scaffold(
-      key: _scaffoldKey,
-      backgroundColor: p.bgCanvas,
-      drawer: _AiSessionsDrawer(state: s),
-      body: SafeArea(
-        bottom: false,
-        child: IndexedStack(
-          index: idx,
-          children: [
-            AiWorkScreen(
-              state: s,
-              onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            ),
-            HubScreen(state: s),
-            MeScreen(state: s),
-          ],
-        ),
-      ),
-      // Borderless Pure-Paper bottom bar lifted by whisper-soft shadow only
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: p.bgPaper,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: s.tone.isDark ? 0.35 : 0.05),
-              blurRadius: 20,
-              offset: const Offset(0, -4),
-            ),
-          ],
-        ),
-        padding: const EdgeInsets.fromLTRB(16, 7, 16, 10),
-        child: SafeArea(
-          top: false,
-          child: Row(
+    return PopScope(
+      canPop: idx == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && idx != 0) {
+          s.setBottomTab(0);
+        }
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: p.bgCanvas,
+        drawer: _AiSessionsDrawer(state: s),
+        body: SafeArea(
+          child: IndexedStack(
+            index: idx,
             children: [
-              _TabItem(
-                palette: p,
-                assetPath: 'assets/dock/home.png',
-                label: 'AI 工作',
-                active: idx == 0,
-                onTap: () => s.setBottomTab(0),
+              AiWorkScreen(
+                state: s,
+                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
               ),
-              _TabItem(
-                palette: p,
-                assetPath: 'assets/dock/hub.png',
-                label: '聊天',
-                active: idx == 1,
-                showBadge: s.rooms.isNotEmpty,
-                onTap: () => s.setBottomTab(1),
-              ),
-              _TabItem(
-                palette: p,
-                assetPath: 'assets/dock/me.png',
-                label: '我的',
-                active: idx == 2,
-                onTap: () => s.setBottomTab(2),
-              ),
+              HubScreen(state: s),
+              MeScreen(state: s),
             ],
           ),
         ),
@@ -387,78 +351,6 @@ class _SessionRow extends StatelessWidget {
                 ),
               ],
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TabItem extends StatelessWidget {
-  final PaperPalette palette;
-  final String assetPath;
-  final String label;
-  final bool active;
-  final bool showBadge;
-  final VoidCallback onTap;
-
-  const _TabItem({
-    required this.palette,
-    required this.assetPath,
-    required this.label,
-    required this.active,
-    this.showBadge = false,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          decoration: BoxDecoration(
-            color: active ? palette.brandMist : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  QaAssetIcon(
-                    assetPath,
-                    size: 24,
-                    opacity: active ? 1.0 : 0.65,
-                  ),
-                  if (showBadge)
-                    Positioned(
-                      right: -4,
-                      top: -2,
-                      child: Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: palette.brand,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 3),
-              Text(
-                label,
-                style: TextStyle(
-                  color: active ? palette.brandDeep : palette.ink3,
-                  fontSize: 11,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                ),
-              ),
-            ],
           ),
         ),
       ),
