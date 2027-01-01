@@ -4,6 +4,7 @@ import '../models/ai_models.dart';
 import '../state/app_state.dart';
 import '../theme/paper_tone.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/floating_game_bubble.dart';
 import 'ai_work_screen.dart';
 import 'hub_screen.dart';
 import 'me_screen.dart';
@@ -38,18 +39,23 @@ class _HomeShellState extends State<HomeShell> {
         key: _scaffoldKey,
         backgroundColor: p.bgCanvas,
         drawer: _AiSessionsDrawer(state: s),
-        body: SafeArea(
-          child: IndexedStack(
-            index: idx,
-            children: [
-              AiWorkScreen(
-                state: s,
-                onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+        body: Stack(
+          children: [
+            SafeArea(
+              child: IndexedStack(
+                index: idx,
+                children: [
+                  AiWorkScreen(
+                    state: s,
+                    onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+                  ),
+                  HubScreen(state: s),
+                  MeScreen(state: s),
+                ],
               ),
-              HubScreen(state: s),
-              MeScreen(state: s),
-            ],
-          ),
+            ),
+            FloatingGameBubble(state: s),
+          ],
         ),
       ),
     );

@@ -6,6 +6,7 @@ import '../state/app_state.dart';
 import '../theme/paper_tone.dart';
 import '../widgets/avatar_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
+import 'game_player_screen.dart';
 import 'retro_console_screen.dart';
 
 /// Tab 2: Me / Settings — Borderless Pure-Paper redesign (zero hard borders, whisper-soft shadows only).
@@ -349,66 +350,82 @@ class MeScreen extends StatelessWidget {
           ),
 
           const SizedBox(height: 18),
-          // Retro Game Console card — NES + GBA Cloud Library & Native 60fps Player
-          ShadowPaperCard(
-            palette: p,
-            radius: 20,
-            padding: const EdgeInsets.all(15),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => RetroConsoleScreen(state: s),
-              ),
-            ),
-            child: Row(
-              children: [
-                const QaAssetIcon('assets/studio/nes.png', size: 40),
-                const SizedBox(width: 13),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+          // Retro Game Console card — jumps directly back to running cartridge when inserted!
+          AnimatedBuilder(
+            animation: s.gameSession,
+            builder: (context, _) {
+              final running = s.gameSession.hasCartridge;
+              return ShadowPaperCard(
+                palette: p,
+                radius: 20,
+                padding: const EdgeInsets.all(15),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => running
+                        ? GamePlayerScreen(
+                            state: s,
+                            palette: p,
+                            resumeActive: true,
+                          )
+                        : RetroConsoleScreen(state: s),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const QaAssetIcon('assets/studio/nes.png', size: 40),
+                    const SizedBox(width: 13),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '复古游戏机',
-                            style: TextStyle(
-                              color: p.ink1,
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: p.brandMist,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              'NES · GBA 云端库',
-                              style: TextStyle(
-                                color: p.brandDeep,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
+                          Row(
+                            children: [
+                              Text(
+                                '复古游戏机',
+                                style: TextStyle(
+                                  color: p.ink1,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: running ? p.ochreSoft : p.brandMist,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  running ? '正在运行' : 'NES · GBA 云端库',
+                                  style: TextStyle(
+                                    color: running ? p.ochre : p.brandDeep,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            running
+                                ? '${s.gameSession.title} · 点此立即回到游戏画面'
+                                : '云端 ROM 即点即下 · 原生 60fps · 多点触控 & 即时存档',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: p.ink3, fontSize: 12),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '云端 ROM 即点即下 · 原生 60fps · 多点触控 & 即时存档',
-                        style: TextStyle(color: p.ink3, fontSize: 12),
-                      ),
-                    ],
-                  ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: p.ink3, size: 19),
+                  ],
                 ),
-                Icon(Icons.chevron_right_rounded, color: p.ink3, size: 19),
-              ],
-            ),
+              );
+            },
           ),
         ],
       ),

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/ai_models.dart';
 import '../models/hub_models.dart';
+import '../services/active_game_session.dart';
 import '../services/hub_client.dart';
 import '../services/hub_share_service.dart';
 import '../services/quickbox_service.dart';
@@ -16,6 +17,7 @@ class AppState extends ChangeNotifier {
   final StorageService _storage = StorageService();
   final HubApiClient hubApi = HubApiClient();
   final QuickBoxService quickBox = QuickBoxService();
+  final ActiveGameSession gameSession = ActiveGameSession();
   late final HubShareGuestClient shareClient;
 
   // QuickBox built-in encrypted VLESS+Reality tunnel (app-local proxy, no system VPN conflict)
@@ -2214,6 +2216,7 @@ WS   /agent/hub/v2/shares/:room/join/:share_id
   void dispose() {
     _syncTimer?.cancel();
     shareClient.disconnect();
+    gameSession.dispose();
     super.dispose();
   }
 }

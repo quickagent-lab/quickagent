@@ -397,6 +397,101 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
                 ),
               ),
 
+              // Active running cartridge resume banner (when game is alive in background!)
+              AnimatedBuilder(
+                animation: widget.state.gameSession,
+                builder: (context, _) {
+                  final gs = widget.state.gameSession;
+                  if (!gs.hasCartridge) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: ShadowPaperCard(
+                      palette: p,
+                      color: p.brandMist,
+                      radius: 16,
+                      padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => GamePlayerScreen(
+                            state: widget.state,
+                            palette: p,
+                            resumeActive: true,
+                          ),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0E1116),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: gs.frameImage != null
+                                ? RawImage(
+                                    image: gs.frameImage,
+                                    fit: BoxFit.cover,
+                                    filterQuality: FilterQuality.none,
+                                  )
+                                : Icon(
+                                    Icons.sports_esports_rounded,
+                                    size: 18,
+                                    color: p.brand,
+                                  ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '正在运行：${gs.title}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: p.brandDeep,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                Text(
+                                  '点此立即回到当前画面',
+                                  style: TextStyle(
+                                    color: p.ink2,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => gs.ejectCartridge(),
+                            style: TextButton.styleFrom(
+                              foregroundColor: p.coral,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              '拔卡',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+
               // Search bar (borderless floating white card)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),

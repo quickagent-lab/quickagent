@@ -17,7 +17,17 @@ import 'markdown_reader_screen.dart';
 /// Borderless Pure-Paper floating shadows + real desktop-iced studio-icons / material-icons.
 class HubScreen extends StatefulWidget {
   final AppState state;
-  const HubScreen({super.key, required this.state});
+  final bool miniMode;
+  final VoidCallback? onExpandFullscreen;
+  final VoidCallback? onCloseMini;
+
+  const HubScreen({
+    super.key,
+    required this.state,
+    this.miniMode = false,
+    this.onExpandFullscreen,
+    this.onCloseMini,
+  });
 
   @override
   State<HubScreen> createState() => _HubScreenState();
@@ -420,19 +430,26 @@ class _HubScreenState extends State<HubScreen> {
       bottomMist: false,
       child: Column(
         children: [
-          // Borderless Top Header: Back + 消息 / 云盘 / 好友 + Avatar
+          // Borderless Top Header: Back + 消息 / 云盘 / 好友 + Avatar (or Mini-Window Expand / Close)
           Padding(
-            padding: const EdgeInsets.fromLTRB(6, 8, 12, 8),
+            padding: EdgeInsets.fromLTRB(
+              widget.miniMode ? 10 : 6,
+              widget.miniMode ? 4 : 8,
+              widget.miniMode ? 8 : 12,
+              widget.miniMode ? 4 : 8,
+            ),
             child: Row(
               children: [
-                IconButton(
-                  key: const Key('hub_back_btn'),
-                  visualDensity: VisualDensity.compact,
-                  tooltip: '返回 AI 工作',
-                  icon: Icon(Icons.chevron_left_rounded, size: 26, color: p.ink1),
-                  onPressed: () => s.setBottomTab(0),
-                ),
-                const SizedBox(width: 2),
+                if (!widget.miniMode) ...[
+                  IconButton(
+                    key: const Key('hub_back_btn'),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '返回 AI 工作',
+                    icon: Icon(Icons.chevron_left_rounded, size: 26, color: p.ink1),
+                    onPressed: () => s.setBottomTab(0),
+                  ),
+                  const SizedBox(width: 2),
+                ],
                 Container(
                   padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
@@ -474,24 +491,45 @@ class _HubScreenState extends State<HubScreen> {
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   tooltip: '手动同步',
-                  icon: Icon(Icons.refresh_rounded, size: 19, color: p.ink2),
+                  icon: Icon(Icons.refresh_rounded, size: 18, color: p.ink2),
                   onPressed: () {
                     s.syncHubNow();
                     s.loadDriveForActiveRoom();
                     if (_subTab == 2) s.searchContacts('');
                   },
                 ),
-                const SizedBox(width: 2),
-                InkWell(
-                  key: const Key('hub_avatar_btn'),
-                  onTap: () => s.setBottomTab(2),
-                  borderRadius: BorderRadius.circular(999),
-                  child: QaAvatar(
-                    avatarKey: s.meAvatar,
-                    name: s.device?.name ?? '梁辰',
-                    size: 29,
+                if (widget.miniMode) ...[
+                  if (widget.onExpandFullscreen != null)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: '放大到完整聊天界面',
+                      icon: Icon(
+                        Icons.open_in_full_rounded,
+                        size: 18,
+                        color: p.brandDeep,
+                      ),
+                      onPressed: widget.onExpandFullscreen,
+                    ),
+                  if (widget.onCloseMini != null)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: '收起小窗',
+                      icon: Icon(Icons.close_rounded, size: 19, color: p.ink2),
+                      onPressed: widget.onCloseMini,
+                    ),
+                ] else ...[
+                  const SizedBox(width: 2),
+                  InkWell(
+                    key: const Key('hub_avatar_btn'),
+                    onTap: () => s.setBottomTab(2),
+                    borderRadius: BorderRadius.circular(999),
+                    child: QaAvatar(
+                      avatarKey: s.meAvatar,
+                      name: s.device?.name ?? '梁辰',
+                      size: 29,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
