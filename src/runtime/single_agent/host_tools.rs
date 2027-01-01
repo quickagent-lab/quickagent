@@ -516,7 +516,7 @@ pub(super) async fn business_tool_inner(
         if s.delegate_id().is_some()
             && tool_workspace.root() != s.state.workspace.root()
             && crate::tools::workspace_changes::is_mutation(name)
-            && args["background"] == true
+            && (args["background"] == true || args["detach"] == true)
         {
             anyhow::bail!(
                 "GIT_DELEGATE_BACKGROUND_WRITE_DENIED: finish foreground processes before the branch is snapshotted"

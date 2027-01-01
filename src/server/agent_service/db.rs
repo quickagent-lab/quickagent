@@ -639,7 +639,15 @@ pub(crate) async fn finish(
     status: &str,
 ) -> anyhow::Result<()> {
     crate::runtime::single_agent::cancel_saved_programs(state, task_id).await?;
-    crate::tools::shell_process::cleanup_task(state.workspace.root(), task_id).await;
+    // Keep explicitly detached shell services (`detach: true`) alive across completed turns
+    // and transient model/turn failures; reap detached services only on explicit cancellation.
+    let include_detached = status == "cancelled";
+    crate::tools::shell_process::cleanup_task_with_mode(
+        state.workspace.root(),
+        task_id,
+        include_detached,
+    )
+    .await;
     // A single-agent conversation owns durable resources across user turns.
     // Closing its browser is an explicit tool action, not failure cleanup.
     let lookup_root = state.workspace.root().to_path_buf();

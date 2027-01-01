@@ -733,8 +733,96 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         Ok(delivered)
     }
 
+    /// Deliver soft stall check-ins for background `exec_command` sessions that appear
+    /// stalled without killing them, so the agent can inspect and decide whether to keep
+    /// waiting or stop the session.
+    async fn deliver_shell_stalls(
+        &self,
+        w: &mut Window,
+        preceding_assistant_reply: Option<&str>,
+        stalls: Vec<crate::tools::shell_liveness::ShellStallNotice>,
+    ) -> Result<usize> {
+        if stalls.is_empty() {
+            return Ok(0);
+        }
+        let s = self.session;
+        let owner = s.task_node_id.as_deref();
+        let mut preceding = preceding_assistant_reply.map(str::to_owned);
+        let delivered = stalls.len();
+        for stall in stalls {
+            let snap = &stall.snapshot;
+            let _ = super::append_event(
+                s,
+                "tool/shell_stall",
+                json!({
+                    "task_node_id": owner,
+                    "actor": "tool",
+                    "turn": s.turn,
+                    "session_id": snap.session_id,
+                    "cmd": snap.cmd,
+                    "state": snap.state,
+                    "elapsed_ms": snap.elapsed_ms,
+                    "output_idle_ms": snap.output_idle_ms,
+                    "stalled_ms": snap.stalled_ms,
+                    "stdout_bytes": snap.stdout_bytes,
+                    "stderr_bytes": snap.stderr_bytes,
+                    "cpu_delta_ms": snap.cpu_delta_ms,
+                    "io_delta_bytes": snap.io_delta_bytes,
+                    "active_processes": snap.active_processes,
+                    "hint": snap.hint,
+                    "stall_warnings_sent": snap.stall_warnings_sent,
+                    "next_check_in_secs": stall.next_check_in_secs,
+                }),
+                false,
+            )
+            .await?;
+            let proc_info = snap
+                .active_processes
+                .map(|n| format!(" | procs: {n}"))
+                .unwrap_or_default();
+            let mut msg = format!(
+                "[Background Shell Stall Check #{} — {} | state: {} | running: {:.1}s | no-progress: {:.1}s | cpu Δ: {}ms | io Δ: {} B{}]\nCommand: `{}`\nWorkdir: {}",
+                snap.stall_warnings_sent,
+                snap.session_id,
+                snap.state.as_str(),
+                snap.elapsed_ms as f64 / 1000.0,
+                snap.stalled_ms as f64 / 1000.0,
+                snap.cpu_delta_ms,
+                snap.io_delta_bytes,
+                proc_info,
+                snap.cmd,
+                snap.workdir,
+            );
+            if let Some(hint) = snap.hint.as_deref() {
+                msg.push_str("\nDiagnosis: ");
+                msg.push_str(hint);
+            }
+            if !stall.stdout_tail.trim().is_empty() {
+                msg.push_str("\n--- recent stdout ---\n");
+                msg.push_str(stall.stdout_tail.trim_end());
+            }
+            if !stall.stderr_tail.trim().is_empty() {
+                msg.push_str("\n--- recent stderr ---\n");
+                msg.push_str(stall.stderr_tail.trim_end());
+            }
+            msg.push_str(&format!(
+                "\nThe process is STILL RUNNING and was NOT killed. Inspect if needed (e.g. `docker ps` / `docker stats --no-stream` for client-server CLIs): if healthy, simply reply briefly to keep waiting (next automatic check-in in ~{}s); if genuinely stuck, call `process.kill_session({{ session_id: {:?} }})`.",
+                stall.next_check_in_secs, snap.session_id,
+            ));
+            w.context_doc.record_interjection(msg, preceding.take());
+        }
+        self.save_window(w).await?;
+        Ok(delivered)
+    }
+
     /// Wait until at least one pending background plugin job or background shell command
-    /// finishes (or none remain) before allowing a turn to seal and finish.
+    /// finishes (or emits a soft liveness stall check-in), or none remain, before allowing
+    /// a turn to seal and finish.
+    ///
+    /// Background shell sessions have NO fixed wall-clock timeout: they wake immediately
+    /// via OS exit callbacks (`completion_notifier()`), while a multi-signal liveness
+    /// watchdog tracks in-memory progress snapshots and emits exponentially backed-off
+    /// soft stall check-ins instead of killing healthy long commands.
     pub(super) async fn deliver_before_finish(
         &self,
         w: &mut Window,
@@ -773,7 +861,15 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         if !has_plugin_jobs && !has_bg_shells {
             return Ok(false);
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+        // Only standalone plugin jobs (with no active background shell) keep a generous safety ceiling.
+        // Start counting only once we actually enter the plugin-only waiting phase so a long
+        // concurrent background shell cannot consume the plugin job's timeout budget.
+        const PLUGIN_ONLY_TIMEOUT_SECS: u64 = 1800;
+        const LIVENESS_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+        let mut plugin_only_started: Option<std::time::Instant> = None;
+        let mut last_liveness_sample = std::time::Instant::now()
+            .checked_sub(LIVENESS_SAMPLE_INTERVAL)
+            .unwrap_or_else(std::time::Instant::now);
         let shell_notify = crate::tools::shell_process::completion_notifier();
         loop {
             let notified = shell_notify.notified();
@@ -810,13 +906,52 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             if !has_plugin_jobs && !has_bg_shells {
                 return Ok(false);
             }
-            anyhow::ensure!(
-                std::time::Instant::now() < deadline,
-                "BACKGROUND_TASK_TIMEOUT: a background command or plugin task did not finish within 900s"
-            );
+            if has_bg_shells {
+                plugin_only_started = None;
+                if last_liveness_sample.elapsed() >= LIVENESS_SAMPLE_INTERVAL {
+                    last_liveness_sample = std::time::Instant::now();
+                    let (snapshots, stalls) =
+                        crate::tools::shell_process::sample_background_liveness(
+                            root,
+                            self.session.task,
+                            owner,
+                        )
+                        .await;
+                    if !stalls.is_empty()
+                        && self
+                            .deliver_shell_stalls(w, preceding_assistant_reply, stalls)
+                            .await?
+                            > 0
+                    {
+                        return Ok(true);
+                    }
+                    if !snapshots.is_empty() {
+                        // Keep periodic heartbeats in memory + tracing only; never flood
+                        // `agent_task_events` SQLite rows every few seconds on multi-hour builds.
+                        tracing::debug!(
+                            task = %self.session.task,
+                            turn = self.session.turn,
+                            count = snapshots.len(),
+                            "background shell liveness sampled"
+                        );
+                    }
+                }
+            } else if has_plugin_jobs {
+                let started = *plugin_only_started.get_or_insert_with(std::time::Instant::now);
+                anyhow::ensure!(
+                    started.elapsed()
+                        < std::time::Duration::from_secs(PLUGIN_ONLY_TIMEOUT_SECS),
+                    "BACKGROUND_TASK_TIMEOUT: a background plugin task did not finish within {PLUGIN_ONLY_TIMEOUT_SECS}s"
+                );
+            }
+            let tick = if has_plugin_jobs {
+                std::time::Duration::from_millis(300)
+            } else {
+                std::time::Duration::from_secs(1)
+            };
             tokio::select! {
                 _ = notified.as_mut() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+                _ = tokio::time::sleep(tick) => {}
                 _ = self.session.cancel.cancelled() => anyhow::bail!("cancelled"),
             }
         }

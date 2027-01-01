@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicUsize, Ordering}},
+    sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -14,7 +14,16 @@ use tokio::{
     sync::{Mutex, Notify, mpsc},
 };
 use tokio_util::sync::CancellationToken;
-use crate::{server::agent_service::AgentServiceState, tools::process_sandbox::ExecutionBoundary};
+use crate::{
+    server::agent_service::AgentServiceState,
+    tools::{
+        process_sandbox::ExecutionBoundary,
+        shell_liveness::{
+            DEFAULT_STALL_THRESHOLD_SECS, LivenessTracker, MAX_STALL_THRESHOLD_SECS,
+            MIN_STALL_THRESHOLD_SECS, SessionLivenessSnapshot, ShellStallNotice,
+        },
+    },
+};
 
 pub const TOOLS: &[&str] = &["exec_command", "write_stdin", "kill_session"];
 pub const PROGRAM_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
@@ -24,6 +33,7 @@ const MAX_YIELD_MS: u64 = 600_000;
 const DEFAULT_IDLE_POLL_LIMIT_MS: u64 = 180_000;
 const DEFAULT_IDLE_POLL_LIMIT_COUNT: usize = 12;
 const COMPLETION_TAIL_MAX_BYTES: usize = 8 * 1024;
+const STALL_TAIL_MAX_BYTES: usize = 4 * 1024;
 
 /// Event-driven completion payload emitted when a backgrounded or long-running
 /// `exec_command` finishes after returning `running: true`.
@@ -85,7 +95,15 @@ struct Session {
     operation: Mutex<()>,
     completion: Mutex<Completion>,
     finished: AtomicBool,
+    detached: bool,
     notify_on_exit: AtomicBool,
+    stall_threshold_ms: AtomicU64,
+    last_output_at_ms: AtomicU64,
+    stdout_total_bytes: AtomicU64,
+    stderr_total_bytes: AtomicU64,
+    group: Arc<std::sync::Mutex<Option<crate::tools::project_process::ProcessGroup>>>,
+    liveness: Mutex<LivenessTracker>,
+    latest_liveness: Mutex<Option<SessionLivenessSnapshot>>,
     changed: Notify,
     stop: mpsc::UnboundedSender<String>,
     interval: Option<Arc<Interval>>,
@@ -275,7 +293,7 @@ async fn enqueue_completion_notice(session: &Session, output_asset: Value) {
     let notice = ShellCompletionNotice {
         session_id: session.id.clone(),
         cmd: session.command.clone(),
-        workdir: session.cwd.to_string_lossy().into_owned(),
+        workdir: crate::tools::file_edit::display_path(&session.cwd),
         exit_code,
         termination_reason,
         duration_ms: session.started.elapsed().as_millis() as u64,
@@ -328,9 +346,151 @@ pub async fn has_pending_background_sessions(
         s.host == host
             && s.task == task
             && owner_matches(s.owner.as_deref(), owner)
+            && !s.detached
             && s.notify_on_exit.load(Ordering::Acquire)
             && !s.finished.load(Ordering::Acquire)
     })
+}
+
+/// Return the latest in-memory liveness snapshots for active background shell sessions
+/// without issuing any OS sampling or SQLite writes.
+#[allow(dead_code)]
+pub async fn active_liveness_snapshots(
+    host: &Path,
+    task: &str,
+    owner: Option<&str>,
+) -> Vec<SessionLivenessSnapshot> {
+    let host = normalized_host(host);
+    let candidates: Vec<Arc<Session>> = {
+        let guard = sessions().lock().await;
+        guard
+            .values()
+            .filter(|s| {
+                s.host == host
+                    && s.task == task
+                    && owner_matches(s.owner.as_deref(), owner)
+                    && !s.detached
+                    && !s.finished.load(Ordering::Acquire)
+            })
+            .cloned()
+            .collect()
+    };
+    let mut out = Vec::with_capacity(candidates.len());
+    for s in candidates {
+        if let Some(snap) = s.latest_liveness.lock().await.clone() {
+            out.push(snap);
+        }
+    }
+    out
+}
+
+/// Sample liveness across all pending background shell sessions for `(host, task, owner)`.
+///
+/// Updates each session's in-memory `latest_liveness` snapshot (without writing to SQLite)
+/// and returns `(snapshots, soft_stall_notices)`. Never kills any process.
+pub async fn sample_background_liveness(
+    host: &Path,
+    task: &str,
+    owner: Option<&str>,
+) -> (Vec<SessionLivenessSnapshot>, Vec<ShellStallNotice>) {
+    let host = normalized_host(host);
+    let candidates: Vec<Arc<Session>> = {
+        let guard = sessions().lock().await;
+        guard
+            .values()
+            .filter(|s| {
+                s.host == host
+                    && s.task == task
+                    && owner_matches(s.owner.as_deref(), owner)
+                    && !s.detached
+                    && s.notify_on_exit.load(Ordering::Acquire)
+                    && !s.finished.load(Ordering::Acquire)
+            })
+            .cloned()
+            .collect()
+    };
+    let mut snapshots = Vec::with_capacity(candidates.len());
+    let mut stalls = Vec::new();
+    for s in candidates {
+        if s.finished.load(Ordering::Acquire) {
+            continue;
+        }
+        #[cfg(unix)]
+        let accounting = {
+            // Copy only the integer PGID under the short lock so `/proc` or `libproc`
+            // traversal never contends with termination/cancellation paths.
+            let pgid = s
+                .group
+                .lock()
+                .ok()
+                .and_then(|guard| guard.as_ref().map(|g| g.pgid()));
+            match pgid {
+                Some(pgid) => tokio::task::spawn_blocking(move || {
+                    crate::tools::project_process::ProcessGroup::sample_pgid(pgid)
+                })
+                .await
+                .ok()
+                .flatten(),
+                None => None,
+            }
+        };
+        #[cfg(windows)]
+        let accounting = {
+            let group_ref = Arc::clone(&s.group);
+            tokio::task::spawn_blocking(move || {
+                group_ref
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().and_then(|g| g.sample_accounting()))
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        #[cfg(not(any(unix, windows)))]
+        let accounting = None;
+        let now = Instant::now();
+        let stdout_bytes = s.stdout_total_bytes.load(Ordering::Acquire);
+        let stderr_bytes = s.stderr_total_bytes.load(Ordering::Acquire);
+        let total_bytes = stdout_bytes.saturating_add(stderr_bytes);
+        let last_out_ms = s.last_output_at_ms.load(Ordering::Acquire);
+        let stall_threshold_ms = s.stall_threshold_ms.load(Ordering::Acquire);
+        let workdir_display = crate::tools::file_edit::display_path(&s.cwd);
+        let (snapshot, emit_stall, next_check_in_secs) = {
+            let mut tracker = s.liveness.lock().await;
+            let (_, emit_stall, next_secs) = tracker.evaluate(
+                now,
+                total_bytes,
+                last_out_ms,
+                accounting,
+                stall_threshold_ms,
+            );
+            let snap = tracker.build_snapshot(
+                now,
+                &s.id,
+                &s.command,
+                &workdir_display,
+                stdout_bytes,
+                stderr_bytes,
+            );
+            (snap, emit_stall, next_secs)
+        };
+        *s.latest_liveness.lock().await = Some(snapshot.clone());
+        if emit_stall && !s.finished.load(Ordering::Acquire) {
+            let (stdout_tail, _) =
+                read_tail_utf8(&s.dir.join("stdout"), STALL_TAIL_MAX_BYTES).await;
+            let (stderr_tail, _) =
+                read_tail_utf8(&s.dir.join("stderr"), STALL_TAIL_MAX_BYTES).await;
+            stalls.push(ShellStallNotice {
+                snapshot: snapshot.clone(),
+                stdout_tail,
+                stderr_tail,
+                next_check_in_secs,
+            });
+        }
+        snapshots.push(snapshot);
+    }
+    (snapshots, stalls)
 }
 
 pub async fn active(workspace: &Path) -> Option<String> {
@@ -436,7 +596,9 @@ async fn execute_with_delivery(
     } else {
         false
     };
-    let background = name == "exec_command" && args["background"].as_bool().unwrap_or(false);
+    let detach = name == "exec_command" && args["detach"].as_bool().unwrap_or(false);
+    let background =
+        name == "exec_command" && (args["background"].as_bool().unwrap_or(false) || detach);
     let default_wait = if background { BACKGROUND_YIELD_MS } else { DEFAULT_YIELD_MS };
     let duration = if name == "kill_session" { 10_000 } else {
         args["yield_time_ms"].as_u64().unwrap_or(default_wait).min(MAX_YIELD_MS)
@@ -447,8 +609,8 @@ async fn execute_with_delivery(
         _ = cancel.cancelled() => { let _ = s.stop.send("task_cancelled".into()); },
     }
     let wait_elapsed_ms = wait_started.elapsed().as_millis() as u64;
-    // Arm event-driven exit callback whenever `exec_command` returns while still running.
-    if program && name == "exec_command" && !s.finished.load(Ordering::Acquire) {
+    // Arm event-driven exit callback whenever non-detached `exec_command` returns while still running.
+    if program && name == "exec_command" && !s.detached && !s.finished.load(Ordering::Acquire) {
         s.notify_on_exit.store(true, Ordering::Release);
         // Race-free check: if the process exited between the check above and arming.
         if s.finished.load(Ordering::Acquire) && s.notify_on_exit.swap(false, Ordering::AcqRel) {
@@ -549,8 +711,20 @@ async fn launch(
     if command_bytes > limit {
         return Err(launch_failure(&host, task, turn, owner, command_bytes, limit));
     }
+    let detach = args["detach"].as_bool().unwrap_or(false);
+    let stall_timeout_secs = match args.get("stall_timeout_secs").and_then(Value::as_u64) {
+        Some(0) => 0,
+        Some(secs) => secs.clamp(MIN_STALL_THRESHOLD_SECS, MAX_STALL_THRESHOLD_SECS),
+        None => DEFAULT_STALL_THRESHOLD_SECS,
+    };
+    let stall_threshold_ms = stall_timeout_secs.saturating_mul(1000);
     // Finish the tracking interval even when process startup fails.
-    let interval = Some(begin_interval(state, workspace, task, turn, owner, cancel).await?);
+    // Detached long-lived services do not pin the turn's workspace-change interval.
+    let interval = if detach {
+        None
+    } else {
+        Some(begin_interval(state, workspace, task, turn, owner, cancel).await?)
+    };
     if cancel.is_cancelled() {
         finish_interval(state, workspace, interval.as_deref()).await?;
         anyhow::bail!("shell task cancelled");
@@ -587,12 +761,22 @@ async fn launch(
             return Err(error);
         }
     };
+    let started = Instant::now();
+    let shared_group = Arc::new(std::sync::Mutex::new(Some(group)));
     let s = Arc::new(Session {
         id:id.clone(), host, workspace:root, task:task.into(), turn,
         owner:Some(owner.unwrap_or("main").to_owned()), command:cmd_text.into(), cwd, dir,
-        started:Instant::now(), stdin:Mutex::new(child.stdin.take()), cursor:Mutex::new(Cursor::default()),
+        started, stdin:Mutex::new(child.stdin.take()), cursor:Mutex::new(Cursor::default()),
         operation:Mutex::new(()), completion:Mutex::new(Completion { exit_code:None,error:None,reason:None }),
-        finished:AtomicBool::new(false), notify_on_exit:AtomicBool::new(false), changed:Notify::new(), stop, interval,
+        finished:AtomicBool::new(false), detached:detach, notify_on_exit:AtomicBool::new(false),
+        stall_threshold_ms:AtomicU64::new(stall_threshold_ms),
+        last_output_at_ms:AtomicU64::new(0),
+        stdout_total_bytes:AtomicU64::new(0),
+        stderr_total_bytes:AtomicU64::new(0),
+        group:Arc::clone(&shared_group),
+        liveness:Mutex::new(LivenessTracker::new(started)),
+        latest_liveness:Mutex::new(None),
+        changed:Notify::new(), stop, interval,
         had_truncation:AtomicBool::new(false), archive:Mutex::new(None),
     });
     sessions().lock().await.insert(id, s.clone());
@@ -605,21 +789,32 @@ async fn launch(
     let workspace = tracking_workspace;
     let cancel = cancel.clone();
     tokio::spawn(async move {
+        let terminate_group = |shared: &Arc<std::sync::Mutex<Option<crate::tools::project_process::ProcessGroup>>>| {
+            if let Ok(guard) = shared.lock()
+                && let Some(grp) = guard.as_ref()
+            {
+                let _ = grp.terminate();
+            }
+        };
         let (status, reason) = tokio::select! {
             status = child.wait() => (status, None),
             reason = stopped.recv() => {
                 let reason = reason.unwrap_or_else(|| "host_shutdown".into());
-                let _ = group.terminate();
+                terminate_group(&shared_group);
                 (child.wait().await, Some(reason))
             }
             _ = cancel.cancelled() => {
-                let _ = group.terminate();
+                terminate_group(&shared_group);
                 (child.wait().await, Some("task_cancelled".into()))
             }
         };
         // Reap descendants even when the shell itself has already exited.
-        let _ = group.terminate();
-        drop(group);
+        if let Ok(mut guard) = shared_group.lock()
+            && let Some(grp) = guard.take()
+        {
+            let _ = grp.terminate();
+            drop(grp);
+        }
         let mut errors = Vec::new();
         for reader in [out, err] {
             match reader.await {
@@ -723,6 +918,13 @@ async fn pump(
             reader.read(&mut buffer).await?
         };
         if count == 0 { break; }
+        let elapsed_ms = s.started.elapsed().as_millis() as u64;
+        s.last_output_at_ms.store(elapsed_ms, Ordering::Release);
+        if stream == "stdout" {
+            s.stdout_total_bytes.fetch_add(count as u64, Ordering::Relaxed);
+        } else {
+            s.stderr_total_bytes.fetch_add(count as u64, Ordering::Relaxed);
+        }
         file.write_all(&buffer[..count]).await?;
         dirty = true;
         if last_flush.elapsed() >= Duration::from_millis(80) {
@@ -730,13 +932,27 @@ async fn pump(
             last_flush = Instant::now();
             dirty = false;
         }
-        record.push(stream, decoder.decode(&buffer[..count], false)).await;
+        let decoded = decoder.decode(&buffer[..count], false);
+        if !decoded.is_empty() {
+            s.liveness
+                .lock()
+                .await
+                .record_output_text(stream, &decoded, Instant::now());
+        }
+        record.push(stream, decoded).await;
         s.changed.notify_waiters();
     }
     if dirty {
         file.flush().await?;
     }
-    record.push(stream, decoder.decode(&[], true)).await;
+    let tail = decoder.decode(&[], true);
+    if !tail.is_empty() {
+        s.liveness
+            .lock()
+            .await
+            .record_output_text(stream, &tail, Instant::now());
+    }
+    record.push(stream, tail).await;
     Ok(())
 }
 
@@ -1055,8 +1271,8 @@ async fn response(
     }
     let completion = s.completion.lock().await;
     let mut result = json!({
-        "session_id":s.id,"running":!ended,"exit_code":completion.exit_code,
-        "duration_ms":s.started.elapsed().as_millis() as u64,"workdir":s.cwd.to_string_lossy(),
+        "session_id":s.id,"running":!ended,"detached":s.detached,"exit_code":completion.exit_code,
+        "duration_ms":s.started.elapsed().as_millis() as u64,"workdir":crate::tools::file_edit::display_path(&s.cwd),
         "cmd":s.command,"encoding":encodings,"capture_error":completion.error,"termination_reason":completion.reason,
         "change_interval":s.interval.as_ref().map(|interval| {
             let commands = interval.commands.load(Ordering::Acquire);
@@ -1090,10 +1306,14 @@ async fn response(
     Ok(result)
 }
 
-pub async fn cleanup_task(host: &Path, task: &str) {
+/// Clean up shell sessions belonging to `task`. When `include_detached` is `false`
+/// (normal turn completion), sessions launched with `detach: true` stay alive across turns.
+pub async fn cleanup_task_with_mode(host: &Path, task: &str, include_detached: bool) {
     let Ok(host) = host.canonicalize() else { return };
     let owned = sessions().lock().await.values()
-        .filter(|s| s.host == host && s.task == task).cloned().collect::<Vec<_>>();
+        .filter(|s| s.host == host && s.task == task && (include_detached || !s.detached))
+        .cloned()
+        .collect::<Vec<_>>();
     for s in &owned {
         s.notify_on_exit.store(false, Ordering::Release);
         let _ = s.stop.send("task_finished".into());
@@ -1130,12 +1350,14 @@ pub fn definitions() -> Vec<Value> {
     };
     vec![
         tool("exec_command", if cfg!(windows) {
-            "Run PowerShell 7 with pipes, no profile or PTY. Use PowerShell syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm list` / `fnm exec --using=<ver>` or `nvm` before concluding Node is absent. Module code receives full stdout/stderr (LF normalized) and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. Waits up to 180,000 ms by default (max 600,000 ms) via OS exit callbacks so builds/tests complete in one call without polling. Pass background:true to start a long command asynchronously; the host automatically delivers its exit code and tail output via callback as soon as it finishes. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset."
+            "Run PowerShell 7 with pipes, no profile or PTY. Use PowerShell syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm list` / `fnm exec --using=<ver>` or `nvm` before concluding Node is absent. Module code receives full stdout/stderr (LF normalized) and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. Waits up to 180,000 ms by default (max 600,000 ms) via OS exit callbacks so builds/tests complete in one call without polling. Pass background:true to start a long command asynchronously with NO fixed wall-clock timeout: the host automatically delivers its exit code and tail output via event callback as soon as it exits, while monitoring output + process-tree CPU/I/O liveness and softly waking you only if the command appears stalled. Pass detach:true for persistent daemons/services (e.g. `docker compose up`) that should stay alive without blocking turn completion. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset."
         } else {
-            "Run Bash with pipes, no profile or PTY. Use Bash syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm` / `nvm` / `volta` before concluding Node is absent. Module code receives full stdout/stderr and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. Waits up to 180,000 ms by default (max 600,000 ms) via OS exit callbacks so builds/tests complete in one call without polling. Pass background:true to start a long command asynchronously; the host automatically delivers its exit code and tail output via callback as soon as it finishes. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset."
+            "Run Bash with pipes, no profile or PTY. Use Bash syntax; each call starts a fresh shell. Host auto-injects discovered Node (PATH/fnm/nvm/volta/mise) when available; if a specific Node version is needed, try `fnm` / `nvm` / `volta` before concluding Node is absent. Module code receives full stdout/stderr and exit_code, up to the combined program-memory budget per delivery. Excess output fails with SHELL_OUTPUT_OVER_CAPACITY and a saved-output reference; no partial prefix is returned to code. max_output_tokens limits external MCP previews only. Waits up to 180,000 ms by default (max 600,000 ms) via OS exit callbacks so builds/tests complete in one call without polling. Pass background:true to start a long command asynchronously with NO fixed wall-clock timeout: the host automatically delivers its exit code and tail output via event callback as soon as it exits, while monitoring output + process-tree CPU/I/O liveness and softly waking you only if the command appears stalled. Pass detach:true for persistent daemons/services (e.g. `docker compose up`) that should stay alive without blocking turn completion. Same-task/turn commands may overlap in one change interval. Oversized output is fully saved as an asset."
         },
             json!({"cmd":{"type":"string","minLength":1},"workdir":{"type":"string","default":"."},"yield_time_ms":wait,"max_output_tokens":limit,
-                "background":{"type":"boolean","default":false,"description":"Start immediately in the background and receive an automatic completion callback when the command exits (no polling needed)."},
+                "background":{"type":"boolean","default":false,"description":"Start immediately in the background with no fixed wall-clock timeout; receive an automatic OS exit callback when the command finishes (no polling needed)."},
+                "detach":{"type":"boolean","default":false,"description":"Run as a persistent background service that does not block turn completion and survives normal turn finish or transient turn failures (stop explicitly with kill_session or task cancellation)."},
+                "stall_timeout_secs":{"type":"integer","minimum":0,"maximum":MAX_STALL_THRESHOLD_SECS,"default":DEFAULT_STALL_THRESHOLD_SECS,"description":"Seconds of zero output and zero OS CPU/I/O progress before a soft stall check-in wakes the agent without killing the process. Pass 0 to disable stall check-ins."},
                 "stdin":{"type":"boolean","default":false,"description":"Keep standard input open if needed. Off by default so commands do not block waiting for stdin."}}),json!(["cmd"])),
         tool("write_stdin", "Legacy MCP compatibility: page saved output or send stdin to a session started with stdin:true.",
             json!({"session_id":{"type":"string"},"chars":{"type":"string","default":""},"yield_time_ms":wait,
@@ -1151,6 +1373,7 @@ pub fn output_schema() -> Value {
         "properties":{
             "session_id":{"type":"string","description":"Always present, including after exit; poll only while running is true."},
             "running":{"type":"boolean","description":"True until process exit, capture and finalization finish; do not parse a partial JSON document as complete."},
+            "detached":{"type":"boolean","description":"True when started with detach:true (does not block turn completion and survives normal turn finish)."},
             "exit_code":{"type":["integer","null"],"description":"Actual exit status; null while pending or terminated without a numeric exit code. rg uses 0=matches, 1=no matches, 2=error."},
             "stdout":{"type":"string","description":"New decoded stdout since the previous normal delivery. In module code, complete text or a SHELL_OUTPUT_OVER_CAPACITY failure with the original saved; never a successful partial prefix. Paging does not consume this cursor."},
             "stderr":{"type":"string","description":"New decoded stderr; append it across polls separately from stdout."},
@@ -1619,6 +1842,110 @@ mod tests {
         )
         .await?;
         assert_eq!(killed["running"], false);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn detached_session_does_not_block_turn_and_survives_normal_finish() -> Result<()> {
+        let f = Fixture::new()?;
+        let started = execute_program(
+            &f.state,
+            &f.state.workspace,
+            "shell-test",
+            1,
+            None,
+            "exec_command",
+            &json!({
+                "cmd": if cfg!(windows) { "Start-Sleep -Seconds 30" } else { "sleep 30" },
+                "detach": true,
+                "yield_time_ms": 50
+            }),
+            &f.cancel,
+            false,
+        )
+        .await?;
+        assert_eq!(started["running"], true);
+        assert_eq!(started["detached"], true);
+        assert!(started["change_interval"].is_null());
+        let sid = started["session_id"].as_str().context("missing session_id")?.to_owned();
+
+        // Detached services must NOT arm exit callbacks or block turn completion.
+        assert!(!has_pending_background_sessions(&f.root, "shell-test", None).await);
+
+        // Normal turn completion (`include_detached = false`) keeps detached sessions alive.
+        cleanup_task_with_mode(&f.root, "shell-test", false).await;
+        let session = owned(&f.root, "shell-test", &sid).await?;
+        assert!(!session.finished.load(Ordering::Acquire));
+
+        // Task cancellation/failure (`include_detached = true`) reaps detached sessions cleanly.
+        cleanup_task_with_mode(&f.root, "shell-test", true).await;
+        assert!(session.finished.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn background_liveness_samples_live_process_tree_without_killing() -> Result<()> {
+        let f = Fixture::new()?;
+        let started = execute_program(
+            &f.state,
+            &f.state.workspace,
+            "shell-test",
+            1,
+            None,
+            "exec_command",
+            &json!({
+                "cmd": if cfg!(windows) {
+                    "Write-Output 'booting'; Start-Sleep -Seconds 20"
+                } else {
+                    "echo booting; sleep 20"
+                },
+                "background": true,
+                "yield_time_ms": 150,
+                "stall_timeout_secs": 300
+            }),
+            &f.cancel,
+            false,
+        )
+        .await?;
+        assert_eq!(started["running"], true);
+        assert_eq!(started["detached"], false);
+        let sid = started["session_id"].as_str().context("missing session_id")?.to_owned();
+        assert!(has_pending_background_sessions(&f.root, "shell-test", None).await);
+
+        let (snapshots, stalls) =
+            sample_background_liveness(&f.root, "shell-test", None).await;
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].session_id, sid);
+        assert!(
+            !snapshots[0].workdir.starts_with(r"\\?\"),
+            "snapshot workdir must strip Windows verbatim prefix: {}",
+            snapshots[0].workdir
+        );
+        let cached = active_liveness_snapshots(&f.root, "shell-test", None).await;
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].session_id, sid);
+        assert!(stalls.is_empty(), "healthy newly-started process must not trigger stall");
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        assert!(
+            snapshots[0].active_processes.is_some_and(|n| n >= 1),
+            "OS accounting should report active process count: {:?}",
+            snapshots[0]
+        );
+
+        let killed = execute_program(
+            &f.state,
+            &f.state.workspace,
+            "shell-test",
+            1,
+            None,
+            "kill_session",
+            &json!({"session_id": sid}),
+            &f.cancel,
+            false,
+        )
+        .await?;
+        assert_eq!(killed["running"], false);
+        assert!(!has_pending_background_sessions(&f.root, "shell-test", None).await);
         Ok(())
     }
 }

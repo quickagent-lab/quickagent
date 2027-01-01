@@ -1899,6 +1899,48 @@
       "source_port": "",
       "target_entity": "js:code.hermitcrab_relations.r14_pipeline.R14AffectDecayPipeline",
       "target_port": ""
+    },
+    {
+      "id": "rel-46f072de",
+      "invariant": null,
+      "label": "handoff.py 的 replay 阶段以 --prior docs/hermitcrab-relations/r15 --fit docs/hermitcrab-relations/r16 依次运行 r16_replay.py 与 r16_audit.py，并要求重放的 splits 与已发布的 r16/report.json 相等",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 36535,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 37,
+          "updated_at": "2026-12-28T15:57:17.198376500+00:00"
+        }
+      ],
+      "relation": "depends_on",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.handoff.HermitcrabHandoffBundle",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r16_pipeline.R16ObjectInterestPipeline",
+      "target_port": ""
+    },
+    {
+      "id": "rel-ed1bf5fa",
+      "invariant": null,
+      "label": "R16 重放需要 R15 作为 --prior 目录（附件与 fit.json），因此移交包必须把 r15 与 r16 两套已发布目录一起带上",
+      "provenance": [
+        {
+          "note": "archivist update",
+          "seq": 36535,
+          "task_id": "task_a473b8fd95c5e32cc96ed6125bfcd031",
+          "turn": 37,
+          "updated_at": "2026-12-28T15:57:17.198380600+00:00"
+        }
+      ],
+      "relation": "depends_on",
+      "severity": "info",
+      "source": null,
+      "source_entity": "js:code.hermitcrab_relations.handoff.HermitcrabHandoffBundle",
+      "source_port": "",
+      "target_entity": "js:code.hermitcrab_relations.r15_pipeline.R15CuriosityDiscoveryPipeline",
+      "target_port": ""
     }
   ]
 }

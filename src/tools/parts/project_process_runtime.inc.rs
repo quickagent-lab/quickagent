@@ -11,6 +11,97 @@ pub(crate) fn prepare_process_group(command: &mut Command) {
     command.process_group(0);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProcessTreeAccounting {
+    /// Cumulative user + kernel CPU time across the process tree in microseconds.
+    pub cpu_time_us: u64,
+    /// Cumulative read + write + other transfer I/O bytes across the process tree.
+    pub io_bytes: u64,
+    /// Number of currently active (non-zombie) processes in the group/job.
+    pub active_processes: u32,
+    /// True if any process in the tree is in a stopped/traced OS state (e.g. Linux `T`/`t`).
+    pub any_stopped: bool,
+    /// Non-zero FNV-1a fingerprint of the sorted live PID set (Linux/macOS), so short-lived
+    /// worker churn is still detected as active even when the count is constant and cumulative
+    /// counters reset across PID replacement.
+    pub pid_fingerprint: u64,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) fn hash_sorted_pids(pids: &mut [u32]) -> u64 {
+    if pids.is_empty() {
+        return 0;
+    }
+    pids.sort_unstable();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &pid in pids.iter() {
+        for byte in pid.to_le_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    if hash == 0 { 1 } else { hash }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn mach_ticks_to_micros(ticks: u64, numer: u32, denom: u32) -> u64 {
+    let denom = u128::from(denom.max(1));
+    let nanos = (u128::from(ticks) * u128::from(numer.max(1))) / denom;
+    (nanos / 1_000).min(u64::MAX as u128) as u64
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_linux_proc_stat(
+    stat: &str,
+    expected_pgid: i32,
+    clk_tck: u64,
+) -> Option<(u64, bool, bool)> {
+    // Format: `<pid> (<comm>) <state> <ppid> <pgrp> ... <utime(11)> <stime(12)> <cutime(13)> <cstime(14)> ...`
+    // Split at the LAST `)` because `<comm>` may contain spaces or parentheses.
+    let tail = stat.rsplit_once(')')?.1.trim();
+    let fields: Vec<&str> = tail.split_whitespace().collect();
+    if fields.len() < 15 {
+        return None;
+    }
+    let state = fields[0].chars().next()?;
+    let pgrp = fields[2].parse::<i32>().ok()?;
+    if pgrp != expected_pgid {
+        return None;
+    }
+    let utime = fields[11].parse::<u64>().ok().unwrap_or(0);
+    let stime = fields[12].parse::<u64>().ok().unwrap_or(0);
+    // Include reaped-children CPU (`cutime` / `cstime`) so short-lived child churn
+    // still accumulates monotonically on the parent process.
+    let cutime = fields[13].parse::<u64>().ok().unwrap_or(0);
+    let cstime = fields[14].parse::<u64>().ok().unwrap_or(0);
+    let tck = clk_tck.max(1);
+    let cpu_us = utime
+        .saturating_add(stime)
+        .saturating_add(cutime)
+        .saturating_add(cstime)
+        .saturating_mul(1_000_000)
+        / tck;
+    let is_zombie = state == 'Z' || state == 'X';
+    let is_stopped = state == 'T' || state == 't';
+    Some((cpu_us, is_zombie, is_stopped))
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_linux_proc_io(io_text: &str) -> u64 {
+    let mut total = 0u64;
+    for line in io_text.lines() {
+        let Some((key, raw_val)) = line.split_once(':') else {
+            continue;
+        };
+        if matches!(key.trim(), "rchar" | "wchar")
+            && let Ok(val) = raw_val.trim().parse::<u64>()
+        {
+            total = total.saturating_add(val);
+        }
+    }
+    total
+}
+
 #[cfg(windows)]
 pub(crate) struct ProcessGroup {
     job: std::os::windows::io::OwnedHandle,
@@ -171,6 +262,41 @@ impl ProcessGroup {
         }
         Ok(())
     }
+    pub(crate) fn sample_accounting(&self) -> Option<ProcessTreeAccounting> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION,
+            JobObjectBasicAndIoAccountingInformation, QueryInformationJobObject,
+        };
+        unsafe {
+            let mut info: JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            let ok = QueryInformationJobObject(
+                self.job.as_raw_handle(),
+                JobObjectBasicAndIoAccountingInformation,
+                &mut info as *mut _ as *mut _,
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            );
+            if ok == 0 {
+                return None;
+            }
+            let user_100ns = info.BasicInfo.TotalUserTime.max(0) as u64;
+            let kernel_100ns = info.BasicInfo.TotalKernelTime.max(0) as u64;
+            let cpu_time_us = user_100ns.saturating_add(kernel_100ns) / 10;
+            let io_bytes = info
+                .IoInfo
+                .ReadTransferCount
+                .saturating_add(info.IoInfo.WriteTransferCount)
+                .saturating_add(info.IoInfo.OtherTransferCount);
+            Some(ProcessTreeAccounting {
+                cpu_time_us,
+                io_bytes,
+                active_processes: info.BasicInfo.ActiveProcesses,
+                any_stopped: false,
+                pid_fingerprint: 0,
+            })
+        }
+    }
 }
 #[cfg(unix)]
 pub(crate) struct ProcessGroup(i32);
@@ -178,6 +304,9 @@ pub(crate) struct ProcessGroup(i32);
 impl ProcessGroup {
     pub(crate) fn attach(child: &Child) -> Result<Self> {
         Ok(Self(child.id().context("missing process id")? as i32))
+    }
+    pub(crate) fn pgid(&self) -> i32 {
+        self.0
     }
     pub(crate) fn terminate(&self) -> Result<()> {
         let status = unsafe { libc::kill(-self.0, libc::SIGKILL) };
@@ -187,6 +316,162 @@ impl ProcessGroup {
             std::io::Error::last_os_error()
         );
         Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sample_pgid(pgid: i32) -> Option<ProcessTreeAccounting> {
+        let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        let clk_tck = if clk_tck > 0 { clk_tck as u64 } else { 100 };
+        let entries = std::fs::read_dir("/proc").ok()?;
+        let mut acc = ProcessTreeAccounting::default();
+        let mut matched_any = false;
+        let mut live_pids = Vec::new();
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let proc_dir = entry.path();
+            let Ok(stat) = std::fs::read_to_string(proc_dir.join("stat")) else {
+                continue;
+            };
+            let Some((cpu_us, is_zombie, is_stopped)) =
+                parse_linux_proc_stat(&stat, pgid, clk_tck)
+            else {
+                continue;
+            };
+            matched_any = true;
+            acc.cpu_time_us = acc.cpu_time_us.saturating_add(cpu_us);
+            if !is_zombie {
+                acc.active_processes = acc.active_processes.saturating_add(1);
+                live_pids.push(pid);
+            }
+            if is_stopped {
+                acc.any_stopped = true;
+            }
+            if let Ok(io_text) = std::fs::read_to_string(proc_dir.join("io")) {
+                acc.io_bytes = acc.io_bytes.saturating_add(parse_linux_proc_io(&io_text));
+            }
+        }
+        acc.pid_fingerprint = hash_sorted_pids(&mut live_pids);
+        matched_any.then_some(acc)
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sample_pgid(pgid: i32) -> Option<ProcessTreeAccounting> {
+        #[repr(C)]
+        struct MachTimebaseInfo {
+            numer: u32,
+            denom: u32,
+        }
+        #[repr(C)]
+        struct ProcTaskInfo {
+            pti_virtual_size: u64,
+            pti_resident_size: u64,
+            pti_total_user: u64,
+            pti_total_system: u64,
+            pti_threads_user: u64,
+            pti_threads_system: u64,
+            pti_policy: i32,
+            pti_faults: i32,
+            pti_pageins: i32,
+            pti_cow_faults: i32,
+            pti_messages_sent: i32,
+            pti_messages_received: i32,
+            pti_syscalls_mach: i32,
+            pti_syscalls_unix: i32,
+            pti_csw: i32,
+            pti_threadnum: i32,
+            pti_numrunning: i32,
+            pti_priority: i32,
+        }
+        #[link(name = "proc")]
+        unsafe extern "C" {
+            fn proc_listpids(
+                kind: u32,
+                type_info: u32,
+                buffer: *mut std::ffi::c_void,
+                buffersize: i32,
+            ) -> i32;
+            fn proc_pidinfo(
+                pid: i32,
+                flavor: i32,
+                arg: u64,
+                buffer: *mut std::ffi::c_void,
+                buffersize: i32,
+            ) -> i32;
+        }
+        unsafe extern "C" {
+            fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
+        }
+        static TIMEBASE: OnceLock<(u32, u32)> = OnceLock::new();
+        let (numer, denom) = *TIMEBASE.get_or_init(|| {
+            let mut info = MachTimebaseInfo { numer: 1, denom: 1 };
+            let rc = unsafe { mach_timebase_info(&mut info) };
+            if rc == 0 && info.numer > 0 && info.denom > 0 {
+                (info.numer, info.denom)
+            } else {
+                (1, 1)
+            }
+        });
+        const PROC_PGRP_ONLY: u32 = 2;
+        const PROC_PIDTASKINFO: i32 = 4;
+        if pgid <= 0 {
+            return None;
+        }
+        let needed = unsafe { proc_listpids(PROC_PGRP_ONLY, pgid as u32, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return None;
+        }
+        let count = ((needed as usize) / 4 + 16).min(4096);
+        let mut pids = vec![0i32; count];
+        let bytes = unsafe {
+            proc_listpids(
+                PROC_PGRP_ONLY,
+                pgid as u32,
+                pids.as_mut_ptr().cast(),
+                (pids.len() * std::mem::size_of::<i32>()) as i32,
+            )
+        };
+        if bytes <= 0 {
+            return None;
+        }
+        pids.truncate((bytes as usize) / std::mem::size_of::<i32>());
+        let mut acc = ProcessTreeAccounting::default();
+        let mut live_pids = Vec::new();
+        for pid in pids.into_iter().filter(|pid| *pid > 0) {
+            let mut info: ProcTaskInfo = unsafe { std::mem::zeroed() };
+            let got = unsafe {
+                proc_pidinfo(
+                    pid,
+                    PROC_PIDTASKINFO,
+                    0,
+                    (&mut info as *mut ProcTaskInfo).cast(),
+                    std::mem::size_of::<ProcTaskInfo>() as i32,
+                )
+            };
+            if got as usize >= std::mem::size_of::<ProcTaskInfo>() {
+                acc.active_processes = acc.active_processes.saturating_add(1);
+                live_pids.push(pid as u32);
+                let cpu_ticks = info
+                    .pti_total_user
+                    .saturating_add(info.pti_total_system);
+                acc.cpu_time_us = acc
+                    .cpu_time_us
+                    .saturating_add(mach_ticks_to_micros(cpu_ticks, numer, denom));
+                let activity = (info.pti_syscalls_unix.max(0) as u64)
+                    .saturating_add(info.pti_syscalls_mach.max(0) as u64)
+                    .saturating_mul(64);
+                acc.io_bytes = acc.io_bytes.saturating_add(activity);
+            }
+        }
+        acc.pid_fingerprint = hash_sorted_pids(&mut live_pids);
+        (acc.active_processes > 0).then_some(acc)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn sample_pgid(_pgid: i32) -> Option<ProcessTreeAccounting> {
+        None
     }
 }
 #[cfg(unix)]
