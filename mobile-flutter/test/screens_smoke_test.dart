@@ -1,0 +1,103 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:quickagent_mobile/main.dart';
+import 'package:quickagent_mobile/services/hub_client.dart';
+import 'package:quickagent_mobile/widgets/common_widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  test('HubApiClient private IP check works in pure Dart (Web-safe)', () {
+    expect(HubApiClient.isPrivateOrLocalHost('192.168.99.122'), isTrue);
+    expect(HubApiClient.isPrivateOrLocalHost('10.254.0.1'), isTrue);
+    expect(HubApiClient.isPrivateOrLocalHost('100.64.1.2'), isTrue);
+    expect(HubApiClient.isPrivateOrLocalHost('localhost'), isTrue);
+    expect(HubApiClient.isPrivateOrLocalHost('144.202.117.184'), isFalse);
+  });
+
+  test('Avatar preset spec resolves Hub v2 preset:av_* keys cleanly', () {
+    expect(avatarAssetForKey('preset:av_cat'), 'assets/avatars/av_cat.png');
+    expect(avatarAssetForKey('av_owl'), 'assets/avatars/av_owl.png');
+    expect(avatarAssetForKey(''), isNull);
+    expect(avatarAssetForKey('custom:v1'), isNull);
+  });
+
+  testWidgets('Demo mode renders AI Drawer, all 3 tabs, remote Diff, and borderless Me screen',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(412, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(const QuickAgentMobileApp());
+    await tester.pumpAndSettle();
+
+    // Login screen shows server switcher & demo entry
+    expect(find.text('QuickAgent'), findsOneWidget);
+    expect(find.text('先看演示界面（离线体验全部页面）'), findsOneWidget);
+
+    await tester.tap(find.text('先看演示界面（离线体验全部页面）'));
+    await tester.pumpAndSettle();
+
+    // Switch between Cloud and Remote PC via top header switcher!
+    await tester.tap(find.byKey(const Key('ai_mode_switcher')));
+    await tester.pumpAndSettle();
+    expect(find.text('切换运行模式'), findsOneWidget);
+    expect(find.text('云端 QuickAgent'), findsOneWidget);
+    await tester.tap(find.text('Win11 台式机'));
+    await tester.pumpAndSettle();
+    expect(find.text('代码'), findsOneWidget);
+
+    // Open Gemini-style AI Left Drawer & verify session history + workspace grouping
+    await tester.tap(find.byKey(const Key('ai_drawer_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('云端对话'), findsOneWidget);
+    expect(find.text('远程电脑工作区'), findsOneWidget);
+    expect(find.text('codex-workspace-mcp'), findsOneWidget);
+
+    // Select a remote session from Drawer
+    await tester.tap(find.text('拉取远程代码，修好 Hub 下载暂停续传'));
+    await tester.pumpAndSettle();
+    expect(find.text('代码'), findsOneWidget);
+
+    // Open Remote Code Diff screen (with real desktop-iced SVG file icons)
+    await tester.tap(find.text('代码'));
+    await tester.pumpAndSettle();
+    expect(find.text('引用此 Diff 问电脑 AI'), findsOneWidget);
+
+    await tester.tap(find.text('工作区文件'));
+    await tester.pumpAndSettle();
+    expect(find.text('引用选中行让电脑 AI 修改'), findsOneWidget);
+
+    // Back to HomeShell
+    await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+    await tester.pumpAndSettle();
+
+    // Tab 1: 聊天 (Chat + Drive)
+    await tester.tap(find.text('聊天'));
+    await tester.pumpAndSettle();
+    expect(find.text('我的私密云盘'), findsOneWidget);
+
+    await tester.tap(find.text('云盘'));
+    await tester.pumpAndSettle();
+    expect(find.text('Flutter架构设计.md'), findsOneWidget);
+    expect(find.text('+ 文件夹'), findsOneWidget);
+
+    await tester.tap(find.text('好友'));
+    await tester.pumpAndSettle();
+    expect(find.text('同服同事 (3)'), findsOneWidget);
+
+    // Tab 2: Redesigned borderless Me screen, Avatar picker & PaperTone switch
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    expect(find.text('复古游戏机'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('me_avatar_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('更换我的头像'), findsOneWidget);
+    await tester.tap(find.text('柴犬'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('深松墨'));
+    await tester.pumpAndSettle();
+  });
+}

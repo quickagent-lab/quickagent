@@ -1,0 +1,180 @@
+enum AiWorkMode { cloud, remotePc }
+
+enum AiPermissionMode {
+  ask,
+  workspace,
+  full;
+
+  String get label => switch (this) {
+        AiPermissionMode.ask => '执行前询问',
+        AiPermissionMode.workspace => '工作区自动',
+        AiPermissionMode.full => '完全权限',
+      };
+
+  bool get isDangerous => this == AiPermissionMode.full;
+}
+
+class AiBulletLink {
+  final String badge; // file name or extension for desktop-iced material-icons SVG
+  final String title;
+  final String subtitle;
+  final String? markdownContent;
+
+  const AiBulletLink({
+    required this.badge,
+    required this.title,
+    this.subtitle = '',
+    this.markdownContent,
+  });
+}
+
+class EditedFileChange {
+  final String path;
+  final String badge;
+  final int additions;
+  final int deletions;
+  final List<DiffHunkLine> diffLines;
+
+  const EditedFileChange({
+    required this.path,
+    required this.badge,
+    required this.additions,
+    required this.deletions,
+    this.diffLines = const [],
+  });
+
+  String get fileName {
+    final i = path.lastIndexOf('/');
+    return i >= 0 ? path.substring(i + 1) : path;
+  }
+}
+
+enum DiffLineKind { header, context, add, del }
+
+class DiffHunkLine {
+  final DiffLineKind kind;
+  final String lineNo;
+  final String text;
+
+  const DiffHunkLine(this.kind, this.lineNo, this.text);
+}
+
+class PendingCommandApproval {
+  final String id;
+  final String machineName;
+  final String command;
+  final String reason;
+  final String? decision; // null | once | session | denied
+
+  const PendingCommandApproval({
+    required this.id,
+    required this.machineName,
+    required this.command,
+    this.reason = '',
+    this.decision,
+  });
+
+  PendingCommandApproval copyWith({String? decision}) => PendingCommandApproval(
+        id: id,
+        machineName: machineName,
+        command: command,
+        reason: reason,
+        decision: decision,
+      );
+}
+
+class AiTurnMessage {
+  final String id;
+  final bool isUser;
+  final String text;
+  final String? heading;
+  final List<String> bullets;
+  final List<AiBulletLink> fileLinks;
+  final List<EditedFileChange> editedFiles;
+  final String? durationLabel;
+  final PendingCommandApproval? approval;
+  final DateTime timestamp;
+
+  const AiTurnMessage({
+    required this.id,
+    required this.isUser,
+    required this.text,
+    this.heading,
+    this.bullets = const [],
+    this.fileLinks = const [],
+    this.editedFiles = const [],
+    this.durationLabel,
+    this.approval,
+    required this.timestamp,
+  });
+
+  AiTurnMessage copyWith({PendingCommandApproval? approval}) => AiTurnMessage(
+        id: id,
+        isUser: isUser,
+        text: text,
+        heading: heading,
+        bullets: bullets,
+        fileLinks: fileLinks,
+        editedFiles: editedFiles,
+        durationLabel: durationLabel,
+        approval: approval ?? this.approval,
+        timestamp: timestamp,
+      );
+}
+
+class AiChatSession {
+  final String id;
+  final String title;
+  final String workspace;
+  final String model;
+  final String timeLabel;
+  final AiWorkMode mode;
+  final List<AiTurnMessage> messages;
+
+  const AiChatSession({
+    required this.id,
+    required this.title,
+    required this.workspace,
+    required this.model,
+    required this.timeLabel,
+    required this.mode,
+    required this.messages,
+  });
+}
+
+class RemoteWorkspaceFile {
+  final String path;
+  final String badge;
+  final List<String> lines;
+
+  const RemoteWorkspaceFile({
+    required this.path,
+    required this.badge,
+    required this.lines,
+  });
+
+  String get fileName {
+    final i = path.lastIndexOf('/');
+    return i >= 0 ? path.substring(i + 1) : path;
+  }
+}
+
+class RemoteDesktopNode {
+  final String id;
+  final String name;
+  final String workspace;
+  final bool online;
+  final int latencyMs;
+  final String? shareRoomId;
+  final String? shareId;
+
+  const RemoteDesktopNode({
+    required this.id,
+    required this.name,
+    required this.workspace,
+    this.online = true,
+    this.latencyMs = 14,
+    this.shareRoomId,
+    this.shareId,
+  });
+}

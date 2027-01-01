@@ -1042,6 +1042,7 @@ pub enum HubAction {
     },
     Tick,
     AvTick,
+    RemoteCommands(Vec<serde_json::Value>),
     Finished {
         serial: u64,
         op: &'static str,

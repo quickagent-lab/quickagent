@@ -1,0 +1,35 @@
+name: quickagent_mobile
+description: "QuickAgent Flutter Mobile App (Cloud AI, Remote Desktop Control, Hub Chat & Cloud Drive)."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  web_socket_channel: ^3.0.1
+  shared_preferences: ^2.3.2
+  flutter_markdown_plus: ^1.0.3
+  flutter_svg: ^2.0.10
+  path_provider: ^2.1.4
+  open_filex: ^4.5.0
+  file_picker: ^8.1.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/brand/
+    - assets/dock/
+    - assets/studio/
+    - assets/settings/
+    - assets/avatars/
+    - assets/material-icons/
+    - assets/ui/

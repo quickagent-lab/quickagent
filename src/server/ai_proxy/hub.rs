@@ -45,6 +45,7 @@ mod gdrive;
 mod groups;
 mod media;
 mod meetings;
+mod remote_nodes;
 mod schema;
 pub(crate) mod security;
 mod session_relay;
@@ -79,6 +80,12 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .layer(DefaultBodyLimit::max(
             (drive::DRIVE_CHUNK_SIZE as usize) + 64 * 1024,
         ));
+    let remote_route = Router::new()
+        .route("/remote/register", post(remote_nodes::register))
+        .route("/remote/result", post(remote_nodes::post_result))
+        .route("/remote/nodes", get(remote_nodes::list_nodes))
+        .route("/remote/command", post(remote_nodes::send_command))
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024));
     let api = Router::new()
         .route(
             "/info",
@@ -107,7 +114,8 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
                         "media-av-v1",
                         "voice-msg-v1",
                         "room-drive-v1",
-                        "drive-chunked-v1"
+                        "drive-chunked-v1",
+                        "remote-control-v1"
                     ],
                 }))
             }),
@@ -179,10 +187,12 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .merge(avatar_upload_route)
         .merge(stream_upload_route)
         .merge(drive_chunk_route)
+        .merge(remote_route)
         .layer(axum::Extension(blobs))
         .layer(axum::Extension(file_relays))
         .layer(axum::Extension(voice::Calls::default()))
         .layer(axum::Extension(session_relay::ShareHub::default()))
+        .layer(axum::Extension(remote_nodes::RemoteNodeHub::default()))
         .layer(axum::Extension(security))
         .layer(axum::middleware::from_fn(security::security_headers))
         .with_state(Arc::new(Mutex::new(conn)));

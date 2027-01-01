@@ -39,6 +39,7 @@ mod update_hub_nes;
 mod update_hub_phase2;
 mod update_hub_phase3;
 mod update_hub_phase4;
+mod update_hub_remote;
 mod update_hub_share;
 pub(crate) use update_hub::Hub;
 pub(crate) use update_hub_phase3::{LongShotPreview, ScreenshotSession};
