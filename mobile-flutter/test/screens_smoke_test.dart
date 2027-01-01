@@ -23,6 +23,17 @@ void main() {
     expect(avatarAssetForKey('custom:v1'), isNull);
   });
 
+  test('materialSvgForFile resolves Dart, Gradle, APK and extended language icons', () {
+    expect(materialSvgForFile('lib/main.dart'), 'assets/material-icons/dart.svg');
+    expect(materialSvgForFile('android/app/build.gradle.kts'), 'assets/material-icons/gradle.svg');
+    expect(materialSvgForFile('app-release.apk'), 'assets/material-icons/android.svg');
+    expect(materialSvgForFile('Program.cs'), 'assets/material-icons/csharp.svg');
+    expect(materialSvgForFile('api/hub.proto'), 'assets/material-icons/proto.svg');
+    expect(materialSvgForFile('deploy.ps1'), 'assets/material-icons/powershell.svg');
+    expect(materialSvgForFile('CMakeLists.txt'), 'assets/material-icons/cmake.svg');
+    expect(materialSvgForFile('libqa_emu.so'), 'assets/material-icons/exe.svg');
+  });
+
   test('HubGameItem & EmuButtons bitmasks match native ABI', () {
     final gba = HubGameItem.fromJson({
       'platform': 'gba',

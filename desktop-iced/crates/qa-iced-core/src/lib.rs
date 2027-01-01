@@ -5,6 +5,7 @@
 pub mod ansi;
 pub mod font_engine;
 pub mod icons;
+pub mod icons_material;
 pub mod math_format;
 pub mod theme;
 pub mod workspace_columns;
