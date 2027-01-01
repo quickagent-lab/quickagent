@@ -431,6 +431,152 @@ class HubApiClient {
     });
   }
 
+  Future<String> createGroup(
+    HubDevice device, {
+    String? name,
+    List<String> memberIds = const [],
+  }) async {
+    final data = await _postAuthed(device, 'groups/create', {
+      if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+      'member_ids': memberIds,
+    });
+    return data['room_id']?.toString() ?? '';
+  }
+
+  Future<HubGroupDetails> getGroupMembers(
+    HubDevice device, {
+    required String roomId,
+  }) async {
+    final client =
+        _buildClient(device.server, timeout: const Duration(seconds: 12));
+    try {
+      final resp = await client
+          .get(
+            _endpointUri(
+              '${device.server}/agent/hub/v2/groups/${Uri.encodeComponent(roomId)}/members',
+            ),
+            headers: {'Authorization': 'Bearer ${device.token}'},
+          )
+          .timeout(const Duration(seconds: 12));
+      if (resp.statusCode == 401) {
+        throw const HubUnauthorizedException();
+      }
+      final data = _decodeJsonMap(resp);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception(
+          data['error']?.toString() ?? '获取群成员失败（HTTP ${resp.statusCode}）',
+        );
+      }
+      return HubGroupDetails.fromJson(data);
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> renameGroup(
+    HubDevice device, {
+    required String roomId,
+    required String name,
+  }) async {
+    await _postAuthed(device, 'groups/rename', {
+      'room_id': roomId,
+      'name': name.trim(),
+    });
+  }
+
+  Future<String> refreshGroupCode(
+    HubDevice device, {
+    required String roomId,
+  }) async {
+    final data = await _postAuthed(device, 'groups/refresh-code', {
+      'room_id': roomId,
+    });
+    return data['code']?.toString() ?? '';
+  }
+
+  Future<void> inviteGroupMember(
+    HubDevice device, {
+    required String roomId,
+    String? accountId,
+    String? name,
+  }) async {
+    await _postAuthed(device, 'groups/invite-member', {
+      'room_id': roomId,
+      if (accountId != null && accountId.trim().isNotEmpty)
+        'account_id': accountId.trim(),
+      if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+    });
+  }
+
+  Future<void> setGroupAdmin(
+    HubDevice device, {
+    required String roomId,
+    required String targetId,
+    required bool isAdmin,
+  }) async {
+    await _postAuthed(device, 'groups/set-admin', {
+      'room_id': roomId,
+      'target_id': targetId,
+      'is_admin': isAdmin,
+    });
+  }
+
+  Future<void> transferGroupOwner(
+    HubDevice device, {
+    required String roomId,
+    required String targetId,
+  }) async {
+    await _postAuthed(device, 'groups/transfer-owner', {
+      'room_id': roomId,
+      'target_id': targetId,
+    });
+  }
+
+  Future<void> kickGroupMember(
+    HubDevice device, {
+    required String roomId,
+    required String targetId,
+  }) async {
+    await _postAuthed(device, 'groups/kick', {
+      'room_id': roomId,
+      'target_id': targetId,
+    });
+  }
+
+  Future<void> leaveGroup(
+    HubDevice device, {
+    required String roomId,
+  }) async {
+    await _postAuthed(device, 'groups/leave', {'room_id': roomId});
+  }
+
+  Future<void> dissolveGroup(
+    HubDevice device, {
+    required String roomId,
+  }) async {
+    await _postAuthed(device, 'groups/dissolve', {'room_id': roomId});
+  }
+
+  Future<String> joinGroupByCode(
+    HubDevice device, {
+    required String code,
+  }) async {
+    final cleaned = code.trim();
+    final preview = await _postAuthed(device, 'meetings/preview', {
+      'code': cleaned,
+    });
+    final roomId = preview['room_id']?.toString() ?? '';
+    final realCode = preview['code']?.toString() ?? cleaned;
+    if (roomId.isEmpty) {
+      throw Exception('群号无效或已过期');
+    }
+    await _postAuthed(device, 'meetings/accept', {
+      'room_id': roomId,
+      'code': realCode,
+    });
+    return roomId;
+  }
+
   /// Lists personal online desktop QuickAgent nodes registered under the same Hub account.
   Future<List<Map<String, dynamic>>> listRemoteNodes(HubDevice device) async {
     final client =

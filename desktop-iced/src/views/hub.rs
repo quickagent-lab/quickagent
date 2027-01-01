@@ -5,7 +5,7 @@
 use crate::{
     app::Hub,
     icons::{DockIcon, UiIcon, dock_icon, ui_icon},
-    state::{HubAction as A, HubMeeting, HubPanelTab, HubRoom, Message},
+    state::{HubAction as A, HubPanelTab, HubRoom, Message},
     theme::*,
     views::{bold_font, mono_font, semibold_font, ui_font},
     widgets::leaf_dot,
@@ -117,7 +117,7 @@ pub(crate) fn hairline_h<'a>(p: Palette) -> Element<'a, Message> {
         .into()
 }
 
-fn tag_text<'a>(label: impl Into<String>, fg: Color) -> Element<'a, Message> {
+pub(crate) fn tag_text<'a>(label: impl Into<String>, fg: Color) -> Element<'a, Message> {
     text(label.into())
         .size(10.8)
         .font(semibold_font())
@@ -127,7 +127,7 @@ fn tag_text<'a>(label: impl Into<String>, fg: Color) -> Element<'a, Message> {
         .into()
 }
 
-fn soft_pill<'a>(label: impl Into<String>, bg: Color, fg: Color) -> Element<'a, Message> {
+pub(crate) fn soft_pill<'a>(label: impl Into<String>, bg: Color, fg: Color) -> Element<'a, Message> {
     container(
         text(label.into())
             .size(10.5)
@@ -141,7 +141,7 @@ fn soft_pill<'a>(label: impl Into<String>, bg: Color, fg: Color) -> Element<'a, 
     .into()
 }
 
-fn avatar<'a>(name: &str, size: f32, active: bool, p: Palette) -> Element<'a, Message> {
+pub(crate) fn avatar<'a>(name: &str, size: f32, active: bool, p: Palette) -> Element<'a, Message> {
     let initial: String = name
         .trim()
         .chars()
@@ -197,7 +197,7 @@ pub(crate) fn elevated_card<'a>(
 }
 
 /// Borderless soft input field (no 1px outline box).
-fn input_field<'a>(
+pub(crate) fn input_field<'a>(
     hint: &'a str,
     value: &'a str,
     event: fn(String) -> A,
@@ -325,7 +325,7 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
         button(
             row![
                 ui_icon(UiIcon::Plus, 11.5, brand_deep),
-                text("发起会议")
+                text("创建群聊")
                     .size(11.5)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
@@ -341,11 +341,7 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
             brand_deep,
             7.0.into(),
         ))
-        .on_press_maybe(ready.then_some(Message::Hub(if h.active.is_some() {
-            A::SetPanelTab(HubPanelTab::Meetings)
-        } else {
-            A::Create
-        }))),
+        .on_press_maybe(ready.then_some(Message::Hub(A::SetPanelTab(HubPanelTab::Meetings)))),
     ]
     .padding(Padding::from([12, 14]))
     .align_y(Alignment::Center);
@@ -380,7 +376,7 @@ fn view_room_list(h: &Hub, p: Palette) -> Element<'_, Message> {
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(rgba(p.ink_2)),
-                    text("可从右侧「发现」自动查找同服在线同事并加好友，或点击上方「+ 发起会议」开始协作。")
+                    text("可从右侧「发现」自动查找同服在线同事并加好友，或点击上方「+ 创建群聊」开始协作。")
                         .size(11.5)
                         .line_height(1.45)
                         .shaping(text::Shaping::Advanced)
@@ -596,14 +592,14 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
                     .font(bold_font())
                     .shaping(text::Shaping::Advanced)
                     .color(ink1),
-                text("在左侧选择联系人或项目群开始对话，或右上角发起会议邀请同事加入。")
+                text("在左侧选择联系人或群聊开始对话，或创建新群聊邀请同事加入。")
                     .size(12.5)
                     .shaping(text::Shaping::Advanced)
                     .color(ink3),
                 btn(
-                    "发起会议邀请",
+                    "创建群聊",
                     Some(UiIcon::Plus),
-                    A::Create,
+                    A::SetPanelTab(HubPanelTab::Meetings),
                     ready,
                     BtnKind::Primary,
                     p,
@@ -1223,14 +1219,12 @@ fn view_chat_stage<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Ele
 
 /// Clean TIM-style pure-paper right side sheet with flat underline tabs & whisper-shadow cards.
 fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> Element<'a, Message> {
-    let ready = !h.busy;
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
-    let brand_deep = rgba(p.brand_deep);
 
-    let is_meeting_room = room.is_some_and(|r| r.kind == "meeting");
+    let is_meeting_room = room.is_some_and(|r| r.is_group_chat());
     let active_tab = if !is_meeting_room && h.panel_tab == HubPanelTab::Room {
         HubPanelTab::Contacts
     } else {
@@ -1285,9 +1279,9 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
         format!("发现 {}", h.friend_requests.len())
     };
     let invite_label = if h.invitations.is_empty() {
-        "会议".to_owned()
+        "建群".to_owned()
     } else {
-        format!("会议 {}", h.invitations.len())
+        format!("建群 {}", h.invitations.len())
     };
     let inbox_count = h.pending_inbox_count();
     let inbox_label = if inbox_count == 0 {
@@ -1301,8 +1295,8 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
         tab_btn(inbox_label, HubPanelTab::Inbox),
     ]
     .spacing(2);
-    if is_meeting_room {
-        tab_row = tab_row.push(tab_btn("群聊".to_owned(), HubPanelTab::Room));
+    if is_meeting_room && room.is_some_and(|r| r.is_group_chat()) {
+        tab_row = tab_row.push(tab_btn("群管理".to_owned(), HubPanelTab::Room));
     }
 
     let mut content = column![].spacing(16).padding(Padding {
@@ -1321,321 +1315,15 @@ fn view_right_panel<'a>(h: &'a Hub, room: Option<&'a HubRoom>, p: Palette) -> El
         }
         HubPanelTab::Room => {
             if let (Some(room), Some(device)) = (room, h.device.as_ref()) {
-                if room.host {
-                    content = content
-                        .push(
-                            column![
-                                text("项目群设置")
-                                    .size(12.5)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                                input_field(
-                                    "项目名称（不上传本机路径）",
-                                    &h.project,
-                                    A::Project,
-                                    ready,
-                                    p,
-                                ),
-                                row![btn(
-                                    if room.project.is_some() {
-                                        "更新项目名称"
-                                    } else {
-                                        "设为项目群"
-                                    },
-                                    Some(UiIcon::Folder),
-                                    A::SetProject,
-                                    ready && !h.project.trim().is_empty(),
-                                    BtnKind::Soft,
-                                    p,
-                                )],
-                            ]
-                            .spacing(8),
-                        )
-                        .push(hairline_h(p));
-                }
-
-                let mut agent_list = column![
-                    row![
-                        text("Agent 成员")
-                            .size(12.5)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        space::horizontal(),
-                        text(format!("{} 位", room.agents.len()))
-                            .size(11.2)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    ]
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(6);
-
-                if room.agents.is_empty() {
-                    agent_list = agent_list.push(
-                        text("暂无 Agent 加入，可在下方添加你的专属 Agent。")
-                            .size(11.5)
-                            .line_height(1.45)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    );
-                }
-                for a in &room.agents {
-                    let selected = h
-                        .targets
-                        .get(&room.id)
-                        .is_some_and(|(id, reply)| id == &a.id && !reply);
-                    agent_list = agent_list.push(
-                        button(
-                            row![
-                                avatar(&a.name, 26.0, selected, p),
-                                column![
-                                    text(format!("@{}", a.name))
-                                        .size(12.5)
-                                        .font(semibold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(if selected { brand_deep } else { ink1 }),
-                                    text(&a.account)
-                                        .size(10.8)
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(ink3),
-                                ]
-                                .spacing(1),
-                                space::horizontal(),
-                                text(if selected { "已选" } else { "@" })
-                                    .size(11.2)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(brand_deep),
-                            ]
-                            .spacing(9)
-                            .align_y(Alignment::Center)
-                            .width(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding([7, 8])
-                        .style(flat_button(
-                            if selected { p.brand_mist } else { Color::TRANSPARENT },
-                            p.bg_tint_solid,
-                            ink1,
-                            9.0.into(),
-                        ))
-                        .on_press_maybe(ready.then_some(Message::Hub(A::Mention(a.id.clone())))),
-                    );
-                }
-
-                let mine = room.agents.iter().any(|a| a.owner == device.id);
-                let mut my_btns = row![btn(
-                    if mine { "更名" } else { "添加我的 Agent" },
-                    Some(UiIcon::Plus),
-                    A::SetAgent(true),
-                    ready && !h.agent_name.trim().is_empty(),
-                    BtnKind::Primary,
-                    p,
-                )]
-                .spacing(6);
-                if mine {
-                    my_btns = my_btns.push(btn(
-                        "退出",
-                        None,
-                        A::SetAgent(false),
-                        ready,
-                        BtnKind::DangerSoft,
-                        p,
-                    ));
-                }
-
-                content = content
-                    .push(agent_list)
-                    .push(hairline_h(p))
-                    .push(
-                        column![
-                            text("我的 Agent")
-                                .size(12.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            input_field("输入 Agent 名称", &h.agent_name, A::AgentName, ready, p),
-                            my_btns,
-                            text("点击成员或以 @名称 空格开头提问；仅 Agent 主人可一键放入草稿。")
-                                .size(11.0)
-                                .line_height(1.45)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        ]
-                        .spacing(8),
-                    );
+                content = content.push(
+                    crate::views::hub_group_manage::view_group_room_panel(h, room, device, p),
+                );
             }
         }
         HubPanelTab::Meetings => {
-            if let Some(m) = &h.active {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64;
-                let minutes = (m.expires_at.saturating_sub(now).max(0) + 59999) / 60000;
-                content = content.push(elevated_card(
-                    column![
-                        row![
-                            text("当前会议邀请")
-                                .size(12.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            space::horizontal(),
-                            tag_text(format!("剩余 {minutes} 分钟"), brand_deep),
-                        ]
-                        .align_y(Alignment::Center),
-                        container(
-                            text(&m.code)
-                                .size(16.5)
-                                .font(mono_font())
-                                .color(brand_deep),
-                        )
-                        .padding([7, 10])
-                        .width(Length::Fill)
-                        .align_x(Alignment::Center)
-                        .style(move |_| flat_surface(p.brand_mist, 8.0.into())),
-                        row![
-                            btn("复制会议号", Some(UiIcon::Copy), A::Copy(false), ready, BtnKind::Ghost, p),
-                            btn("复制链接", Some(UiIcon::Copy), A::Copy(true), ready, BtnKind::Ghost, p),
-                        ]
-                        .spacing(6),
-                        hairline_h(p),
-                        row![
-                            input_field("输入同事账号", &h.colleague, A::Colleague, ready, p),
-                            btn(
-                                "邀请",
-                                None,
-                                A::Invite(m.room_id.clone()),
-                                ready && !h.colleague.trim().is_empty(),
-                                BtnKind::Primary,
-                                p,
-                            ),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                        row![
-                            btn(
-                                "停止邀请",
-                                None,
-                                A::Stop(m.room_id.clone()),
-                                ready,
-                                BtnKind::DangerSoft,
-                                p,
-                            ),
-                            text("不影响已有群聊")
-                                .size(11.0)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    ]
-                    .spacing(9),
-                    p,
-                ));
-            } else {
-                content = content
-                    .push(
-                        column![
-                            text("发起会议邀请")
-                                .size(12.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            text("生成 12 位临时会议号与邀请链接（有效期 30 分钟），邀请同事即时协作。")
-                                .size(11.5)
-                                .line_height(1.45)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                            row![btn("发起新会议", Some(UiIcon::Plus), A::Create, ready, BtnKind::Primary, p)],
-                        ]
-                        .spacing(8),
-                    )
-                    .push(hairline_h(p));
-            }
-
             content = content.push(
-                column![
-                    text("加入会议")
-                        .size(12.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                    input_field("12 位会议号或会议链接", &h.code, A::Code, ready, p),
-                    row![
-                        btn(
-                            "预览会议",
-                            Some(UiIcon::Search),
-                            A::Preview,
-                            ready && !h.code.trim().is_empty(),
-                            BtnKind::Soft,
-                            p,
-                        ),
-                        text("加入后仅与邀请人加好友")
-                            .size(10.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(8),
+                crate::views::hub_group_manage::view_groups_create_join_panel(h, p),
             );
-
-            let pending: Vec<&HubMeeting> = h
-                .preview
-                .iter()
-                .chain(
-                    h.invitations
-                        .iter()
-                        .filter(|i| !h.preview.as_ref().is_some_and(|m| m.room_id == i.room_id)),
-                )
-                .collect();
-            for m in pending {
-                content = content.push(elevated_card(
-                    column![
-                        row![
-                            soft_pill(
-                                m.project.as_deref().unwrap_or("会议邀请"),
-                                p.brand_mist,
-                                brand_deep,
-                            ),
-                            space::horizontal(),
-                            text(&m.code).size(11.2).font(mono_font()).color(brand_deep),
-                        ]
-                        .align_y(Alignment::Center),
-                        text(format!("邀请人：{}", m.host))
-                            .size(12.8)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        row![
-                            btn(
-                                "同意并加好友",
-                                Some(UiIcon::Check),
-                                A::Decide(m.clone(), true),
-                                ready,
-                                BtnKind::Primary,
-                                p,
-                            ),
-                            btn(
-                                "拒绝",
-                                None,
-                                A::Decide(m.clone(), false),
-                                ready,
-                                BtnKind::Ghost,
-                                p,
-                            ),
-                        ]
-                        .spacing(6),
-                    ]
-                    .spacing(8),
-                    p,
-                ));
-            }
         }
     }
 

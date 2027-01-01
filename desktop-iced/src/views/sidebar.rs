@@ -172,7 +172,7 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette, unread: bool) -> Element<'
             leaf_stamp_radius(),
         ))
         .on_press(Message::SelectDock(ActiveDock::Hub));
-    top_group = top_group.push(paper_tooltip(hub, if unread { "Hub · 有未读消息" } else { "Hub · 私聊与会议" }, p));
+    top_group = top_group.push(paper_tooltip(hub, if unread { "Hub · 有未读消息" } else { "Hub · 私聊与群聊" }, p));
 
     let dock_update_slot = crate::views::extra_views::view_dock_update_control(app, p);
     let settings_btn = paper_tooltip(

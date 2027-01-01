@@ -159,8 +159,12 @@ class HubRoom {
   final String kind;
   final bool online;
   final int members;
+  final bool host;
   final bool isPrivateDrive;
   final String? peerId;
+  final String myRole;
+  final String ownerId;
+  final String? inviteCode;
   final List<HubShareSummary> shares;
 
   const HubRoom({
@@ -169,8 +173,12 @@ class HubRoom {
     required this.kind,
     this.online = false,
     this.members = 1,
+    this.host = false,
     this.isPrivateDrive = false,
     this.peerId,
+    this.myRole = 'member',
+    this.ownerId = '',
+    this.inviteCode,
     this.shares = const [],
   });
 
@@ -178,17 +186,96 @@ class HubRoom {
       isPrivateDrive ||
       (kind == 'meeting' && members <= 1 && id.startsWith('drv_'));
 
+  bool get isDirect => kind == 'direct' || kind == 'dm';
+
+  bool get isGroupChat => !isPersonalDrive && !isDirect;
+
+  bool get isOwner => myRole == 'owner' || (myRole.isEmpty && host);
+
+  bool get isAdmin => myRole == 'admin';
+
+  bool get canManageGroup => isGroupChat && (isOwner || isAdmin);
+
   factory HubRoom.fromJson(Map<String, dynamic> j) => HubRoom(
         id: j['id'] as String? ?? '',
         name: j['name'] as String? ?? '',
         kind: j['kind'] as String? ?? 'chat',
         online: j['online'] as bool? ?? false,
         members: (j['members'] as num?)?.toInt() ?? 1,
+        host: j['host'] as bool? ?? false,
         isPrivateDrive: j['is_private_drive'] as bool? ?? false,
         peerId: j['peer_id'] as String?,
+        myRole: j['my_role'] as String? ??
+            ((j['host'] as bool? ?? false) ? 'owner' : 'member'),
+        ownerId: j['owner_id'] as String? ?? '',
+        inviteCode: j['invite_code'] as String?,
         shares: (j['shares'] as List? ?? const [])
             .whereType<Map<String, dynamic>>()
             .map(HubShareSummary.fromJson)
+            .toList(),
+      );
+}
+
+class HubGroupMember {
+  final String id;
+  final String name;
+  final String avatar;
+  final String role; // owner | admin | member
+  final bool online;
+
+  const HubGroupMember({
+    required this.id,
+    required this.name,
+    this.avatar = '',
+    this.role = 'member',
+    this.online = false,
+  });
+
+  factory HubGroupMember.fromJson(Map<String, dynamic> j) => HubGroupMember(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        avatar: j['avatar'] as String? ?? '',
+        role: j['role'] as String? ?? 'member',
+        online: j['online'] as bool? ?? false,
+      );
+}
+
+class HubGroupDetails {
+  final String roomId;
+  final String name;
+  final String? project;
+  final String ownerId;
+  final String myRole;
+  final String? code;
+  final int expiresAt;
+  final List<HubGroupMember> members;
+
+  const HubGroupDetails({
+    required this.roomId,
+    required this.name,
+    this.project,
+    required this.ownerId,
+    required this.myRole,
+    this.code,
+    this.expiresAt = 0,
+    this.members = const [],
+  });
+
+  bool get isOwner => myRole == 'owner';
+  bool get isAdmin => myRole == 'admin';
+  bool get canManage => isOwner || isAdmin;
+
+  factory HubGroupDetails.fromJson(Map<String, dynamic> j) => HubGroupDetails(
+        roomId: j['room_id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        project: j['project'] as String?,
+        ownerId: j['owner_id'] as String? ?? '',
+        myRole: j['my_role'] as String? ?? 'member',
+        code: j['code'] as String?,
+        expiresAt: (j['expires_at'] as num?)?.toInt() ?? 0,
+        members: (j['members'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(HubGroupMember.fromJson)
             .toList(),
       );
 }

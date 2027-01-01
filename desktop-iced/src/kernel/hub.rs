@@ -1,5 +1,5 @@
 //! Outbound only. Never reuse the Agent kernel's credentials or follow redirects.
-use crate::state::{HubDevice, HubDownload, HubDownloadPhase, HubReply};
+use crate::state::{HubDevice, HubDownload, HubDownloadPhase, HubGroupDetails, HubReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -305,7 +305,7 @@ pub fn server_origin(raw: &str) -> Result<String, String> {
 
 pub fn meeting_code(server: &str, raw: &str) -> Result<String, String> {
     let raw = raw.trim();
-    let invalid = "请输入 12 位会议号或本服务器的会议链接";
+    let invalid = "请输入 12 位群号或本服务器的群聊链接";
     let digits = |s: &str| s.len() == 12 && s.bytes().all(|b| b.is_ascii_digit());
     if digits(raw) {
         return Ok(raw.to_owned());
@@ -322,7 +322,7 @@ pub fn meeting_code(server: &str, raw: &str) -> Result<String, String> {
         return Err(invalid.into());
     }
     url.fragment()
-        .and_then(|s| s.strip_prefix("meeting="))
+        .and_then(|s| s.strip_prefix("meeting=").or_else(|| s.strip_prefix("group=")))
         .filter(|s| digits(s))
         .map(String::from)
         .ok_or_else(|| invalid.into())
@@ -410,9 +410,9 @@ pub async fn request(
         "meetings/preview" => HubReply::Preview(serde_json::from_slice(&data).map_err(invalid)?),
         "meetings/accept" => {
             let value: Value = serde_json::from_slice(&data).map_err(invalid)?;
-            let room = value["room_id"].as_str().ok_or("会议回执无效")?;
+            let room = value["room_id"].as_str().ok_or("群聊回执无效")?;
             if room.is_empty() || value["room_id"] != body["room_id"] {
-                return Err("会议回执不匹配".into());
+                return Err("群聊回执不匹配".into());
             }
             HubReply::Joined(room.to_owned())
         }
@@ -471,6 +471,67 @@ pub async fn request(
         "sync" => HubReply::Synced(serde_json::from_slice(&data).map_err(invalid)?),
         _ => return Err("未知通讯操作".into()),
     })
+}
+
+pub async fn fetch_group_members(
+    server: String,
+    token: String,
+    room_id: String,
+) -> Result<HubGroupDetails, String> {
+    let server = server_origin(&server)?;
+    let client = hub_async_client(&server, Duration::from_secs(12))?;
+    let url = format!("{server}/agent/hub/v2/groups/{room_id}/members");
+    let resp = client
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "无法获取群成员列表，请检查网络".to_owned())?;
+    let status = resp.status();
+    let data = resp
+        .bytes()
+        .await
+        .map_err(|_| "读取群成员响应失败".to_owned())?;
+    if !status.is_success() {
+        let err = serde_json::from_slice::<Value>(&data).unwrap_or(json!({}));
+        return Err(err["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("获取群成员失败（HTTP {status}）")));
+    }
+    serde_json::from_slice::<HubGroupDetails>(&data)
+        .map_err(|_| "群成员响应格式无效".to_owned())
+}
+
+pub async fn post_group_op(
+    server: String,
+    token: String,
+    op: &'static str,
+    body: Value,
+) -> Result<Option<String>, String> {
+    let server = server_origin(&server)?;
+    let client = hub_async_client(&server, Duration::from_secs(12))?;
+    let url = format!("{server}/agent/hub/v2/{op}");
+    let resp = client
+        .post(url)
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| "无法连接 Hub，请检查网络".to_owned())?;
+    let status = resp.status();
+    let data = resp
+        .bytes()
+        .await
+        .map_err(|_| "Hub 连接中断".to_owned())?;
+    let parsed = serde_json::from_slice::<Value>(&data).unwrap_or(json!({}));
+    if !status.is_success() {
+        return Err(parsed["error"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("群聊操作失败（HTTP {status}）")));
+    }
+    Ok(parsed["room_id"].as_str().map(String::from))
 }
 
 pub async fn upload_attachment(

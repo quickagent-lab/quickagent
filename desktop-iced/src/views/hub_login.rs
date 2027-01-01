@@ -42,7 +42,7 @@ pub(crate) fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
                 .font(bold_font())
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
-            text("团队私聊、项目群协作与会议语音")
+            text("团队私聊、群聊协作与实时语音")
                 .size(12.0)
                 .shaping(text::Shaping::Advanced)
                 .color(ink3),

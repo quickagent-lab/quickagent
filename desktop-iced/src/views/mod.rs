@@ -6,6 +6,7 @@ pub mod hub_avatars;
 pub mod hub_contacts;
 pub mod hub_drive;
 pub mod hub_emoji;
+pub mod hub_group_manage;
 pub mod hub_inbox;
 pub mod hub_login;
 pub mod hub_media;

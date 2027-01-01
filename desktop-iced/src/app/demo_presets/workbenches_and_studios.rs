@@ -1487,12 +1487,8 @@ impl QuickAgentApp {
                                     online: true,
                                     members: 3,
                                     host: true,
-                                    project: None,
-                                    agents: Vec::new(),
-                                    peer_id: None,
-                                    is_private_drive: false,
-                                    voice: Vec::new(),
-                                    shares: Vec::new(),
+                                    my_role: "owner".into(),
+                                    ..Default::default()
                                 },
                                 HubRoom {
                                     id: "r_zhao".into(),
@@ -1500,13 +1496,8 @@ impl QuickAgentApp {
                                     kind: "direct".into(),
                                     online: true,
                                     members: 2,
-                                    host: false,
-                                    project: None,
-                                    agents: Vec::new(),
                                     peer_id: Some("u_zhao".into()),
-                                    is_private_drive: false,
-                                    voice: Vec::new(),
-                                    shares: Vec::new(),
+                                    ..Default::default()
                                 },
                                 HubRoom {
                                     id: "r_ma".into(),
@@ -1514,13 +1505,8 @@ impl QuickAgentApp {
                                     kind: "direct".into(),
                                     online: true,
                                     members: 2,
-                                    host: false,
-                                    project: None,
-                                    agents: Vec::new(),
                                     peer_id: Some("u_ma".into()),
-                                    is_private_drive: false,
-                                    voice: Vec::new(),
-                                    shares: Vec::new(),
+                                    ..Default::default()
                                 },
                             ];
                             self.hub.selected = "r_group".into();

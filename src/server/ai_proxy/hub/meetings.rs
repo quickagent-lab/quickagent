@@ -21,7 +21,7 @@ pub(super) struct Close {
 }
 
 fn missing() -> Error {
-    error(StatusCode::NOT_FOUND, "会议号无效、已到期或已停止邀请")
+    error(StatusCode::NOT_FOUND, "群号无效、已到期或已停止邀请")
 }
 fn display(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(
@@ -29,11 +29,15 @@ fn display(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "host":r.get::<_,String>(2)?,"expires_at":r.get::<_,i64>(3)?,"project":r.get::<_,Option<String>>(4)?}),
     )
 }
-const INFO: &str = "SELECT r.id,r.code,a.name,r.expires,r.project FROM rooms r JOIN accounts a ON a.id=r.owner WHERE r.kind='meeting' AND r.expires>?1";
+const INFO: &str = "SELECT r.id,r.code,a.name,r.expires,r.project FROM rooms r JOIN accounts a ON a.id=r.owner WHERE r.kind='meeting' AND r.id NOT LIKE 'drv_%' AND r.code NOT LIKE 'priv_%' AND r.expires>?1";
 pub(super) fn active(db: &Connection, me: &str, now: i64) -> Result<Option<Value>> {
-    db.query_row(&format!("{INFO} AND r.owner=?2"), params![now, me], display)
-        .optional()
-        .map_err(internal)
+    db.query_row(
+        &format!("{INFO} AND r.owner=?2 ORDER BY r.rowid DESC LIMIT 1"),
+        params![now, me],
+        display,
+    )
+    .optional()
+    .map_err(internal)
 }
 pub(super) fn pending(db: &Connection, me: &str, now: i64) -> Result<Vec<Value>> {
     let mut stmt = db
@@ -66,11 +70,11 @@ pub(super) async fn create(
             let code=format!("{:012}",u64::from_le_bytes(bytes)%1_000_000_000_000);
             if db.execute("INSERT INTO rooms(id,kind,owner,code,expires) VALUES(?1,'meeting',?2,?3,?4) ON CONFLICT(code) DO NOTHING",
                 params![room,me,code,until]).map_err(internal)?==1 {
-                db.execute("INSERT INTO members(room,account) VALUES(?1,?2)",params![room,me]).map_err(internal)?;
+                db.execute("INSERT INTO members(room,account,role) VALUES(?1,?2,'owner')",params![room,me]).map_err(internal)?;
                 return active(db,me,now)?.ok_or_else(missing);
             }
         }
-        Err(error(StatusCode::SERVICE_UNAVAILABLE,"请重试生成会议号"))
+        Err(error(StatusCode::SERVICE_UNAVAILABLE,"请重试生成群号"))
     }).await
 }
 pub(super) async fn close(
@@ -103,7 +107,20 @@ pub(super) async fn invite(
 ) -> Result<Json<Value>> {
     run(db, Some(headers), move |db, me, now| {
         security.check_rate("meetings_invite", me, 15, 60)?;
-        if active(db, me, now)?.ok_or_else(missing)?["room_id"] != input.room_id {
+        let can_invite: bool = db
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM rooms r
+                    JOIN members m ON m.room=r.id AND m.account=?2
+                    WHERE r.id=?1 AND r.kind='meeting' AND r.expires>?3
+                      AND r.id NOT LIKE 'drv_%' AND r.code NOT LIKE 'priv_%'
+                      AND (r.owner=?2 OR m.role IN ('owner','admin'))
+                )",
+                params![input.room_id, me, now],
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+        if !can_invite {
             return Err(missing());
         }
         let peer: String = db
@@ -116,10 +133,10 @@ pub(super) async fn invite(
             .map_err(internal)?
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "找不到该账号"))?;
         if member(db, &input.room_id, &peer)? {
-            return Err(error(StatusCode::CONFLICT, "该账号已在会议中"));
+            return Err(error(StatusCode::CONFLICT, "该账号已在群聊中"));
         }
         if contacts::is_blocked_between(db, me, &peer)? {
-            return Err(error(StatusCode::FORBIDDEN, "存在拉黑关系，无法发送会议邀请"));
+            return Err(error(StatusCode::FORBIDDEN, "存在拉黑关系，无法发送群聊邀请"));
         }
         db.execute(
             "INSERT OR IGNORE INTO invites VALUES(?1,?2)",
@@ -170,7 +187,7 @@ fn decide(db: &Connection, me: &str, now: i64, input: Decision, accept: bool) ->
         return Ok(json!({"ok":true}));
     }
     // Admission and creation of one private thread are one transaction. Rejoining never resets history.
-    db.execute("INSERT OR IGNORE INTO members(room,account,after_seq) SELECT ?1,?2,COALESCE(MAX(seq),0) FROM posts",
+    db.execute("INSERT OR IGNORE INTO members(room,account,after_seq,role) SELECT ?1,?2,COALESCE(MAX(seq),0),'member' FROM posts",
         params![room,me]).map_err(internal)?;
     let (a, b) = if me < host.as_str() {
         (me, host.as_str())

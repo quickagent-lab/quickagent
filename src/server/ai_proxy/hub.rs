@@ -120,7 +120,8 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
                         "drive-chunked-v1",
                         "remote-control-v1",
                         "games-library-v1",
-                        "games-netplay-v1"
+                        "games-netplay-v1",
+                        "groups-manage-v1"
                     ],
                 }))
             }),
@@ -135,6 +136,16 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/meetings/accept", post(meetings::accept))
         .route("/meetings/decline", post(meetings::decline))
         .route("/meetings/close", post(meetings::close))
+        .route("/groups/create", post(groups::create))
+        .route("/groups/{room_id}/members", get(groups::members))
+        .route("/groups/rename", post(groups::project))
+        .route("/groups/refresh-code", post(groups::refresh_code))
+        .route("/groups/set-admin", post(groups::set_admin))
+        .route("/groups/transfer-owner", post(groups::transfer_owner))
+        .route("/groups/kick", post(groups::kick))
+        .route("/groups/leave", post(groups::leave))
+        .route("/groups/dissolve", post(groups::dissolve))
+        .route("/groups/invite-member", post(groups::invite_member))
         .route("/groups/project", post(groups::project))
         .route("/groups/agent", post(groups::agent))
         .route("/contacts/directory", post(contacts::directory))
@@ -529,14 +540,19 @@ fn rooms(
     shares: &session_relay::ShareHub,
 ) -> Result<Vec<Value>> {
     let mut stmt=db.prepare("SELECT r.id,r.kind,
-        CASE WHEN r.kind='direct' THEN COALESCE(a.name,a.legacy_label||'（待升级）') ELSE COALESCE(r.project,a.name||' 的会议 · '||substr(r.code,-4)) END,
+        CASE WHEN r.kind='direct' THEN COALESCE(a.name,a.legacy_label||'（待升级）') ELSE COALESCE(r.project,a.name||' 的群聊 · '||substr(r.code,-4)) END,
         EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.seen>?2-30000 AND s.expires>?2)
           AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker=a.id AND b.blocked=?1) OR (b.blocker=?1 AND b.blocked=a.id)),
-        (SELECT COUNT(*) FROM members m WHERE m.room=r.id),r.owner=?1,r.project,
+        (SELECT COUNT(*) FROM members m2 WHERE m2.room=r.id),r.owner=?1,r.project,
         (SELECT json_group_array(json_object('id',g.id,'name',g.name,'owner',g.owner,'account',a2.name))
          FROM agents g JOIN accounts a2 ON a2.id=g.owner WHERE g.room=r.id AND g.enabled=1),
         CASE WHEN r.kind='direct' THEN a.id ELSE NULL END,
-        (r.kind='meeting' AND (r.id LIKE 'drv_%' OR r.code LIKE 'priv_%'))
+        (r.kind='meeting' AND (r.id LIKE 'drv_%' OR r.code LIKE 'priv_%')),
+        CASE WHEN r.kind='meeting' AND r.owner=?1 THEN 'owner'
+             WHEN r.kind='meeting' AND m.role='admin' THEN 'admin'
+             ELSE 'member' END,
+        r.owner,
+        CASE WHEN r.kind='meeting' AND r.expires>?2 AND r.id NOT LIKE 'drv_%' AND r.code NOT LIKE 'priv_%' THEN r.code ELSE NULL END
         FROM members m JOIN rooms r ON r.id=m.room
         JOIN accounts a ON a.id=CASE WHEN r.kind='direct' AND r.owner=?1 THEN r.other ELSE r.owner END
         WHERE m.account=?1 ORDER BY r.rowid DESC").map_err(internal)?;
@@ -548,6 +564,9 @@ fn rooms(
             "agents":serde_json::from_str::<Value>(&r.get::<_,String>(7)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
             "peer_id":r.get::<_,Option<String>>(8)?,
             "is_private_drive":r.get::<_,bool>(9)?,
+            "my_role":r.get::<_,String>(10)?,
+            "owner_id":r.get::<_,String>(11)?,
+            "invite_code":r.get::<_,Option<String>>(12)?,
             "voice":calls.names(&room_id),
             "shares":shares.summaries_for_room(&room_id)}))
     }).map_err(internal)?.collect::<rusqlite::Result<_>>().map_err(internal)

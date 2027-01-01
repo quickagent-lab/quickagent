@@ -12,6 +12,7 @@ import '../state/app_state.dart';
 import '../theme/paper_tone.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/hub_contacts_view.dart';
+import '../widgets/hub_group_sheet.dart';
 import 'game_player_screen.dart';
 import 'markdown_reader_screen.dart';
 
@@ -196,22 +197,45 @@ class _HubScreenState extends State<HubScreen> {
                 ],
               ),
               const SizedBox(height: 12),
-              if (!hasPrivate && s.device != null)
+              if (s.device != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
-                  child: InkPillButton(
-                    palette: p,
-                    label: '开启我的私密云盘',
-                    icon: Icons.cloud_outlined,
-                    fullWidth: true,
-                    onTap: () async {
-                      Navigator.pop(ctx);
-                      final err = await s.ensurePrivateDriveRoom();
-                      if (mounted && err != null) {
-                        ScaffoldMessenger.of(context)
-                            .showSnackBar(SnackBar(content: Text(err)));
-                      }
-                    },
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: InkPillButton(
+                          palette: p,
+                          label: '创建 / 加入群聊',
+                          icon: Icons.group_add_rounded,
+                          compact: true,
+                          fullWidth: true,
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            showCreateOrJoinGroupSheet(context, s);
+                          },
+                        ),
+                      ),
+                      if (!hasPrivate) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: InkPillButton(
+                            palette: p,
+                            label: '开启私密云盘',
+                            icon: Icons.cloud_outlined,
+                            compact: true,
+                            fullWidth: true,
+                            onTap: () async {
+                              Navigator.pop(ctx);
+                              final err = await s.ensurePrivateDriveRoom();
+                              if (mounted && err != null) {
+                                ScaffoldMessenger.of(context)
+                                    .showSnackBar(SnackBar(content: Text(err)));
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ...s.rooms.map((r) {
@@ -272,7 +296,8 @@ class _HubScreenState extends State<HubScreen> {
                               Text(
                                 r.isPersonalDrive
                                     ? '私密云盘 · 仅自己可见'
-                                    : '${r.kind == 'dm' ? '私聊' : '群聊'} · ${r.members} 人',
+                                    : '${r.isDirect ? '私聊' : '群聊'} · ${r.members} 人'
+                                        '${r.isGroupChat && r.isOwner ? ' · 群主' : (r.isGroupChat && r.isAdmin ? ' · 管理员' : '')}',
                                 style: TextStyle(color: p.ink3, fontSize: 12),
                               ),
                             ],
@@ -612,14 +637,48 @@ class _HubScreenState extends State<HubScreen> {
                         ],
                       ),
                     ),
-                    Text(
-                      s.hubStatus,
-                      style: TextStyle(
-                        color: p.brandDeep,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
+                    if (room != null && room.isGroupChat) ...[
+                      GestureDetector(
+                        onTap: () => showGroupSettingsSheet(context, s, room),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: p.brandMist,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.group_outlined,
+                                size: 13.5,
+                                color: p.brandDeep,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '群管理',
+                                style: TextStyle(
+                                  color: p.brandDeep,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
+                    ] else
+                      Text(
+                        s.hubStatus,
+                        style: TextStyle(
+                          color: p.brandDeep,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
                   ],
                 ),
               ),

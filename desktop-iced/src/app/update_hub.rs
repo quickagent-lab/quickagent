@@ -121,6 +121,11 @@ pub(crate) struct Hub {
     pub nes_overlay_sticker_pack: usize,
     pub nes_pending_invite_room: Option<String>,
     pub nes_sending_invite: bool,
+    pub group_create_name: String,
+    pub group_invite_name: String,
+    pub group_details: Option<HubGroupDetails>,
+    pub group_loading: bool,
+    pub group_confirm: Option<String>,
     polling: bool,
     serial: u64,
     cursor: i64,
@@ -793,6 +798,11 @@ impl QuickAgentApp {
                     let q = h.directory_query.trim().to_owned();
                     return h.call("contacts/directory", json!({ "query": q }));
                 }
+                if tab == HubPanelTab::Room {
+                    if let Some(rid) = h.rooms.iter().find(|r| r.id == h.selected && r.is_group_chat()).map(|r| r.id.clone()) {
+                        return self.fetch_group_members_task(rid);
+                    }
+                }
             }
             A::ToggleRoomMenu => {
                 let next = !h.room_menu_open;
@@ -1000,14 +1010,14 @@ impl QuickAgentApp {
                             HubReply::Done if op == "meetings/close" => {
                                 h.active = None;
                                 h.colleague.clear();
-                                h.notice = "已停止邀请，会议聊天仍可继续".into();
+                                h.notice = "已停止邀请，群聊仍可继续".into();
                             }
                             HubReply::Done if op == "meetings/invite" => {
                                 h.colleague.clear();
-                                h.notice = "邀请已发送".into();
+                                h.notice = "群聊邀请已发送".into();
                             }
                             HubReply::Done if op == "groups/project" => {
-                                h.notice = "已更新项目群，未共享本地目录".into();
+                                h.notice = "已更新群聊名称".into();
                                 h.project.clear();
                             }
                             HubReply::Done if op == "groups/agent" => {
@@ -1221,11 +1231,23 @@ impl QuickAgentApp {
             A::Select(id) => {
                 h.room_menu_open = false;
                 h.room_menu_confirm = None;
-                if h.rooms.iter().any(|r| r.id == id) {
+                h.group_confirm = None;
+                if let Some(is_group) = h.rooms.iter().find(|r| r.id == id).map(|r| r.is_group_chat()) {
+                    let rid = id.clone();
                     h.select(id);
                     h.error.clear();
                     h.read_selected(persist);
+                    if is_group && h.panel_open && h.panel_tab == HubPanelTab::Room {
+                        return self.fetch_group_members_task(rid);
+                    }
                 }
+            }
+            A::GroupCreateNameInput(_) | A::GroupCreateSubmit | A::GroupLoadMembers(_)
+            | A::GroupMembersLoaded { .. } | A::GroupInviteMemberInput(_) | A::GroupInviteMemberSubmit(_)
+            | A::GroupRefreshCode(_) | A::GroupCopyCode(_) | A::GroupSetAdmin { .. }
+            | A::GroupTransferOwner { .. } | A::GroupKick { .. } | A::GroupLeave(_)
+            | A::GroupDissolve(_) | A::GroupConfirmAction(_) | A::GroupOpDone { .. } => {
+                return self.update_hub_groups(action);
             }
             A::RoomFilter(_)
             | A::OpenContactsTab
@@ -1744,12 +1766,9 @@ mod tests {
             online: true,
             members: 2,
             host: true,
+            my_role: "owner".into(),
             project: Some("QA".into()),
-            agents: vec![],
-            peer_id: None,
-            is_private_drive: false,
-            voice: vec![],
-            shares: vec![],
+            ..Default::default()
         }];
 
         // Default colleague policy -> HumanConfirm -> Pending + clickable notification.
@@ -1826,11 +1845,7 @@ mod tests {
             members: 1,
             host: true,
             project: Some("我的私密云盘".into()),
-            agents: vec![],
-            peer_id: None,
-            is_private_drive: false, // Even against an older server, `drv_` + 1 member is recognized.
-            voice: vec![],
-            shares: vec![],
+            ..Default::default()
         };
         let dm_room = HubRoom {
             id: "dm:u_a:u_b".into(),
@@ -1838,13 +1853,8 @@ mod tests {
             kind: "direct".into(),
             online: true,
             members: 2,
-            host: false,
-            project: None,
-            agents: vec![],
             peer_id: Some("u_b".into()),
-            is_private_drive: false,
-            voice: vec![],
-            shares: vec![],
+            ..Default::default()
         };
         assert!(priv_room.is_personal_drive());
         assert!(!dm_room.is_personal_drive());

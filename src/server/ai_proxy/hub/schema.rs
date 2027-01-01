@@ -5,23 +5,31 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version == 10 {
+        super::drive::consolidate_all_duplicate_private_rooms(&tx)?;
+        return tx.commit();
+    }
     if version == 9 {
+        v10_group_roles(&tx)?;
         super::drive::consolidate_all_duplicate_private_rooms(&tx)?;
         return tx.commit();
     }
     if version == 8 {
         v9_room_drive(&tx)?;
+        v10_group_roles(&tx)?;
         return tx.commit();
     }
     if version == 7 {
         v8_phase2_tables(&tx)?;
         v9_room_drive(&tx)?;
+        v10_group_roles(&tx)?;
         return tx.commit();
     }
     if version == 6 {
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
         v9_room_drive(&tx)?;
+        v10_group_roles(&tx)?;
         return tx.commit();
     }
     if version == 5 {
@@ -29,6 +37,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
         v9_room_drive(&tx)?;
+        v10_group_roles(&tx)?;
         return tx.commit();
     }
     if version == 4 {
@@ -37,6 +46,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
         v9_room_drive(&tx)?;
+        v10_group_roles(&tx)?;
         return tx.commit();
     }
     if version == 3 {
@@ -46,6 +56,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
         v9_room_drive(&tx)?;
+        v10_group_roles(&tx)?;
         return tx.commit();
     }
     if version == 2 {
@@ -56,6 +67,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
         v7_events_and_media(&tx)?;
         v8_phase2_tables(&tx)?;
         v9_room_drive(&tx)?;
+        v10_group_roles(&tx)?;
         return tx.commit();
     }
     if version != 0 {
@@ -102,6 +114,7 @@ pub(super) fn init(db: &mut Connection) -> rusqlite::Result<()> {
     v7_events_and_media(&tx)?;
     v8_phase2_tables(&tx)?;
     v9_room_drive(&tx)?;
+    v10_group_roles(&tx)?;
     tx.commit()
 }
 
@@ -261,5 +274,21 @@ fn v9_room_drive(tx: &Connection) -> rusqlite::Result<()> {
         updated INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS drive_uploads_room ON room_drive_uploads(room, uploader);
       PRAGMA user_version=9;",
+    )
+}
+
+fn v10_group_roles(tx: &Connection) -> rusqlite::Result<()> {
+    let has_role: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('members') WHERE name='role')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_role {
+        tx.execute_batch("ALTER TABLE members ADD COLUMN role TEXT NOT NULL DEFAULT 'member';")?;
+    }
+    tx.execute_batch(
+        "UPDATE members SET role='owner'
+         WHERE EXISTS(SELECT 1 FROM rooms r WHERE r.id=members.room AND r.kind='meeting' AND r.owner=members.account);
+         PRAGMA user_version=10;",
     )
 }

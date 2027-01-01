@@ -635,6 +635,9 @@ impl QuickAgentApp {
                         ],
                         peer_id: None,
                         is_private_drive: false,
+                        my_role: "owner".into(),
+                        owner_id: "dev_me".into(),
+                        invite_code: None,
                         voice: vec!["李明".into(), "王芳".into()],
                         shares: vec![HubShareSummary {
                             share_id: "sh_li_01".into(),
@@ -654,13 +657,8 @@ impl QuickAgentApp {
                         kind: "dm".into(),
                         online: true,
                         members: 2,
-                        host: false,
-                        project: None,
-                        agents: vec![],
                         peer_id: Some("dev_li".into()),
-                        is_private_drive: false,
-                        voice: vec![],
-                        shares: vec![],
+                        ..Default::default()
                     },
                     HubRoom {
                         id: "room_dm_offline".into(),
@@ -668,13 +666,8 @@ impl QuickAgentApp {
                         kind: "dm".into(),
                         online: false,
                         members: 2,
-                        host: false,
-                        project: None,
-                        agents: vec![],
                         peer_id: Some("dev_wang".into()),
-                        is_private_drive: false,
-                        voice: vec![],
-                        shares: vec![],
+                        ..Default::default()
                     },
                 ];
                 self.hub.selected = "room_proj".into();

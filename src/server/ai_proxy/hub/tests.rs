@@ -2103,3 +2103,258 @@ async fn hub_drive_resumes_interrupted_upload_across_reinit_and_rejects_corrupte
 
     server.abort();
 }
+
+#[tokio::test]
+async fn hub_group_chat_roles_transfer_leave_and_dissolve() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.sqlite3");
+    let (url, server) = start(&path).await;
+    let client = Client::new();
+
+    let alice_reg = post(&url, "register", "", credentials("Alice", "desktop"), 200).await;
+    let bob_reg = post(&url, "register", "", credentials("Bob", "mobile"), 200).await;
+    let carol_reg = post(&url, "register", "", credentials("Carol", "desktop"), 200).await;
+    let dave_reg = post(&url, "register", "", credentials("Dave", "mobile"), 200).await;
+
+    let alice = alice_reg["token"].as_str().unwrap().to_owned();
+    let bob = bob_reg["token"].as_str().unwrap().to_owned();
+    let carol = carol_reg["token"].as_str().unwrap().to_owned();
+    let dave = dave_reg["token"].as_str().unwrap().to_owned();
+
+    let alice_id = alice_reg["id"].as_str().unwrap().to_owned();
+    let bob_id = bob_reg["id"].as_str().unwrap().to_owned();
+    let carol_id = carol_reg["id"].as_str().unwrap().to_owned();
+    let dave_id = dave_reg["id"].as_str().unwrap().to_owned();
+
+    // 1. Alice creates a named group with Bob and Carol directly
+    let created = post(
+        &url,
+        "groups/create",
+        &alice,
+        json!({ "name": "研发群", "member_ids": [&bob_id, &carol_id] }),
+        200,
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_owned();
+    assert_eq!(created["members"], json!(3));
+
+    // Check members list and role ordering
+    let info: Value = client
+        .get(format!("{url}/groups/{room_id}/members"))
+        .bearer_auth(&alice)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info["my_role"], json!("owner"));
+    assert_eq!(info["owner_id"], json!(alice_id));
+    assert_eq!(info["members"].as_array().unwrap().len(), 3);
+
+    // 2. Non-owner/admin cannot rename or set admin
+    post(
+        &url,
+        "groups/rename",
+        &bob,
+        json!({ "room_id": &room_id, "name": "非法改名" }),
+        403,
+    )
+    .await;
+    post(
+        &url,
+        "groups/set-admin",
+        &bob,
+        json!({ "room_id": &room_id, "target_id": &carol_id, "is_admin": true }),
+        403,
+    )
+    .await;
+
+    // 3. Owner promotes Bob to admin; Bob can now rename, invite Dave, and kick regular members
+    post(
+        &url,
+        "groups/set-admin",
+        &alice,
+        json!({ "room_id": &room_id, "target_id": &bob_id, "is_admin": true }),
+        200,
+    )
+    .await;
+    post(
+        &url,
+        "groups/rename",
+        &bob,
+        json!({ "room_id": &room_id, "name": "核心研发群" }),
+        200,
+    )
+    .await;
+    post(
+        &url,
+        "groups/invite-member",
+        &bob,
+        json!({ "room_id": &room_id, "name": "Dave" }),
+        200,
+    )
+    .await;
+
+    // Admin cannot kick owner or dissolve group
+    post(
+        &url,
+        "groups/kick",
+        &bob,
+        json!({ "room_id": &room_id, "target_id": &alice_id }),
+        403,
+    )
+    .await;
+    post(
+        &url,
+        "groups/dissolve",
+        &bob,
+        json!({ "room_id": &room_id }),
+        403,
+    )
+    .await;
+
+    // Dave registers an Agent and posts a message, then admin Bob kicks Dave cleanly (FK-safe)
+    post(
+        &url,
+        "groups/agent",
+        &dave,
+        json!({ "room_id": &room_id, "name": "DaveBot" }),
+        200,
+    )
+    .await;
+    let dave_msg = post(
+        &url,
+        "messages",
+        &dave,
+        json!({ "room_id": &room_id, "kind": "text", "text": "hello", "client_id": "d1" }),
+        200,
+    )
+    .await;
+    let dave_seq = dave_msg["seq"].as_i64().unwrap();
+    post(
+        &url,
+        "messages/pin",
+        &alice,
+        json!({ "room_id": &room_id, "seq": dave_seq, "pinned": true }),
+        200,
+    )
+    .await;
+    post(
+        &url,
+        "messages/react",
+        &alice,
+        json!({ "room_id": &room_id, "seq": dave_seq, "emoji": "👍" }),
+        200,
+    )
+    .await;
+    post(
+        &url,
+        "groups/kick",
+        &bob,
+        json!({ "room_id": &room_id, "target_id": &dave_id }),
+        200,
+    )
+    .await;
+
+    // 4. Carol leaves the group; Owner cannot leave directly
+    post(
+        &url,
+        "groups/leave",
+        &carol,
+        json!({ "room_id": &room_id }),
+        200,
+    )
+    .await;
+    post(
+        &url,
+        "groups/leave",
+        &alice,
+        json!({ "room_id": &room_id }),
+        400,
+    )
+    .await;
+
+    // 5. Alice transfers ownership to Bob, then Alice (now admin) can leave or Bob can dissolve
+    post(
+        &url,
+        "groups/transfer-owner",
+        &alice,
+        json!({ "room_id": &room_id, "target_id": &bob_id }),
+        200,
+    )
+    .await;
+    let after_xfer: Value = client
+        .get(format!("{url}/groups/{room_id}/members"))
+        .bearer_auth(&bob)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_xfer["my_role"], json!("owner"));
+    assert_eq!(after_xfer["owner_id"], json!(bob_id));
+
+    // Create a drive folder inside the group to ensure dissolve cascades across room_drive_nodes too
+    post(
+        &url,
+        "drive/mkdir",
+        &bob,
+        json!({ "room_id": &room_id, "parent_id": "", "name": "设计稿" }),
+        200,
+    )
+    .await;
+
+    // Former owner Alice can no longer dissolve
+    post(
+        &url,
+        "groups/dissolve",
+        &alice,
+        json!({ "room_id": &room_id }),
+        403,
+    )
+    .await;
+
+    // New owner Bob dissolves the group cleanly
+    post(
+        &url,
+        "groups/dissolve",
+        &bob,
+        json!({ "room_id": &room_id }),
+        200,
+    )
+    .await;
+
+    // Group disappears from both Bob's and Alice's sync rooms
+    let bob_sync = page(&url, &bob).await;
+    let alice_sync = page(&url, &alice).await;
+    assert!(
+        bob_sync["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["id"] != json!(&room_id))
+    );
+    assert!(
+        alice_sync["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["id"] != json!(&room_id))
+    );
+
+    // Private drive room cannot be dissolved
+    let priv_res = post(&url, "drive/private-room", &bob, json!({}), 200).await;
+    let priv_id = priv_res["room_id"].as_str().unwrap().to_owned();
+    post(
+        &url,
+        "groups/dissolve",
+        &bob,
+        json!({ "room_id": &priv_id }),
+        400,
+    )
+    .await;
+
+    server.abort();
+}

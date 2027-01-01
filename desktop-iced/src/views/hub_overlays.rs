@@ -1141,53 +1141,107 @@ pub(crate) fn view_room_header_menu<'a>(
             A::ToggleRoomMute(room.id.clone()),
         ));
 
-    if room.kind != "meeting"
+    let confirm_box = |prompt: &'static str, confirm_label: &'static str, confirm_action: A| -> Element<'a, Message> {
+        container(
+            column![
+                text(prompt)
+                    .size(11.4)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(coral),
+                row![
+                    space::horizontal(),
+                    button(
+                        text("取消")
+                            .size(11.2)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    )
+                    .padding([4, 9])
+                    .style(flat_button(Color::TRANSPARENT, p.bg_paper, ink2, 6.0.into()))
+                    .on_press(Message::Hub(A::ArmRoomMenuConfirm(None))),
+                    button(
+                        text(confirm_label)
+                            .size(11.2)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(p.brand_ink),
+                    )
+                    .padding([4, 9])
+                    .style(flat_button(coral, coral, p.brand_ink, 6.0.into()))
+                    .on_press_maybe(ready.then_some(Message::Hub(confirm_action))),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(6),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.coral_soft, 8.0.into()))
+        .into()
+    };
+
+    if room.is_group_chat() {
+        items = items
+            .push(container(hairline_h(p)).padding([3, 6]))
+            .push(section_title("群聊管理"))
+            .push(menu_row(
+                "群成员与角色管理".into(),
+                Some(if room.is_owner() {
+                    "群主"
+                } else if room.is_admin() {
+                    "管理员"
+                } else {
+                    "成员"
+                }),
+                UiIcon::Chat,
+                brand_deep,
+                p.brand_mist,
+                ready,
+                A::SetPanelTab(crate::state::HubPanelTab::Room),
+            ));
+        if room.is_owner() {
+            if h.room_menu_confirm == Some(HubRoomMenuConfirm::DissolveGroup) {
+                items = items.push(confirm_box(
+                    "解散后群消息与云盘将被永久删除",
+                    "确认解散群聊",
+                    A::GroupDissolve(room.id.clone()),
+                ));
+            } else {
+                items = items.push(menu_row(
+                    "解散群聊".into(),
+                    None,
+                    UiIcon::Trash,
+                    coral,
+                    p.coral_soft,
+                    ready,
+                    A::ArmRoomMenuConfirm(Some(HubRoomMenuConfirm::DissolveGroup)),
+                ));
+            }
+        } else if h.room_menu_confirm == Some(HubRoomMenuConfirm::LeaveGroup) {
+            items = items.push(confirm_box(
+                "确认退出该群聊？",
+                "确认退出",
+                A::GroupLeave(room.id.clone()),
+            ));
+        } else {
+            items = items.push(menu_row(
+                "退出群聊".into(),
+                None,
+                UiIcon::Close,
+                coral,
+                p.coral_soft,
+                ready,
+                A::ArmRoomMenuConfirm(Some(HubRoomMenuConfirm::LeaveGroup)),
+            ));
+        }
+    } else if room.kind != "meeting"
         && let Some(peer_id) = &room.peer_id
     {
         items = items
             .push(container(hairline_h(p)).padding([3, 6]))
             .push(section_title("关系管理"));
-
-        let confirm_box = |prompt: &'static str, confirm_label: &'static str, confirm_action: A| -> Element<'a, Message> {
-            container(
-                column![
-                    text(prompt)
-                        .size(11.4)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(coral),
-                    row![
-                        space::horizontal(),
-                        button(
-                            text("取消")
-                                .size(11.2)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        )
-                        .padding([4, 9])
-                        .style(flat_button(Color::TRANSPARENT, p.bg_paper, ink2, 6.0.into()))
-                        .on_press(Message::Hub(A::ArmRoomMenuConfirm(None))),
-                        button(
-                            text(confirm_label)
-                                .size(11.2)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(p.brand_ink),
-                        )
-                        .padding([4, 9])
-                        .style(flat_button(coral, coral, p.brand_ink, 6.0.into()))
-                        .on_press_maybe(ready.then_some(Message::Hub(confirm_action))),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(6),
-            )
-            .padding([8, 10])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.coral_soft, 8.0.into()))
-            .into()
-        };
 
         if h.room_menu_confirm == Some(HubRoomMenuConfirm::RemoveFriend) {
             items = items.push(confirm_box(

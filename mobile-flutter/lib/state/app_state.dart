@@ -1276,6 +1276,179 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<({String? roomId, String? error})> createGroupChat({
+    String? name,
+    List<String> memberIds = const [],
+  }) async {
+    final d = device;
+    if (d == null) return (roomId: null, error: '当前未登录 Hub 服务器');
+    try {
+      final roomId = await hubApi.createGroup(
+        d,
+        name: name,
+        memberIds: memberIds,
+      );
+      if (roomId.isNotEmpty) {
+        activeRoomId = roomId;
+        driveParentId = '';
+        driveBreadcrumbs = [];
+      }
+      await syncHubNow();
+      return (roomId: roomId, error: null);
+    } catch (e) {
+      return (roomId: null, error: e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  Future<String?> joinGroupByCode(String code) async {
+    final d = device;
+    if (d == null) return '当前未登录 Hub 服务器';
+    try {
+      final roomId = await hubApi.joinGroupByCode(d, code: code);
+      if (roomId.isNotEmpty) {
+        activeRoomId = roomId;
+      }
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<HubGroupDetails> fetchGroupDetails(String roomId) async {
+    final d = device;
+    if (d == null) {
+      return HubGroupDetails(
+        roomId: roomId,
+        name: activeRoom?.name ?? '演示群聊',
+        ownerId: 'me',
+        myRole: 'owner',
+        members: const [
+          HubGroupMember(id: 'me', name: '梁辰', role: 'owner', online: true),
+          HubGroupMember(id: 'zhaowh', name: 'zhaowh', role: 'admin', online: true),
+          HubGroupMember(id: 'mahaiqing', name: 'mahaiqing', role: 'member', online: true),
+        ],
+      );
+    }
+    return hubApi.getGroupMembers(d, roomId: roomId);
+  }
+
+  Future<String?> renameGroupChat(String roomId, String name) async {
+    final d = device;
+    if (d == null) return '当前未登录 Hub 服务器';
+    try {
+      await hubApi.renameGroup(d, roomId: roomId, name: name);
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<({String? code, String? error})> refreshGroupInviteCode(String roomId) async {
+    final d = device;
+    if (d == null) return (code: null, error: '当前未登录 Hub 服务器');
+    try {
+      final code = await hubApi.refreshGroupCode(d, roomId: roomId);
+      await syncHubNow();
+      return (code: code, error: null);
+    } catch (e) {
+      return (code: null, error: e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  Future<String?> inviteMemberToGroup(String roomId, {String? accountId, String? name}) async {
+    final d = device;
+    if (d == null) return '当前未登录 Hub 服务器';
+    try {
+      await hubApi.inviteGroupMember(
+        d,
+        roomId: roomId,
+        accountId: accountId,
+        name: name,
+      );
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String?> setGroupAdmin(String roomId, String targetId, bool isAdmin) async {
+    final d = device;
+    if (d == null) return '当前未登录 Hub 服务器';
+    try {
+      await hubApi.setGroupAdmin(
+        d,
+        roomId: roomId,
+        targetId: targetId,
+        isAdmin: isAdmin,
+      );
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String?> transferGroupOwner(String roomId, String targetId) async {
+    final d = device;
+    if (d == null) return '当前未登录 Hub 服务器';
+    try {
+      await hubApi.transferGroupOwner(d, roomId: roomId, targetId: targetId);
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String?> kickGroupMember(String roomId, String targetId) async {
+    final d = device;
+    if (d == null) return '当前未登录 Hub 服务器';
+    try {
+      await hubApi.kickGroupMember(d, roomId: roomId, targetId: targetId);
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String?> leaveGroupChat(String roomId) async {
+    final d = device;
+    if (d == null) return '当前未登录 Hub 服务器';
+    try {
+      await hubApi.leaveGroup(d, roomId: roomId);
+      rooms = rooms.where((r) => r.id != roomId).toList();
+      if (activeRoomId == roomId) {
+        activeRoomId = rooms.isNotEmpty ? rooms.first.id : '';
+      }
+      notifyListeners();
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String?> dissolveGroupChat(String roomId) async {
+    final d = device;
+    if (d == null) return '当前未登录 Hub 服务器';
+    try {
+      await hubApi.dissolveGroup(d, roomId: roomId);
+      rooms = rooms.where((r) => r.id != roomId).toList();
+      if (activeRoomId == roomId) {
+        activeRoomId = rooms.isNotEmpty ? rooms.first.id : '';
+      }
+      notifyListeners();
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
   Future<String?> saveAttachmentToDrive({
     required String roomId,
     required String attachmentId,

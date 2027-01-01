@@ -93,7 +93,7 @@ pub struct HubShareSnapshot {
     pub blocks: Vec<HubShareBlock>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct HubRoom {
     pub id: String,
     pub name: String,
@@ -110,6 +110,12 @@ pub struct HubRoom {
     #[serde(default)]
     pub is_private_drive: bool,
     #[serde(default)]
+    pub my_role: String,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub invite_code: Option<String>,
+    #[serde(default)]
     pub voice: Vec<String>,
     #[serde(default)]
     pub shares: Vec<HubShareSummary>,
@@ -121,6 +127,53 @@ impl HubRoom {
     pub fn is_personal_drive(&self) -> bool {
         self.is_private_drive || (self.kind == "meeting" && self.members <= 1 && self.id.starts_with("drv_"))
     }
+
+    pub fn is_group_chat(&self) -> bool {
+        self.kind == "meeting" && !self.is_personal_drive()
+    }
+
+    pub fn is_owner(&self) -> bool {
+        self.my_role == "owner" || (self.my_role.is_empty() && self.host)
+    }
+
+    pub fn is_admin(&self) -> bool {
+        self.my_role == "admin"
+    }
+
+    pub fn can_manage_group(&self) -> bool {
+        self.is_group_chat() && (self.is_owner() || self.is_admin())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubGroupMember {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HubGroupDetails {
+    pub room_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub my_role: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub expires_at: i64,
+    #[serde(default)]
+    pub members: Vec<HubGroupMember>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -626,6 +679,8 @@ pub enum HubDriveFilter {
 pub enum HubRoomMenuConfirm {
     RemoveFriend,
     BlockUser,
+    LeaveGroup,
+    DissolveGroup,
 }
 
 #[derive(Clone)]
@@ -1014,6 +1069,41 @@ pub enum HubAction {
     FriendRequestAccept(String),
     FriendRequestDecline(String),
     OpenDirectRoom(String),
+    // Group chat management (create / members / roles / transfer / kick / leave / dissolve)
+    GroupCreateNameInput(String),
+    GroupCreateSubmit,
+    GroupLoadMembers(String),
+    GroupMembersLoaded {
+        room_id: String,
+        result: Result<HubGroupDetails, String>,
+    },
+    GroupInviteMemberInput(String),
+    GroupInviteMemberSubmit(String),
+    GroupRefreshCode(String),
+    GroupCopyCode(String),
+    GroupSetAdmin {
+        room_id: String,
+        target_id: String,
+        is_admin: bool,
+    },
+    GroupTransferOwner {
+        room_id: String,
+        target_id: String,
+    },
+    GroupKick {
+        room_id: String,
+        target_id: String,
+    },
+    GroupLeave(String),
+    GroupDissolve(String),
+    GroupConfirmAction(Option<String>),
+    GroupOpDone {
+        room_id: String,
+        notice: String,
+        close_room: bool,
+        select_room: bool,
+        result: Result<Option<String>, String>,
+    },
     Draft(String, iced::widget::text_editor::Action),
     ToggleKind,
     Send(String),
