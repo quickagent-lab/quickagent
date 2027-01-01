@@ -71,12 +71,13 @@ class AppState extends ChangeNotifier {
   AiPermissionMode permissionMode = AiPermissionMode.ask;
   String selectedModel = 'gpt-6.3-astra';
   String? composerDraftSeed;
-  final List<String> availableModels = const [
+  List<String> availableModels = [
     'gpt-6.3-astra',
     'claude-sonnet-4.6',
     'gemini-3.1-pro',
     'deepseek-r1',
   ];
+  final Map<String, String> _remoteModelProvider = {};
 
   List<RemoteDesktopNode> desktopNodes = const [
     RemoteDesktopNode(
@@ -306,6 +307,17 @@ class AppState extends ChangeNotifier {
 
   void setSelectedModel(String model) {
     selectedModel = model;
+    if (aiMode == AiWorkMode.remotePc && remoteControlLive && device != null) {
+      hubApi.sendRemoteCommand(
+        device!,
+        nodeId: activeDesktop.id,
+        kind: 'set_model',
+        payload: {
+          'model': model,
+          'provider': _remoteModelProvider[model] ?? '',
+        },
+      );
+    }
     notifyListeners();
   }
 
@@ -492,6 +504,8 @@ class AppState extends ChangeNotifier {
     final rawApproval = raw['pending_approval'];
     final rawSessions = raw['sessions'] as List? ?? const [];
     final rawPlan = raw['plan'];
+    final rawModel = raw['model']?.toString().trim() ?? '';
+    final rawModels = raw['models'] as List? ?? const [];
 
     // Guard against stale heartbeat bouncing the user back to the previous session
     if (_pendingSwitchTaskId != null) {
@@ -513,11 +527,50 @@ class AppState extends ChangeNotifier {
         ? ((rawBlocks.last as Map)['text']?.toString() ?? '')
         : '';
     final fingerprint =
-        '$activeTid|${rawBlocks.length}|${lastText.hashCode}|${rawSessions.length}|${rawPlan is List ? rawPlan.length : 0}|${rawApproval != null}';
+        '$activeTid|${rawBlocks.length}|${lastText.hashCode}|${rawSessions.length}|${rawPlan is List ? rawPlan.length : 0}|$rawModel|${rawModels.length}|${rawApproval != null}';
     if (fingerprint == _lastRemoteFingerprint && !remoteSwitching) {
       return false;
     }
     _lastRemoteFingerprint = fingerprint;
+
+    // Sync real desktop model catalog (from desktop `models` list, or fallback from real sessions)
+    final syncedModels = <String>[];
+    _remoteModelProvider.clear();
+    for (final rm in rawModels) {
+      if (rm is Map) {
+        final mid = rm['model_id']?.toString().trim() ?? '';
+        final pid = rm['provider_id']?.toString().trim() ?? '';
+        if (mid.isNotEmpty) {
+          if (!syncedModels.contains(mid)) syncedModels.add(mid);
+          if (pid.isNotEmpty) _remoteModelProvider[mid] = pid;
+        }
+      } else if (rm is String && rm.trim().isNotEmpty) {
+        final mid = rm.trim();
+        if (!syncedModels.contains(mid)) syncedModels.add(mid);
+      }
+    }
+    String activeSessionModel = '';
+    for (final rs in rawSessions) {
+      if (rs is! Map) continue;
+      final m = rs['model']?.toString().trim() ?? '';
+      final tid = rs['task_id']?.toString() ?? '';
+      if (m.isNotEmpty && !syncedModels.contains(m)) {
+        syncedModels.add(m);
+      }
+      if (tid == activeTid && m.isNotEmpty) {
+        activeSessionModel = m;
+      }
+    }
+    if (syncedModels.isNotEmpty) {
+      availableModels = syncedModels;
+    }
+    final nextModel = rawModel.isNotEmpty ? rawModel : activeSessionModel;
+    if (nextModel.isNotEmpty) {
+      if (!availableModels.contains(nextModel)) {
+        availableModels = [nextModel, ...availableModels];
+      }
+      selectedModel = nextModel;
+    }
 
     // Extract real live task plan (empty when desktop is on a fresh empty chat)
     if (rawBlocks.isEmpty) {

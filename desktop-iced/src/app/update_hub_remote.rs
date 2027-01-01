@@ -164,6 +164,38 @@ impl QuickAgentApp {
         let active_ws = self.state.active_workspace();
         let active_task_id = self.state.active_task_id.clone().unwrap_or_default();
         let running = self.state.is_active_running();
+        let active_model = self
+            .state
+            .active_task_id
+            .as_deref()
+            .and_then(|tid| self.state.tasks.iter().find(|t| t.task_id == tid))
+            .map(|t| t.model.clone())
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                self.state
+                    .settings_summary
+                    .as_ref()
+                    .map(|s| s.orchestrator_model.clone())
+                    .filter(|m| !m.trim().is_empty())
+            })
+            .unwrap_or_default();
+        let models: Vec<Value> = self
+            .state
+            .settings_summary
+            .as_ref()
+            .map(|s| {
+                s.models
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "provider_id": m.provider_id,
+                            "provider_name": m.provider_name,
+                            "model_id": m.model_id,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let sessions: Vec<Value> = self
             .state
@@ -229,6 +261,8 @@ impl QuickAgentApp {
             "sessions": sessions,
             "blocks": remote_blocks,
             "plan": plan_steps,
+            "model": active_model,
+            "models": models,
             "pending_approval": pending_approval,
             "edited_files": [],
             "wait_ms": if long_poll { 2800 } else { 0 },
@@ -313,6 +347,35 @@ impl QuickAgentApp {
                 }
                 "new_session" => {
                     tasks.push(self.update(Message::StartNewChat));
+                    tasks.push(Task::perform(
+                        async {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        },
+                        |_| Message::Hub(A::RemoteTick),
+                    ));
+                }
+                "set_model" => {
+                    let model = cmd.payload["model"].as_str().unwrap_or("").trim().to_owned();
+                    let provider_hint = cmd.payload["provider"].as_str().unwrap_or("").trim().to_owned();
+                    if !model.is_empty() {
+                        let provider = if !provider_hint.is_empty() {
+                            provider_hint
+                        } else {
+                            self.state
+                                .settings_summary
+                                .as_ref()
+                                .and_then(|s| s.find_model("", &model))
+                                .map(|m| m.provider_id.clone())
+                                .unwrap_or_default()
+                        };
+                        tasks.push(self.update(Message::SelectModel(provider, model)));
+                        tasks.push(Task::perform(
+                            async {
+                                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            },
+                            |_| Message::Hub(A::RemoteTick),
+                        ));
+                    }
                 }
                 "decide_approval" => {
                     let call_id = cmd.payload["call_id"].as_str().unwrap_or("");
