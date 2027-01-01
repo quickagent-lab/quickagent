@@ -47,11 +47,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('代码'), findsOneWidget);
 
-    // Open Gemini-style AI Left Drawer & verify session history + workspace grouping
+    // Open Gemini-style AI Left Drawer in Remote mode: shows ONLY remote PC workspaces!
     await tester.tap(find.byKey(const Key('ai_drawer_btn')));
     await tester.pumpAndSettle();
-    expect(find.text('云端对话'), findsOneWidget);
     expect(find.text('远程电脑工作区'), findsOneWidget);
+    expect(find.text('云端对话'), findsNothing);
     expect(find.text('codex-workspace-mcp'), findsOneWidget);
 
     // Select a remote session from Drawer

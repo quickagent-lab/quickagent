@@ -84,36 +84,63 @@ class _AiSessionsDrawer extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Drawer Brand Header
+            // Drawer Brand Header with active mode pill
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 14, 14, 12),
+              padding: const EdgeInsets.fromLTRB(16, 12, 10, 10),
               child: Row(
                 children: [
-                  const QLeafLogo(size: 24),
-                  const SizedBox(width: 9),
-                  Text(
-                    'QuickAgent',
-                    style: TextStyle(
-                      color: p.ink1,
-                      fontSize: 16.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.3,
+                  const QLeafLogo(size: 22),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'QuickAgent',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: p.ink1,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                      ),
                     ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: s.aiMode == AiWorkMode.remotePc
+                          ? p.brandMist
+                          : p.bgTint,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      s.aiMode == AiWorkMode.remotePc ? '远程' : '云端',
+                      style: TextStyle(
+                        color: s.aiMode == AiWorkMode.remotePc
+                            ? p.brandDeep
+                            : p.ink2,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: Icon(Icons.close_rounded, size: 19, color: p.ink3),
                     onPressed: () => Navigator.pop(context),
                   ),
                 ],
               ),
             ),
-            // Ink-black `+ 新会话` CTA matching desktop-iced
+            // Ink-black `+ 新会话` CTA scoped to current mode
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: InkPillButton(
                 palette: p,
-                label: '新会话',
+                label: s.aiMode == AiWorkMode.cloud ? '新建云端对话' : '新建远程会话',
                 icon: Icons.add_rounded,
                 fullWidth: true,
                 onTap: () {
@@ -123,80 +150,110 @@ class _AiSessionsDrawer extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
-            // Scrollable session history list
+            // Mode-scoped scrollable session list (Cloud and Remote are completely isolated!)
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
-                children: [
-                  _DrawerSectionHeader(
-                    palette: p,
-                    title: '云端对话',
-                    count: cloudList.length,
-                  ),
-                  const SizedBox(height: 6),
-                  ...cloudList.map((sess) => _SessionRow(
-                        palette: p,
-                        session: sess,
-                        active: s.aiMode == AiWorkMode.cloud &&
-                            s.activeCloudSessionId == sess.id,
-                        onTap: () {
-                          s.selectAiSession(sess);
-                          Navigator.pop(context);
-                        },
-                      )),
-                  const SizedBox(height: 16),
-                  _DrawerSectionHeader(
-                    palette: p,
-                    title: '远程电脑工作区',
-                    count: remoteList.length,
-                  ),
-                  const SizedBox(height: 6),
-                  ...remoteByWs.entries.expand((entry) => [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
-                          child: Row(
-                            children: [
-                              const QaFileIcon(
-                                'folder',
-                                size: 16,
-                                isDir: true,
-                                openDir: true,
-                              ),
-                              const SizedBox(width: 7),
-                              Expanded(
-                                child: Text(
-                                  entry.key,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: p.ink1,
-                                    fontSize: 12.8,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              Text(
-                                '${entry.value.length}',
-                                style: TextStyle(color: p.ink3, fontSize: 11.5),
-                              ),
-                            ],
-                          ),
+                children: s.aiMode == AiWorkMode.cloud
+                    ? [
+                        _DrawerSectionHeader(
+                          palette: p,
+                          title: '云端对话',
+                          count: cloudList.length,
                         ),
-                        ...entry.value.map((sess) => Padding(
-                              padding: const EdgeInsets.only(left: 10),
-                              child: _SessionRow(
+                        const SizedBox(height: 6),
+                        if (cloudList.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 18,
+                            ),
+                            child: Text(
+                              '暂无云端对话，点击上方新建开始',
+                              style: TextStyle(color: p.ink3, fontSize: 12.5),
+                            ),
+                          )
+                        else
+                          ...cloudList.map((sess) => _SessionRow(
                                 palette: p,
                                 session: sess,
-                                active: s.aiMode == AiWorkMode.remotePc &&
-                                    s.activeRemoteSessionId == sess.id,
+                                active: s.activeCloudSessionId == sess.id,
                                 onTap: () {
                                   s.selectAiSession(sess);
                                   Navigator.pop(context);
                                 },
-                              ),
-                            )),
-                      ]),
-                  const SizedBox(height: 16),
-                ],
+                              )),
+                        const SizedBox(height: 16),
+                      ]
+                    : [
+                        _DrawerSectionHeader(
+                          palette: p,
+                          title: '远程电脑工作区',
+                          count: remoteList.length,
+                        ),
+                        const SizedBox(height: 6),
+                        if (remoteByWs.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 18,
+                            ),
+                            child: Text(
+                              '暂未检测到在线电脑会话',
+                              style: TextStyle(color: p.ink3, fontSize: 12.5),
+                            ),
+                          )
+                        else
+                          ...remoteByWs.entries.expand((entry) => [
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                                  child: Row(
+                                    children: [
+                                      const QaFileIcon(
+                                        'folder',
+                                        size: 16,
+                                        isDir: true,
+                                        openDir: true,
+                                      ),
+                                      const SizedBox(width: 7),
+                                      Expanded(
+                                        child: Text(
+                                          entry.key,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: p.ink1,
+                                            fontSize: 12.8,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        '${entry.value.length}',
+                                        style: TextStyle(
+                                          color: p.ink3,
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                ...entry.value.map((sess) => Padding(
+                                      padding: const EdgeInsets.only(left: 10),
+                                      child: _SessionRow(
+                                        palette: p,
+                                        session: sess,
+                                        active:
+                                            s.activeRemoteSessionId == sess.id,
+                                        onTap: () {
+                                          s.selectAiSession(sess);
+                                          Navigator.pop(context);
+                                        },
+                                      ),
+                                    )),
+                              ]),
+                        const SizedBox(height: 16),
+                      ],
               ),
             ),
             // Bottom Account Pill inside Drawer

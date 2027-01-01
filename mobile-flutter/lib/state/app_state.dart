@@ -174,7 +174,7 @@ class AppState extends ChangeNotifier {
   AiChatSession get activeAiSession {
     final targetId = activeSessionId;
     for (final s in aiSessions) {
-      if (s.id == targetId) return s;
+      if (s.id == targetId && s.mode == aiMode) return s;
     }
     if (aiMode == AiWorkMode.remotePc) {
       return AiChatSession(
@@ -187,7 +187,15 @@ class AppState extends ChangeNotifier {
         messages: const [],
       );
     }
-    return aiSessions.first;
+    return AiChatSession(
+      id: 'cloud_empty',
+      title: '云端对话',
+      workspace: '云端工作区',
+      model: selectedModel,
+      timeLabel: '',
+      mode: AiWorkMode.cloud,
+      messages: const [],
+    );
   }
 
   List<AiTurnMessage> get activeAiMessages => activeAiSession.messages;
@@ -232,8 +240,13 @@ class AppState extends ChangeNotifier {
     remoteEditedFiles.clear();
     remoteWorkspaceFiles.clear();
     remoteFilePaths = [];
-    aiSessions.removeWhere((s) => s.mode == AiWorkMode.remotePc);
+    aiSessions.removeWhere(
+      (s) => s.mode == AiWorkMode.remotePc || s.id == 'cloud_1' || s.id == 'cloud_2',
+    );
     activeRemoteSessionId = '';
+    if (activeCloudSessionId == 'cloud_1' || activeCloudSessionId == 'cloud_2') {
+      activeCloudSessionId = '';
+    }
   }
 
   Future<void> setQuickBoxEnabled(bool value) async {
