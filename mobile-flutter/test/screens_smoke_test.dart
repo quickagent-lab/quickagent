@@ -26,12 +26,27 @@ void main() {
   test('HubGameItem & EmuButtons bitmasks match native ABI', () {
     final gba = HubGameItem.fromJson({
       'platform': 'gba',
-      'file': '口袋妖怪-绿宝石.gba',
-      'title': '口袋妖怪-绿宝石',
-      'size': 16777216,
+      'file': 'goldensun.gba',
+      'title': 'goldensun',
+      'size': 8388608,
     });
     expect(gba.isPlayablePhase1, isTrue);
-    expect(gba.cacheKey, 'gba/口袋妖怪-绿宝石.gba');
+    expect(gba.cacheKey, 'gba/goldensun.gba');
+    expect(gba.displayTitle, '黄金太阳：开启的封印');
+    expect(gba.subtitle, 'Golden Sun');
+    expect(gba.matchesQuery('黄金太阳'), isTrue);
+    expect(gba.matchesQuery('golden'), isTrue);
+
+    final poke = HubGameItem.fromJson({
+      'platform': 'gba',
+      'file': 'pokemonemerald.gba',
+      'title': 'pokemonemerald',
+      'size': 16777216,
+    });
+    expect(poke.displayTitle, '宝可梦：绿宝石');
+    expect(poke.matchesQuery('口袋妖怪'), isTrue);
+    expect(poke.matchesQuery('emerald'), isTrue);
+
     expect(EmuSystem.fromPlatform(gba.platform), EmuSystem.gba);
     expect(EmuButtons.a, 1 << 0);
     expect(EmuButtons.r, 1 << 9);

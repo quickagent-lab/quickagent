@@ -229,7 +229,7 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
         builder: (_) => GamePlayerScreen(
           palette: widget.state.palette,
           system: EmuSystem.fromPlatform(item.platform),
-          title: item.title,
+          title: item.displayTitle,
           romPath: romPath,
           biosPath: biosPath,
         ),
@@ -294,7 +294,7 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
     }
     if (mounted) {
       setState(() => _cachedKeys.remove(item.cacheKey));
-      _snack('已清理本地缓存：${item.title}');
+      _snack('已清理本地缓存：${item.displayTitle}');
     }
   }
 
@@ -304,19 +304,13 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
   }
 
   List<HubGameItem> get _filteredGames {
-    final q = _query.trim().toLowerCase();
     return _games.where((g) {
       if (_filter == _GameFilter.gba && g.platform != 'gba') return false;
       if (_filter == _GameFilter.nes && g.platform != 'nes') return false;
       if (_filter == _GameFilter.cached && !_cachedKeys.contains(g.cacheKey)) {
         return false;
       }
-      if (q.isNotEmpty &&
-          !g.title.toLowerCase().contains(q) &&
-          !g.file.toLowerCase().contains(q)) {
-        return false;
-      }
-      return true;
+      return g.matchesQuery(_query);
     }).toList();
   }
 
@@ -422,7 +416,7 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
                           style: TextStyle(color: p.ink1, fontSize: 13.5),
                           decoration: InputDecoration(
                             border: InputBorder.none,
-                            hintText: '搜索云端游戏（如 口袋妖怪、火焰纹章、影子传说…）',
+                            hintText: '搜索中英文游戏名（如 黄金太阳、宝可梦、魂斗罗…）',
                             hintStyle: TextStyle(color: p.ink4, fontSize: 13),
                           ),
                         ),
@@ -693,7 +687,7 @@ class _GameCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      item.title,
+                      item.displayTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -702,7 +696,19 @@ class _GameCard extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    if (item.subtitle != null) ...[
+                      const SizedBox(height: 1.5),
+                      Text(
+                        item.subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: p.ink3,
+                          fontSize: 11.2,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 3.5),
                     Row(
                       children: [
                         Text(
