@@ -227,6 +227,7 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => GamePlayerScreen(
+          state: widget.state,
           palette: widget.state.palette,
           system: EmuSystem.fromPlatform(item.platform),
           title: item.displayTitle,
@@ -272,6 +273,7 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => GamePlayerScreen(
+            state: widget.state,
             palette: widget.state.palette,
             system: isGba ? EmuSystem.gba : EmuSystem.nes,
             title: title,
