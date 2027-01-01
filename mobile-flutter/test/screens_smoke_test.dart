@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quickagent_mobile/main.dart';
+import 'package:quickagent_mobile/models/game_models.dart';
+import 'package:quickagent_mobile/services/emu_engine.dart';
 import 'package:quickagent_mobile/services/hub_client.dart';
 import 'package:quickagent_mobile/widgets/common_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,6 +21,21 @@ void main() {
     expect(avatarAssetForKey('av_owl'), 'assets/avatars/av_owl.png');
     expect(avatarAssetForKey(''), isNull);
     expect(avatarAssetForKey('custom:v1'), isNull);
+  });
+
+  test('HubGameItem & EmuButtons bitmasks match native ABI', () {
+    final gba = HubGameItem.fromJson({
+      'platform': 'gba',
+      'file': '口袋妖怪-绿宝石.gba',
+      'title': '口袋妖怪-绿宝石',
+      'size': 16777216,
+    });
+    expect(gba.isPlayablePhase1, isTrue);
+    expect(gba.cacheKey, 'gba/口袋妖怪-绿宝石.gba');
+    expect(EmuSystem.fromPlatform(gba.platform), EmuSystem.gba);
+    expect(EmuButtons.a, 1 << 0);
+    expect(EmuButtons.r, 1 << 9);
+    expect(EmuButtons.turboB, 1 << 11);
   });
 
   testWidgets('Demo mode renders AI Drawer, all 3 tabs, remote Diff, and borderless Me screen',
@@ -100,5 +117,11 @@ void main() {
 
     await tester.tap(find.text('深松墨'));
     await tester.pumpAndSettle();
+
+    // Open Retro Console from Me screen
+    await tester.scrollUntilVisible(find.text('复古游戏机'), 200);
+    await tester.tap(find.text('复古游戏机'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入本地卡带'), findsOneWidget);
   });
 }

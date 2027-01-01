@@ -6,6 +6,7 @@ import '../state/app_state.dart';
 import '../theme/paper_tone.dart';
 import '../widgets/avatar_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
+import 'retro_console_screen.dart';
 
 /// Tab 2: Me / Settings — Borderless Pure-Paper redesign (zero hard borders, whisper-soft shadows only).
 class MeScreen extends StatelessWidget {
@@ -348,14 +349,14 @@ class MeScreen extends StatelessWidget {
           ),
 
           const SizedBox(height: 18),
-          // Phase 2 Retro Game Console card — borderless floating white shadow card!
+          // Retro Game Console card — NES + GBA Cloud Library & Native 60fps Player
           ShadowPaperCard(
             palette: p,
             radius: 20,
             padding: const EdgeInsets.all(15),
-            onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('复古游戏机已列入二期：将接入 NES / 街机联机大厅与触屏虚拟手柄'),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => RetroConsoleScreen(state: s),
               ),
             ),
             child: Row(
@@ -387,7 +388,7 @@ class MeScreen extends StatelessWidget {
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
-                              '二期规划',
+                              'NES · GBA 云端库',
                               style: TextStyle(
                                 color: p.brandDeep,
                                 fontSize: 10.5,
@@ -399,7 +400,7 @@ class MeScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        'NES / 街机联机大厅与触屏虚拟手柄',
+                        '云端 ROM 即点即下 · 原生 60fps · 多点触控 & 即时存档',
                         style: TextStyle(color: p.ink3, fontSize: 12),
                       ),
                     ],

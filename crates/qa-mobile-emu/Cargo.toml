@@ -1,0 +1,23 @@
+[package]
+name = "qa-mobile-emu"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Lightweight C-ABI NES + GBA native emulator library for QuickAgent Flutter mobile app"
+
+[lib]
+name = "qa_emu"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bincode = "2"
+gba-config = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.11.4" }
+gba-core = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.11.4" }
+jgenesis-common = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.11.4" }
+tetanes-core = "1.0.0"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

@@ -16,7 +16,7 @@ members = [
     "crates/qa-plugin-soulsmod",
     "crates/qa-plugin-ssh",
 ]
-exclude = ["desktop-iced"]
+exclude = ["desktop-iced", "crates/qa-mobile-emu"]
 resolver = "3"
 
 [profile.dev]

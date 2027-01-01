@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../models/game_models.dart';
 import '../models/hub_models.dart';
 
 /// Real QuickAgent Hub v2 HTTP client (mirrors desktop-iced/src/kernel/hub.rs & hub_drive.rs).
@@ -455,6 +456,154 @@ class HubApiClient {
       return (data['nodes'] as List? ?? const [])
           .whereType<Map<String, dynamic>>()
           .toList();
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Lists retro game ROMs hosted on the Hub server's cloud library (`games-library-v1`).
+  Future<HubGamesCatalog> listGames(HubDevice device) async {
+    final client =
+        _buildClient(device.server, timeout: const Duration(seconds: 15));
+    try {
+      final resp = await client
+          .get(
+            _endpointUri('${device.server}/agent/hub/v2/games'),
+            headers: {'Authorization': 'Bearer ${device.token}'},
+          )
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode == 401) {
+        throw const HubUnauthorizedException();
+      }
+      if (resp.statusCode == 404) {
+        throw Exception('服务器尚未启用云端游戏库（games-library-v1）');
+      }
+      final data = _decodeJsonMap(resp);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception(
+          data['error']?.toString() ?? '获取云端游戏库失败（HTTP ${resp.statusCode}）',
+        );
+      }
+      final hasBios = data['has_gba_bios'] == true;
+      final games = (data['games'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(HubGameItem.fromJson)
+          .toList();
+      return HubGamesCatalog(hasGbaBios: hasBios, games: games);
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Downloads a cloud ROM or BIOS file directly to [destPath] with HTTP Range resume.
+  Future<String> downloadGameToFile({
+    required HubDevice device,
+    required String platform,
+    required String file,
+    required String destPath,
+    int expectedSize = 0,
+    void Function(int received, int total, int bytesPerSec)? onProgress,
+  }) async {
+    if (kIsWeb) {
+      throw UnsupportedError('Web 预览不支持下载到本地玩游戏，请在 Android 真机打开');
+    }
+    final destFile = File(destPath);
+    await destFile.parent.create(recursive: true);
+    if (await destFile.exists()) {
+      final len = await destFile.length();
+      if (len > 0 && (expectedSize <= 0 || len == expectedSize)) {
+        onProgress?.call(len, len, 0);
+        return destPath;
+      }
+    }
+
+    final partFile = File('$destPath.qapart');
+    int existingLen = await partFile.exists() ? await partFile.length() : 0;
+
+    final encodedPlat = Uri.encodeComponent(platform);
+    final encodedFile = Uri.encodeComponent(file);
+    final url = '${device.server}/agent/hub/v2/games/$encodedPlat/$encodedFile';
+
+    final client =
+        _buildClient(device.server, timeout: const Duration(seconds: 20));
+    try {
+      final req = http.Request('GET', Uri.parse(url));
+      req.headers['Authorization'] = 'Bearer ${device.token}';
+      if (existingLen > 0) {
+        req.headers['Range'] = 'bytes=$existingLen-';
+      }
+
+      onProgress?.call(existingLen, expectedSize, 0);
+      final resp = await client.send(req);
+
+      if (resp.statusCode == 401) {
+        throw const HubUnauthorizedException();
+      }
+      if (resp.statusCode == 416 && existingLen > 0) {
+        await partFile.delete();
+        return await downloadGameToFile(
+          device: device,
+          platform: platform,
+          file: file,
+          destPath: destPath,
+          expectedSize: expectedSize,
+          onProgress: onProgress,
+        );
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw Exception('下载游戏失败（HTTP ${resp.statusCode}）');
+      }
+
+      final resuming = resp.statusCode == 206 && existingLen > 0;
+      int totalBytes = expectedSize;
+      final contentRange = resp.headers['content-range'];
+      if (resuming && contentRange != null && contentRange.contains('/')) {
+        final parsed = int.tryParse(contentRange.split('/').last.trim());
+        if (parsed != null && parsed > 0) totalBytes = parsed;
+      } else if (resp.contentLength != null && resp.contentLength! > 0) {
+        totalBytes =
+            resuming ? existingLen + resp.contentLength! : resp.contentLength!;
+      }
+
+      int downloaded = resuming ? existingLen : 0;
+      final sink = partFile.openWrite(
+        mode: resuming ? FileMode.append : FileMode.writeOnly,
+      );
+      final sw = Stopwatch()..start();
+      int lastBytes = downloaded;
+      int lastMs = 0;
+
+      try {
+        await for (final chunk in resp.stream) {
+          sink.add(chunk);
+          downloaded += chunk.length;
+          final nowMs = sw.elapsedMilliseconds;
+          if (nowMs - lastMs >= 120 ||
+              (totalBytes > 0 && downloaded >= totalBytes)) {
+            final dt = (nowMs - lastMs).clamp(1, 60000);
+            final bps = ((downloaded - lastBytes) * 1000 / dt).round();
+            lastMs = nowMs;
+            lastBytes = downloaded;
+            onProgress?.call(
+              downloaded,
+              totalBytes > 0 ? totalBytes : downloaded,
+              bps,
+            );
+          }
+        }
+        await sink.flush();
+        await sink.close();
+      } catch (e) {
+        await sink.close();
+        rethrow;
+      }
+
+      if (await destFile.exists()) {
+        await destFile.delete();
+      }
+      await partFile.rename(destPath);
+      onProgress?.call(downloaded, downloaded, 0);
+      return destPath;
     } finally {
       client.close();
     }

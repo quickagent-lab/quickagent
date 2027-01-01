@@ -41,6 +41,7 @@ mod avatars;
 mod contacts;
 mod drive;
 mod file_relay;
+mod games;
 mod gdrive;
 mod groups;
 mod media;
@@ -63,6 +64,7 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
     let security = security::HubSecurity::new(config.clone());
     let invite_required = security.invite_required();
     let blobs = media::BlobStore::beside_db(path);
+    let games_lib = games::GamesLibrary::from_db_path(path);
     let max_attachment_bytes = blobs.max_attachment_bytes();
     let storage_backend = blobs.backend_name();
     let file_relays = file_relay::FileRelayHub::default();
@@ -115,7 +117,8 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
                         "voice-msg-v1",
                         "room-drive-v1",
                         "drive-chunked-v1",
-                        "remote-control-v1"
+                        "remote-control-v1",
+                        "games-library-v1"
                     ],
                 }))
             }),
@@ -181,6 +184,8 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/drive/uploads/init", post(drive::init_upload))
         .route("/drive/uploads/{upload_id}", get(drive::upload_status))
         .route("/drive/files/{node_id}", get(drive::download_file))
+        .route("/games", get(games::list_games))
+        .route("/games/{platform}/{file}", get(games::download_game))
         .route("/sync", post(sync))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .merge(upload_route)
@@ -193,6 +198,7 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .layer(axum::Extension(voice::Calls::default()))
         .layer(axum::Extension(session_relay::ShareHub::default()))
         .layer(axum::Extension(remote_nodes::RemoteNodeHub::default()))
+        .layer(axum::Extension(games_lib))
         .layer(axum::Extension(security))
         .layer(axum::middleware::from_fn(security::security_headers))
         .with_state(Arc::new(Mutex::new(conn)));
