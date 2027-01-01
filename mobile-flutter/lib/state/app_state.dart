@@ -519,11 +519,15 @@ class AppState extends ChangeNotifier {
     }
     _lastRemoteFingerprint = fingerprint;
 
-    // Extract real live task plan
-    final structuredPlan = _parseStructuredPlan(rawPlan);
-    remotePlanSteps = structuredPlan.isNotEmpty
-        ? structuredPlan
-        : _extractPlanFromBlocks(rawBlocks);
+    // Extract real live task plan (empty when desktop is on a fresh empty chat)
+    if (rawBlocks.isEmpty) {
+      remotePlanSteps = [];
+    } else {
+      final structuredPlan = _parseStructuredPlan(rawPlan);
+      remotePlanSteps = structuredPlan.isNotEmpty
+          ? structuredPlan
+          : _extractPlanFromBlocks(rawBlocks);
+    }
 
     PendingCommandApproval? approval;
     if (rawApproval is Map<String, dynamic> &&
@@ -609,11 +613,7 @@ class AppState extends ChangeNotifier {
           messages: isCur ? liveMsgs : (_cachedRemoteMsgs[tid] ?? []),
         ));
       }
-      activeRemoteSessionId = activeTid.isNotEmpty
-          ? activeTid
-          : (aiSessions.any((s) => s.mode == AiWorkMode.remotePc)
-              ? aiSessions.firstWhere((s) => s.mode == AiWorkMode.remotePc).id
-              : '');
+      activeRemoteSessionId = activeTid;
     } else {
       const fallbackId = 'remote_live_main';
       aiSessions.add(AiChatSession(
@@ -805,6 +805,28 @@ class AppState extends ChangeNotifier {
       activeCloudSessionId = id;
     } else {
       activeRemoteSessionId = id;
+      remotePlanSteps = [];
+      remoteSwitching = false;
+      _lastRemoteFingerprint = '';
+      if (remoteControlLive && device != null) {
+        _pendingSwitchTaskId = '';
+        _pendingSwitchUntil = DateTime.now().add(const Duration(seconds: 8));
+        hubApi
+            .sendRemoteCommand(
+              device!,
+              nodeId: activeDesktop.id,
+              kind: 'new_session',
+            )
+            .whenComplete(() {
+          for (final ms in const [300, 800, 1600]) {
+            Future<void>.delayed(Duration(milliseconds: ms), () {
+              if (_pendingSwitchTaskId == '') {
+                syncRemoteNodesNow();
+              }
+            });
+          }
+        });
+      }
     }
     notifyListeners();
   }

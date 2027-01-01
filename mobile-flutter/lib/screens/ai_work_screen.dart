@@ -658,8 +658,8 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                     : _buildTurnsList(s, p, msgs),
           ),
 
-          // Live expandable Task Plan Bar (from real desktop plan_set/plan_update or demo)
-          if (isRemote && s.remotePlanSteps.isNotEmpty)
+          // Live expandable Task Plan Bar (hidden on empty new chats)
+          if (isRemote && s.remotePlanSteps.isNotEmpty && msgs.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
               child: _LiveTaskPlanBar(
