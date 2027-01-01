@@ -514,22 +514,29 @@ class _CleanMenuTile extends StatelessWidget {
             children: [
               QaAssetIcon(iconPath, size: 22),
               const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    color: palette.ink1,
-                    fontSize: 13.8,
-                    fontWeight: FontWeight.w500,
-                  ),
+              Text(
+                title,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  color: palette.ink1,
+                  fontSize: 13.8,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
-              Text(
-                trailing,
-                style: TextStyle(
-                  color: trailingColor ?? palette.ink3,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  trailing,
+                  maxLines: 1,
+                  softWrap: false,
+                  textAlign: TextAlign.right,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: trailingColor ?? palette.ink3,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
               const SizedBox(width: 4),
