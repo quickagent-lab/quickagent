@@ -120,6 +120,7 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
                         "drive-chunked-v1",
                         "remote-control-v1",
                         "games-library-v1",
+                        "games-covers-v1",
                         "games-netplay-v1",
                         "groups-manage-v1"
                     ],
@@ -199,6 +200,7 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/drive/files/{node_id}", get(drive::download_file))
         .route("/games", get(games::list_games))
         .route("/games/{platform}/{file}", get(games::download_game))
+        .route("/games/{platform}/{file}/cover", get(games::download_cover))
         .route("/netplay/rooms", post(netplay::create_room))
         .route("/netplay/rooms/{room_id}/ws", get(netplay::connect_ws))
         .route("/sync", post(sync))

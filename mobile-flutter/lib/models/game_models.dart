@@ -6,12 +6,14 @@ class HubGameItem {
   final String file;
   final String title;
   final int size;
+  final bool hasCover;
 
   const HubGameItem({
     required this.platform,
     required this.file,
     required this.title,
     required this.size,
+    this.hasCover = false,
   });
 
   String get cacheKey => '$platform/$file';
@@ -51,6 +53,7 @@ class HubGameItem {
         file: (j['file'] ?? '').toString(),
         title: (j['title'] ?? j['file'] ?? '').toString(),
         size: (j['size'] as num?)?.toInt() ?? 0,
+        hasCover: j['has_cover'] == true,
       );
 }
 

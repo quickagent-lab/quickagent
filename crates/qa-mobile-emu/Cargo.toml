@@ -17,6 +17,10 @@ jgenesis-common = { git = "https://github.com/jsgroth/jgenesis.git", tag = "v0.1
 tetanes-core = "1.0.0"
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 
+[dev-dependencies]
+crc32fast = "1.5"
+flate2 = "1.1"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

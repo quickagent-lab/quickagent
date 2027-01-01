@@ -41,6 +41,11 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
   List<HubGameItem> _games = [];
   final Set<String> _cachedKeys = {};
   final Map<String, _DownloadState> _downloading = {};
+  final Map<String, Uint8List?> _coverCache = {};
+  final Set<String> _coverRequested = {};
+  final List<HubGameItem> _coverQueue = [];
+  int _activeCoverFetches = 0;
+  static const int _maxCoverFetches = 6;
   _GameFilter _filter = _GameFilter.all;
   String _query = '';
   String? _romsRootDir;
@@ -74,6 +79,70 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
   String _localRomPath(String root, String platform, String file) {
     final safe = file.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     return '$root${Platform.pathSeparator}$platform${Platform.pathSeparator}$safe';
+  }
+
+  String _localCoverPath(String root, String platform, String file) {
+    final safe = file.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    return '$root${Platform.pathSeparator}covers${Platform.pathSeparator}$platform${Platform.pathSeparator}$safe.png';
+  }
+
+  void _ensureCoverRequested(HubGameItem item) {
+    if (!item.hasCover) return;
+    final key = item.cacheKey;
+    if (_coverCache.containsKey(key) || _coverRequested.contains(key)) return;
+    _coverRequested.add(key);
+    _coverQueue.add(item);
+    _pumpCoverQueue();
+  }
+
+  void _pumpCoverQueue() {
+    while (_activeCoverFetches < _maxCoverFetches && _coverQueue.isNotEmpty) {
+      final item = _coverQueue.removeAt(0);
+      _activeCoverFetches++;
+      _loadSingleCover(item).whenComplete(() {
+        _activeCoverFetches--;
+        if (mounted) _pumpCoverQueue();
+      });
+    }
+  }
+
+  Future<void> _loadSingleCover(HubGameItem item) async {
+    final key = item.cacheKey;
+    final root = await _ensureRomsRoot();
+    if (!kIsWeb && root != null) {
+      try {
+        final f = File(_localCoverPath(root, item.platform, item.file));
+        if (await f.exists() && await f.length() > 0) {
+          final bytes = await f.readAsBytes();
+          if (mounted) {
+            setState(() => _coverCache[key] = bytes);
+          }
+          return;
+        }
+      } catch (_) {}
+    }
+
+    final dev = widget.state.device;
+    if (dev == null) return;
+    final bytes = await widget.state.hubApi.fetchGameCover(
+      dev,
+      platform: item.platform,
+      file: item.file,
+    );
+    if (bytes != null && bytes.isNotEmpty) {
+      if (!kIsWeb && root != null) {
+        try {
+          final f = File(_localCoverPath(root, item.platform, item.file));
+          await f.parent.create(recursive: true);
+          await f.writeAsBytes(bytes, flush: false);
+        } catch (_) {}
+      }
+      if (mounted) {
+        setState(() => _coverCache[key] = bytes);
+      }
+    } else if (mounted) {
+      _coverCache[key] = null;
+    }
   }
 
   String _localBiosPath(String root) =>
@@ -743,20 +812,27 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
                             : RefreshIndicator(
                                 color: p.brand,
                                 onRefresh: _initAndLoad,
-                                child: ListView.separated(
+                                child: GridView.builder(
                                   padding:
-                                      const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                                      const EdgeInsets.fromLTRB(14, 4, 14, 24),
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 2,
+                                    crossAxisSpacing: 12,
+                                    mainAxisSpacing: 12,
+                                    childAspectRatio: 0.96,
+                                  ),
                                   itemCount: filtered.length,
-                                  separatorBuilder: (_, __) =>
-                                      const SizedBox(height: 10),
                                   itemBuilder: (ctx, i) {
                                     final item = filtered[i];
+                                    _ensureCoverRequested(item);
                                     final cached =
                                         _cachedKeys.contains(item.cacheKey);
                                     final dl = _downloading[item.cacheKey];
                                     return _GameCard(
                                       palette: p,
                                       item: item,
+                                      coverBytes: _coverCache[item.cacheKey],
                                       cached: cached,
                                       downloading: dl,
                                       sizeText: _fmtSize(item.size),
@@ -822,6 +898,7 @@ class _FilterChip extends StatelessWidget {
 class _GameCard extends StatelessWidget {
   final PaperPalette palette;
   final HubGameItem item;
+  final Uint8List? coverBytes;
   final bool cached;
   final _DownloadState? downloading;
   final String sizeText;
@@ -831,6 +908,7 @@ class _GameCard extends StatelessWidget {
   const _GameCard({
     required this.palette,
     required this.item,
+    required this.coverBytes,
     required this.cached,
     required this.downloading,
     required this.sizeText,
@@ -842,153 +920,281 @@ class _GameCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = palette;
     final isGba = item.platform == 'gba';
-    final badgeBg = isGba ? p.ochreSoft : p.coralSoft;
-    final badgeFg = isGba ? p.ochre : p.coral;
+    final badgeBg = isGba
+        ? const Color(0xFF4F46E5).withValues(alpha: 0.88)
+        : const Color(0xFFE11D48).withValues(alpha: 0.88);
 
-    return ShadowPaperCard(
-      palette: p,
-      radius: 18,
-      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              // Platform emblem
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: badgeBg,
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  isGba ? 'GBA' : 'NES',
-                  style: TextStyle(
-                    color: badgeFg,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.4,
+    return GestureDetector(
+      onLongPress: onDeleteCache == null
+          ? null
+          : () async {
+              final yes = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  backgroundColor: p.bgPaper,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
                   ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.displayTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: p.ink1,
-                        fontSize: 14.2,
-                        fontWeight: FontWeight.w700,
-                      ),
+                  title: Text(
+                    '清除本地缓存？',
+                    style: TextStyle(
+                      color: p.ink1,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
                     ),
-                    if (item.subtitle != null) ...[
-                      const SizedBox(height: 1.5),
-                      Text(
-                        item.subtitle!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                  ),
+                  content: Text(
+                    '将删除手机已下载的《${item.displayTitle}》（云端仍保留，随时可重下）。',
+                    style: TextStyle(color: p.ink2, fontSize: 13),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: Text('取消', style: TextStyle(color: p.ink3)),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(
+                        '删除缓存',
                         style: TextStyle(
-                          color: p.ink3,
-                          fontSize: 11.2,
+                          color: p.coral,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                    ],
-                    const SizedBox(height: 3.5),
-                    Row(
-                      children: [
-                        Text(
-                          sizeText,
-                          style: TextStyle(
-                            color: p.ink3,
-                            fontSize: 11.5,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        if (cached)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 1.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: p.brandMist,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '已缓存 · 秒开',
-                              style: TextStyle(
-                                color: p.brandDeep,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          )
-                        else if (downloading != null)
-                          Text(
-                            '正在下载 ${(downloading!.progress * 100).toStringAsFixed(0)}%'
-                            '${downloading!.bytesPerSec > 0 ? ' · ${(downloading!.bytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s' : ''}',
-                            style: TextStyle(
-                              color: p.brandDeep,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          )
-                        else
-                          Text(
-                            '云端 · 点击下载并开玩',
-                            style: TextStyle(color: p.ink4, fontSize: 11),
-                          ),
-                      ],
                     ),
                   ],
                 ),
-              ),
-              if (onDeleteCache != null)
-                IconButton(
-                  tooltip: '清除本地缓存',
-                  onPressed: onDeleteCache,
-                  icon: Icon(Icons.delete_outline_rounded,
-                      size: 19, color: p.ink4),
+              );
+              if (yes == true) onDeleteCache?.call();
+            },
+      child: Container(
+        decoration: BoxDecoration(
+          color: p.bgPaper,
+          borderRadius: BorderRadius.circular(18),
+          boxShadow: p.cardShadow,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Top crisp pixel-art title screenshot cover
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Container(
+                        color: const Color(0xFF111622),
+                        child: coverBytes != null
+                            ? Image.memory(
+                                coverBytes!,
+                                fit: BoxFit.cover,
+                                filterQuality: FilterQuality.none,
+                                gaplessPlayback: true,
+                              )
+                            : Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.sports_esports_rounded,
+                                      size: 28,
+                                      color: Colors.white.withValues(alpha: 0.22),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      isGba ? 'GBA' : 'NES',
+                                      style: TextStyle(
+                                        color: Colors.white.withValues(alpha: 0.32),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 1.2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                      ),
+                      // Subtle bottom gradient scrim for clean visual transition
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 22,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.transparent,
+                                Colors.black.withValues(alpha: 0.35),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Top-left platform badge
+                      Positioned(
+                        top: 7,
+                        left: 7,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: badgeBg,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            isGba ? 'GBA' : 'NES',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 9.8,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Top-right cached / downloading badge
+                      if (downloading != null)
+                        Positioned(
+                          top: 7,
+                          right: 7,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${(downloading!.progress * 100).toStringAsFixed(0)}%',
+                              style: const TextStyle(
+                                color: Color(0xFF34D399),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        )
+                      else if (cached)
+                        Positioned(
+                          top: 7,
+                          right: 7,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF059669).withValues(alpha: 0.90),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.play_arrow_rounded,
+                                  size: 11,
+                                  color: Colors.white,
+                                ),
+                                SizedBox(width: 1),
+                                Text(
+                                  '秒开',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 9.8,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      // Download progress bar pinned at bottom of cover
+                      if (downloading != null)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: LinearProgressIndicator(
+                            value: downloading!.progress > 0
+                                ? downloading!.progress
+                                : null,
+                            minHeight: 3.5,
+                            backgroundColor: Colors.black.withValues(alpha: 0.4),
+                            valueColor: AlwaysStoppedAnimation<Color>(p.brand),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: cached ? p.brandMist : p.bgTint,
-                  shape: BoxShape.circle,
+                // Clean Pure-Paper title & metadata footer
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: p.ink1,
+                          fontSize: 13.2,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.subtitle ?? sizeText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: p.ink3,
+                                fontSize: 10.8,
+                              ),
+                            ),
+                          ),
+                          if (item.subtitle != null) ...[
+                            const SizedBox(width: 4),
+                            Text(
+                              sizeText,
+                              style: TextStyle(
+                                color: p.ink4,
+                                fontSize: 10,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ] else
+                            Icon(
+                              cached
+                                  ? Icons.check_circle_rounded
+                                  : Icons.cloud_download_outlined,
+                              size: 13,
+                              color: cached ? p.brand : p.ink4,
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-                child: Icon(
-                  cached
-                      ? Icons.play_arrow_rounded
-                      : Icons.cloud_download_outlined,
-                  size: 19,
-                  color: cached ? p.brandDeep : p.ink2,
-                ),
-              ),
-            ],
-          ),
-          if (downloading != null) ...[
-            const SizedBox(height: 9),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: downloading!.progress > 0 ? downloading!.progress : null,
-                minHeight: 4.5,
-                backgroundColor: p.bgTint,
-                valueColor: AlwaysStoppedAnimation<Color>(p.brand),
-              ),
+              ],
             ),
-          ],
-        ],
+          ),
+        ),
       ),
     );
   }

@@ -676,6 +676,36 @@ class HubApiClient {
     }
   }
 
+  /// Fetches the PNG title-screen cover screenshot for a cloud ROM (`games-covers-v1`).
+  Future<Uint8List?> fetchGameCover(
+    HubDevice device, {
+    required String platform,
+    required String file,
+  }) async {
+    final encodedPlat = Uri.encodeComponent(platform);
+    final encodedFile = Uri.encodeComponent(file);
+    final target =
+        '${device.server}/agent/hub/v2/games/$encodedPlat/$encodedFile/cover';
+    final client =
+        _buildClient(device.server, timeout: const Duration(seconds: 10));
+    try {
+      final resp = await client
+          .get(
+            _endpointUri(target),
+            headers: {'Authorization': 'Bearer ${device.token}'},
+          )
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+        return resp.bodyBytes;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
   /// Downloads a cloud ROM or BIOS file directly to [destPath] with HTTP Range resume.
   Future<String> downloadGameToFile({
     required HubDevice device,

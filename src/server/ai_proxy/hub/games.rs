@@ -131,12 +131,15 @@ pub(super) async fn list_games(
                 })
                 .collect();
             items.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+            let cover_dir = root.join("covers").join(platform);
             for (file, size) in items {
+                let has_cover = cover_dir.join(format!("{file}.png")).is_file();
                 games.push(json!({
                     "platform": platform,
                     "file": file,
                     "title": display_title_from_filename(&file),
                     "size": size,
+                    "has_cover": has_cover,
                 }));
             }
         }
@@ -172,6 +175,54 @@ fn parse_byte_range(raw: &str, total: u64) -> Option<(u64, u64)> {
         return None;
     }
     Some((start, end))
+}
+
+fn safe_cover_path(root: &Path, platform: &str, file: &str) -> std::result::Result<PathBuf, &'static str> {
+    if !matches!(platform, "nes" | "gba" | "arcade") {
+        return Err("不支持的游戏平台");
+    }
+    if file.is_empty()
+        || file.len() > 240
+        || file.contains('/')
+        || file.contains('\\')
+        || file.contains('\0')
+        || file == "."
+        || file == ".."
+        || file.contains("..")
+    {
+        return Err("非法文件名");
+    }
+    let cover_dir = root.join("covers").join(platform);
+    let cand = cover_dir.join(format!("{file}.png"));
+    let canon_dir = std::fs::canonicalize(&cover_dir).map_err(|_| "封面目录不存在")?;
+    let canon_file = std::fs::canonicalize(&cand).map_err(|_| "游戏封面不存在")?;
+    let clean_dir = crate::tools::file_edit::strip_verbatim_prefix(&canon_dir);
+    let clean_file = crate::tools::file_edit::strip_verbatim_prefix(&canon_file);
+    if !clean_file.starts_with(&clean_dir) || !clean_file.is_file() {
+        return Err("封面路径越界");
+    }
+    Ok(clean_file)
+}
+
+pub(super) async fn download_cover(
+    State(db): State<Store>,
+    Extension(lib): Extension<GamesLibrary>,
+    headers: HeaderMap,
+    AxumPath((platform, file)): AxumPath<(String, String)>,
+) -> Result<Response> {
+    let _me = authenticate(db, headers).await?;
+    let path = safe_cover_path(lib.root(), &platform, &file)
+        .map_err(|msg| error(StatusCode::NOT_FOUND, msg))?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| error(StatusCode::NOT_FOUND, "无法读取游戏封面"))?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/png")
+        .header(header::CACHE_CONTROL, "private, max-age=604800")
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .body(Body::from(bytes))
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "构建封面响应失败"))
 }
 
 pub(super) async fn download_game(
