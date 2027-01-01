@@ -850,7 +850,7 @@ class _HubScreenState extends State<HubScreen> {
                         radius: 18,
                         padding: const EdgeInsets.all(13),
                         onTap: () {
-                          if (s.device == null) {
+                          if (!gameInvite.isDesktopDirect && s.device == null) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
                                 content: Text('请先登录 122 Hub 服务器再加入 2P 联机'),
@@ -869,11 +869,20 @@ class _HubScreenState extends State<HubScreen> {
                                       palette: p,
                                       resumeActive: true,
                                     )
-                                  : GamePlayerScreen(
-                                      state: s,
-                                      palette: p,
-                                      joinInvite: gameInvite,
-                                    ),
+                                  : gameInvite.isDesktopDirect
+                                      ? GamePlayerScreen(
+                                          state: s,
+                                          palette: p,
+                                          joinDirectDesktop: (
+                                            hostAddr: gameInvite.directAddr!,
+                                            pin: gameInvite.directPin ?? '',
+                                          ),
+                                        )
+                                      : GamePlayerScreen(
+                                          state: s,
+                                          palette: p,
+                                          joinInvite: gameInvite,
+                                        ),
                             ),
                           );
                         },
@@ -906,7 +915,9 @@ class _HubScreenState extends State<HubScreen> {
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          '${gameInvite.hostName} 邀请你 2P 双打联机',
+                                          gameInvite.isDesktopDirect
+                                              ? '${gameInvite.hostName} · 电脑局域网 2P 房'
+                                              : '${gameInvite.hostName} 邀请你 2P 双打联机',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(

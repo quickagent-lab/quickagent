@@ -1467,6 +1467,7 @@ impl QuickAgentApp {
                                 players: 1,
                                 cover_id: "demo_cover_1".into(),
                                 note: "2P 空位，点卡片直接开打！".into(),
+                                relay_room_id: String::new(),
                             };
                             let inv_text = crate::views::hub_nes_overlay::format_game_invite_text(&inv);
                             self.hub.device = Some(HubDevice {

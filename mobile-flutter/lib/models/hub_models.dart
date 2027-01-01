@@ -320,19 +320,26 @@ class HubAttachmentMeta {
 }
 
 const String kGameInvitePrefix = 'QA_GAME_INVITE::';
+const String kDesktopGameInviteMarker = '[QA_GAME_INVITE_V1]';
 
 class HubGameInvite {
   final String roomId;
   final String system;
   final String title;
   final String hostName;
+  final String? directAddr;
+  final String? directPin;
 
   const HubGameInvite({
     required this.roomId,
     required this.system,
     required this.title,
     required this.hostName,
+    this.directAddr,
+    this.directPin,
   });
+
+  bool get isDesktopDirect => directAddr != null && directAddr!.isNotEmpty;
 
   String encodeMessageText() =>
       '$kGameInvitePrefix${jsonEncode({
@@ -343,22 +350,46 @@ class HubGameInvite {
       })}';
 
   static HubGameInvite? tryParse(String text) {
-    if (!text.startsWith(kGameInvitePrefix)) return null;
-    try {
-      final raw = text.substring(kGameInvitePrefix.length).trim();
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return null;
-      final roomId = (decoded['room_id'] ?? '').toString().trim();
-      if (roomId.isEmpty) return null;
-      return HubGameInvite(
-        roomId: roomId,
-        system: (decoded['system'] ?? 'nes').toString().toLowerCase(),
-        title: (decoded['title'] ?? '复古游戏联机').toString(),
-        hostName: (decoded['host'] ?? '房主').toString(),
-      );
-    } catch (_) {
-      return null;
+    final trimmed = text.trim();
+    if (trimmed.startsWith(kGameInvitePrefix)) {
+      try {
+        final raw = trimmed.substring(kGameInvitePrefix.length).trim();
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<String, dynamic>) return null;
+        final roomId = (decoded['room_id'] ?? '').toString().trim();
+        if (roomId.isEmpty) return null;
+        return HubGameInvite(
+          roomId: roomId,
+          system: (decoded['system'] ?? 'nes').toString().toLowerCase(),
+          title: (decoded['title'] ?? '复古游戏联机').toString(),
+          hostName: (decoded['host'] ?? '房主').toString(),
+        );
+      } catch (_) {
+        return null;
+      }
     }
+    final markerIdx = trimmed.indexOf(kDesktopGameInviteMarker);
+    if (markerIdx >= 0) {
+      try {
+        final raw =
+            trimmed.substring(markerIdx + kDesktopGameInviteMarker.length).trim();
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<String, dynamic>) return null;
+        final addr = (decoded['addr'] ?? '').toString().trim();
+        if (addr.isEmpty) return null;
+        return HubGameInvite(
+          roomId: addr,
+          system: (decoded['system'] ?? 'nes').toString().toLowerCase(),
+          title: (decoded['title'] ?? '复古游戏联机').toString(),
+          hostName: (decoded['host'] ?? '电脑房主').toString(),
+          directAddr: addr,
+          directPin: (decoded['pin'] ?? '').toString(),
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
   }
 }
 

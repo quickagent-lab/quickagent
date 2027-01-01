@@ -408,6 +408,7 @@ impl QuickAgentApp {
             players,
             cover_id: String::new(),
             note,
+            relay_room_id: String::new(),
         };
         let invite_json = serde_json::to_string(&invite).unwrap_or_default();
 
@@ -477,6 +478,7 @@ mod tests {
             players: 1,
             cover_id: "att_abc123".into(),
             note: "速来开黑！".into(),
+            relay_room_id: String::new(),
         };
         let encoded = format_game_invite_text(&inv);
         assert!(encoded.contains("双截龙 2"));
@@ -498,6 +500,19 @@ mod tests {
         assert_eq!(
             game_invite_snippet(&mail, 20).as_deref(),
             Some("[联机邀请] 双截龙 2")
+        );
+
+        // Mobile Hub relay invite card compatibility (`QA_GAME_INVITE::`)
+        let mobile_mail = HubMail {
+            text: r#"QA_GAME_INVITE::{"room_id":"np_3eZP9pz9k1E","system":"nes","title":"松鼠大作战 2 (简)","host":"梁辰"}"#.into(),
+            ..mail
+        };
+        let parsed_mobile = parse_game_invite(&mobile_mail).expect("parse mobile invite");
+        assert_eq!(parsed_mobile.title, "松鼠大作战 2 (简)");
+        assert_eq!(parsed_mobile.relay_room_id, "np_3eZP9pz9k1E");
+        assert_eq!(
+            game_invite_snippet(&mobile_mail, 20).as_deref(),
+            Some("[联机邀请] 松鼠大作战 2 (简)")
         );
     }
 

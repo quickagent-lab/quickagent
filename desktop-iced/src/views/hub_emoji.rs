@@ -125,10 +125,16 @@ pub fn render_selectable_emoji_text<'a>(
     if spans.is_empty() {
         spans.push(OwnedTextSpan::new(String::new(), color, ui_font()));
     }
+    // `selectable_rich_text` expects absolute pixel line height; convert relative multipliers (e.g. 1.56).
+    let abs_line_height = if line_height < 4.0 {
+        (size * line_height).max(size + 2.0)
+    } else {
+        line_height
+    };
     selectable_rich_text(
         spans,
         size,
-        line_height,
+        abs_line_height,
         max_width,
         ui_font(),
         color,

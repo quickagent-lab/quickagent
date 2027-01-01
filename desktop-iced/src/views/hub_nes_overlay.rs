@@ -31,6 +31,7 @@ use iced::{
 use serde::{Deserialize, Serialize};
 
 pub const GAME_INVITE_MARKER: &str = "[QA_GAME_INVITE_V1]";
+pub const MOBILE_GAME_INVITE_PREFIX: &str = "QA_GAME_INVITE::";
 
 fn default_two() -> u8 {
     2
@@ -56,6 +57,8 @@ pub struct HubGameInvite {
     pub cover_id: String,
     #[serde(default)]
     pub note: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub relay_room_id: String,
 }
 
 pub fn format_game_invite_text(invite: &HubGameInvite) -> String {
@@ -70,8 +73,47 @@ pub fn parse_game_invite(mail: &HubMail) -> Option<HubGameInvite> {
     if mail.kind != "text" {
         return None;
     }
-    let (_, raw_json) = mail.text.split_once(GAME_INVITE_MARKER)?;
-    serde_json::from_str::<HubGameInvite>(raw_json.trim()).ok()
+    if let Some((_, raw_json)) = mail.text.split_once(GAME_INVITE_MARKER) {
+        if let Ok(inv) = serde_json::from_str::<HubGameInvite>(raw_json.trim()) {
+            return Some(inv);
+        }
+    }
+    if let Some(raw_json) = mail.text.trim().strip_prefix(MOBILE_GAME_INVITE_PREFIX) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw_json.trim()) {
+            let room_id = v["room_id"].as_str().unwrap_or("").trim().to_owned();
+            if !room_id.is_empty() {
+                let title = v["title"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("复古游戏联机")
+                    .to_owned();
+                let system = v["system"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("nes")
+                    .to_lowercase();
+                let host = v["host"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&mail.sender)
+                    .to_owned();
+                return Some(HubGameInvite {
+                    v: 1,
+                    system,
+                    title,
+                    addr: String::new(),
+                    pin: String::new(),
+                    host,
+                    max_players: 2,
+                    players: 1,
+                    cover_id: String::new(),
+                    note: "手机端 Hub 中继 2P 房 · 手机点卡片直接加入".to_owned(),
+                    relay_room_id: room_id,
+                });
+            }
+        }
+    }
+    None
 }
 
 pub fn game_invite_snippet(mail: &HubMail, max_graphemes: usize) -> Option<String> {
@@ -237,7 +279,10 @@ pub fn view_game_invite_card<'a>(
             ..Default::default()
         });
 
-    let pin_tag = if inv.pin.trim().is_empty() {
+    let is_mobile_relay = !inv.relay_room_id.is_empty();
+    let pin_tag = if is_mobile_relay {
+        "手机 Hub 2P 房"
+    } else if inv.pin.trim().is_empty() {
         "直连免密"
     } else {
         "已自动带入暗号"
@@ -252,44 +297,70 @@ pub fn view_game_invite_card<'a>(
         truncate_graphemes(inv.note.trim(), 28)
     };
 
-    let join_btn = button(
-        row![
-            ui_icon(UiIcon::ArrowRight, 12.0, Color::WHITE),
-            text("立即加入联机")
+    let join_btn: Element<'a, Message> = if is_mobile_relay {
+        button(
+            row![
+                ui_icon(UiIcon::Copy, 12.0, brand_deep),
+                text(format!("手机点卡 2P · 房号 {}", truncate_graphemes(&inv.relay_room_id, 12)))
+                    .size(11.4)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 9.0.into()))
+        .on_press(Message::Hub(A::GroupCopyCode(inv.relay_room_id.clone())))
+        .into()
+    } else {
+        button(
+            row![
+                ui_icon(UiIcon::ArrowRight, 12.0, Color::WHITE),
+                text("立即加入联机")
+                    .size(12.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(Color::WHITE),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .style(flat_button(brand, brand_deep, Color::WHITE, 9.0.into()))
+        .on_press(Message::Hub(A::NesJoinInvite {
+            addr: inv.addr.clone(),
+            pin: inv.pin.clone(),
+            title: inv.title.clone(),
+            spectate: false,
+        }))
+        .into()
+    };
+
+    let watch_bg = if dark { p.bg_tint_solid } else { p.bg_tint_hover };
+    let watch_btn: Element<'a, Message> = if is_mobile_relay {
+        space::horizontal().width(0).into()
+    } else {
+        button(
+            text("围观")
                 .size(12.0)
                 .font(semibold_font())
                 .shaping(text::Shaping::Advanced)
-                .color(Color::WHITE),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([7, 10])
-    .style(flat_button(brand, brand_deep, Color::WHITE, 9.0.into()))
-    .on_press(Message::Hub(A::NesJoinInvite {
-        addr: inv.addr.clone(),
-        pin: inv.pin.clone(),
-        title: inv.title.clone(),
-        spectate: false,
-    }));
-
-    let watch_bg = if dark { p.bg_tint_solid } else { p.bg_tint_hover };
-    let watch_btn = button(
-        text("围观")
-            .size(12.0)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink2),
-    )
-    .padding([7, 11])
-    .style(flat_button(watch_bg, p.bg_tint_solid, ink1, 9.0.into()))
-    .on_press(Message::Hub(A::NesJoinInvite {
-        addr: inv.addr.clone(),
-        pin: inv.pin.clone(),
-        title: inv.title.clone(),
-        spectate: true,
-    }));
+                .color(ink2),
+        )
+        .padding([7, 11])
+        .style(flat_button(watch_bg, p.bg_tint_solid, ink1, 9.0.into()))
+        .on_press(Message::Hub(A::NesJoinInvite {
+            addr: inv.addr.clone(),
+            pin: inv.pin.clone(),
+            title: inv.title.clone(),
+            spectate: true,
+        }))
+        .into()
+    };
 
     let body = container(
         column![
