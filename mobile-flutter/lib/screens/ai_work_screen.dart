@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../models/ai_models.dart';
 import '../state/app_state.dart';
@@ -60,6 +63,65 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
         );
       }
     });
+  }
+
+  Future<void> _openInlineLink(String text, String? href) async {
+    final target = (href ?? '').trim();
+    if (target.isEmpty) return;
+    final s = widget.state;
+    if (target.startsWith('http://') || target.startsWith('https://')) {
+      Clipboard.setData(ClipboardData(text: target));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已复制链接：$target')),
+      );
+      return;
+    }
+    if (s.remoteControlLive && s.hasOnlineDesktop) {
+      if (target.endsWith('/')) {
+        _openRemoteCode(initialTab: 1);
+        return;
+      }
+      final content = await s.loadRealRemoteFileContent(target);
+      if (!mounted) return;
+      if (content == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('无法读取远程文件：$target')),
+        );
+        return;
+      }
+      final lower = target.toLowerCase();
+      final isMd = lower.endsWith('.md') || lower.endsWith('.markdown');
+      final body =
+          isMd ? content : '```${_langForPath(target)}\n$content\n```';
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MarkdownReaderScreen(
+            state: s,
+            title: text.isNotEmpty ? '$text · $target' : target,
+            markdown: body,
+          ),
+        ),
+      );
+    }
+  }
+
+  String _langForPath(String path) {
+    final dot = path.lastIndexOf('.');
+    if (dot < 0) return '';
+    return switch (path.substring(dot + 1).toLowerCase()) {
+      'rs' => 'rust',
+      'py' => 'python',
+      'js' => 'javascript',
+      'ts' => 'typescript',
+      'dart' => 'dart',
+      'json' => 'json',
+      'yaml' || 'yml' => 'yaml',
+      'sh' => 'bash',
+      'sql' => 'sql',
+      _ => '',
+    };
   }
 
   void _openRemoteCode({int initialTab = 0, int diffIndex = 0}) {
@@ -509,126 +571,107 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
             ),
           ),
 
-          // Main canvas: Gemini-like welcome when empty, Pure-Paper editorial thread when active
+          // Main canvas: switching indicator, welcome, or grouped Pure-Paper editorial thread
           Expanded(
-            child: msgs.isEmpty
+            child: (isRemote && s.remoteSwitching)
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 28),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const QLeafLogo(size: 42),
-                          const SizedBox(height: 18),
+                          SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.6,
+                              color: p.brand,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
                           Text(
-                            isRemote
-                                ? (s.hasOnlineDesktop
-                                    ? '$userName，要控制电脑做什么？'
-                                    : '暂未检测到在线电脑')
-                                : '$userName，想聊点什么？',
-                            textAlign: TextAlign.center,
+                            '正在切换桌面会话…',
                             style: TextStyle(
                               color: p.ink1,
-                              fontSize: 22,
+                              fontSize: 15,
                               fontWeight: FontWeight.w600,
-                              letterSpacing: -0.4,
                             ),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           Text(
-                            isRemote
-                                ? (s.hasOnlineDesktop
-                                    ? '当前已连 ${s.activeDesktop.name} · ${s.activeDesktop.workspace}'
-                                    : '请在电脑上用最新 QuickAgent 登录同一 Hub 账号（${s.device?.server ?? ''}），上线后会自动出现在这里')
-                                : '左上角打开抽屉查看全部历史会话与工作区',
+                            s.activeAiSession.title,
                             textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(color: p.ink3, fontSize: 12.5),
                           ),
-                          if (isRemote && !s.hasOnlineDesktop && !s.demoMode) ...[
-                            const SizedBox(height: 16),
-                            InkPillButton(
-                              palette: p,
-                              label: '刷新在线电脑',
-                              compact: true,
-                              onTap: () => s.syncRemoteNodesNow(),
-                            ),
-                          ],
                         ],
                       ),
                     ),
                   )
-                : ListView.separated(
-                    controller: _scrollCtrl,
-                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
-                    itemCount: msgs.length + 1,
-                    separatorBuilder: (_, __) => const SizedBox(height: 16),
-                    itemBuilder: (_, idx) {
-                      if (idx == msgs.length) {
-                        return _TaskPlanBar(palette: p);
-                      }
-                      final m = msgs[idx];
-                      if (m.isUser) {
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: p.bgTint,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                '当前轮',
-                                style: TextStyle(
-                                  color: p.ink3,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Text(
-                                m.text,
+                : msgs.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 28),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const QLeafLogo(size: 42),
+                              const SizedBox(height: 18),
+                              Text(
+                                isRemote
+                                    ? (s.hasOnlineDesktop
+                                        ? '$userName，要控制电脑做什么？'
+                                        : '暂未检测到在线电脑')
+                                    : '$userName，想聊点什么？',
+                                textAlign: TextAlign.center,
                                 style: TextStyle(
                                   color: p.ink1,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w500,
-                                  height: 1.48,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: -0.4,
                                 ),
                               ),
-                            ),
-                          ],
-                        );
-                      }
-                      return _AssistantTurnBlock(
-                        palette: p,
-                        message: m,
-                        onOpenMarkdown: (title, md) {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => MarkdownReaderScreen(
-                                state: s,
-                                title: title,
-                                markdown: md,
+                              const SizedBox(height: 8),
+                              Text(
+                                isRemote
+                                    ? (s.hasOnlineDesktop
+                                        ? '当前已连 ${s.activeDesktop.name} · ${s.activeDesktop.workspace}'
+                                        : '请在电脑上用最新 QuickAgent 登录同一 Hub 账号（${s.device?.server ?? ''}），上线后会自动出现在这里')
+                                    : '左上角打开抽屉查看全部历史会话与工作区',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: p.ink3, fontSize: 12.5),
                               ),
-                            ),
-                          );
-                        },
-                        onOpenDiff: (fileIndex) => _openRemoteCode(
-                          initialTab: 0,
-                          diffIndex: fileIndex,
+                              if (isRemote && !s.hasOnlineDesktop && !s.demoMode) ...[
+                                const SizedBox(height: 16),
+                                InkPillButton(
+                                  palette: p,
+                                  label: '刷新在线电脑',
+                                  compact: true,
+                                  onTap: () => s.syncRemoteNodesNow(),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
-                        onDecideApproval: (decision) =>
-                            s.decideApproval(m.id, decision),
-                      );
-                    },
-                  ),
+                      )
+                    : _buildTurnsList(s, p, msgs),
           ),
+
+          // Live expandable Task Plan Bar (from real desktop plan_set/plan_update or demo)
+          if (isRemote && s.remotePlanSteps.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+              child: _LiveTaskPlanBar(
+                palette: p,
+                steps: s.remotePlanSteps,
+              ),
+            )
+          else if (s.demoMode && msgs.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 2, 18, 6),
+              child: _TaskPlanBar(palette: p),
+            ),
 
           // Clean floating borderless composer (Cloud/Remote switch lives cleanly in header)
           QaComposerBar(
@@ -655,12 +698,722 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
       ),
     );
   }
+
+  Widget _buildTurnsList(
+    AppState s,
+    PaperPalette p,
+    List<AiTurnMessage> msgs,
+  ) {
+    final turns = _groupIntoTurns(msgs);
+    return ListView.separated(
+      controller: _scrollCtrl,
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+      itemCount: turns.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 14),
+      itemBuilder: (_, idx) {
+        final turn = turns[idx];
+        final isLatest = idx == turns.length - 1;
+        return _TurnGroupCard(
+          key: ValueKey('turn_${s.activeSessionId}_$idx'),
+          palette: p,
+          turnIndex: idx + 1,
+          turn: turn,
+          isLatest: isLatest,
+          onOpenMarkdown: (title, md) {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => MarkdownReaderScreen(
+                  state: s,
+                  title: title,
+                  markdown: md,
+                ),
+              ),
+            );
+          },
+          onTapInlineLink: _openInlineLink,
+          onOpenDiff: (fileIndex) => _openRemoteCode(
+            initialTab: 0,
+            diffIndex: fileIndex,
+          ),
+          onDecideApproval: (msgId, decision) =>
+              s.decideApproval(msgId, decision),
+          onRetry: () {
+            final prompt = turn.userMsg?.text.trim() ?? '';
+            if (prompt.isNotEmpty) {
+              s.sendAiPrompt(prompt);
+            } else {
+              s.sendAiPrompt('继续');
+            }
+          },
+        );
+      },
+    );
+  }
+}
+
+class _ChatTurn {
+  final AiTurnMessage? userMsg;
+  final List<AiTurnMessage> toolMsgs = [];
+  final List<AiTurnMessage> bodyMsgs = []; // assistant + error blocks
+
+  _ChatTurn({this.userMsg});
+
+  bool get hasError => bodyMsgs.any((m) => m.isError);
+
+  String get summarySnippet {
+    for (final m in bodyMsgs.reversed) {
+      if (!m.isError && m.text.trim().isNotEmpty) {
+        final clean = m.text
+            .replaceAll(RegExp(r'```[\s\S]*?```'), '[代码块]')
+            .replaceAll(RegExp(r'#+ '), '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        return clean.length > 90 ? '${clean.substring(0, 90)}…' : clean;
+      }
+    }
+    if (hasError) {
+      final err = bodyMsgs.lastWhere((m) => m.isError);
+      return _parseErrorHeadline(err.text);
+    }
+    if (toolMsgs.isNotEmpty) {
+      return '执行了 ${toolMsgs.length} 个工具步骤';
+    }
+    return '';
+  }
+}
+
+List<_ChatTurn> _groupIntoTurns(List<AiTurnMessage> msgs) {
+  final turns = <_ChatTurn>[];
+  _ChatTurn? cur;
+  for (final m in msgs) {
+    if (m.isUser) {
+      cur = _ChatTurn(userMsg: m);
+      turns.add(cur);
+    } else {
+      cur ??= _ChatTurn();
+      if (!turns.contains(cur)) turns.add(cur);
+      if (m.isTool) {
+        cur.toolMsgs.add(m);
+      } else {
+        cur.bodyMsgs.add(m);
+      }
+    }
+  }
+  return turns;
+}
+
+String _parseErrorHeadline(String raw) {
+  final httpMatch = RegExp(r'HTTP\s+(\d{3})').firstMatch(raw);
+  String? apiMsg;
+  final brace = raw.indexOf('{');
+  if (brace >= 0) {
+    try {
+      final decoded = jsonDecode(raw.substring(brace));
+      if (decoded is Map) {
+        final err = decoded['error'];
+        if (err is Map && err['message'] != null) {
+          apiMsg = err['message'].toString();
+        } else if (decoded['message'] != null) {
+          apiMsg = decoded['message'].toString();
+        }
+      }
+    } catch (_) {}
+  }
+  if (httpMatch != null && apiMsg != null) {
+    return '模型服务异常 (HTTP ${httpMatch.group(1)}) · $apiMsg';
+  }
+  if (httpMatch != null) {
+    return '模型服务异常 (HTTP ${httpMatch.group(1)})';
+  }
+  if (apiMsg != null) return '执行错误 · $apiMsg';
+  final firstLine = raw.split('\n').first.trim();
+  return firstLine.length > 72 ? '${firstLine.substring(0, 72)}…' : firstLine;
+}
+
+class _TurnGroupCard extends StatefulWidget {
+  final PaperPalette palette;
+  final int turnIndex;
+  final _ChatTurn turn;
+  final bool isLatest;
+  final void Function(String title, String md) onOpenMarkdown;
+  final Future<void> Function(String text, String? href) onTapInlineLink;
+  final void Function(int fileIdx) onOpenDiff;
+  final void Function(String msgId, String decision) onDecideApproval;
+  final VoidCallback onRetry;
+
+  const _TurnGroupCard({
+    super.key,
+    required this.palette,
+    required this.turnIndex,
+    required this.turn,
+    required this.isLatest,
+    required this.onOpenMarkdown,
+    required this.onTapInlineLink,
+    required this.onOpenDiff,
+    required this.onDecideApproval,
+    required this.onRetry,
+  });
+
+  @override
+  State<_TurnGroupCard> createState() => _TurnGroupCardState();
+}
+
+class _TurnGroupCardState extends State<_TurnGroupCard> {
+  late bool _expanded;
+  bool _toolsExpanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Historical turns default collapsed (showing clean summary only); latest turn expanded
+    _expanded = widget.isLatest;
+  }
+
+  @override
+  void didUpdateWidget(covariant _TurnGroupCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isLatest && !oldWidget.isLatest) {
+      _expanded = true;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final turn = widget.turn;
+
+    // Collapsed historical turn summary card
+    if (!_expanded) {
+      final promptText = turn.userMsg?.text.trim().isNotEmpty == true
+          ? turn.userMsg!.text.trim()
+          : '第 ${widget.turnIndex} 轮记录';
+      final summary = turn.summarySnippet;
+      return ShadowPaperCard(
+        palette: p,
+        color: p.bgPaper,
+        radius: 16,
+        padding: const EdgeInsets.fromLTRB(13, 10, 12, 10),
+        onTap: () => setState(() => _expanded = true),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.bgTint,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '历史轮',
+                    style: TextStyle(
+                      color: p.ink3,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (turn.hasError) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: p.coralSoft,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '异常',
+                      style: TextStyle(
+                        color: p.coral,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    promptText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: p.ink1,
+                      fontSize: 13.2,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (turn.toolMsgs.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '${turn.toolMsgs.length}步工具',
+                    style: TextStyle(color: p.ink3, fontSize: 11),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 17,
+                  color: p.ink3,
+                ),
+              ],
+            ),
+            if (summary.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                summary,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: turn.hasError ? p.coral : p.ink3,
+                  fontSize: 12.2,
+                  height: 1.45,
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    // Expanded turn (latest turn, or user tapped to expand a historical turn)
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (turn.userMsg != null) ...[
+          InkWell(
+            onTap: widget.isLatest
+                ? null
+                : () => setState(() => _expanded = false),
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: widget.isLatest ? p.brandMist : p.bgTint,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      widget.isLatest ? '当前轮' : '收起',
+                      style: TextStyle(
+                        color: widget.isLatest ? p.brandDeep : p.ink3,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      turn.userMsg!.text,
+                      style: TextStyle(
+                        color: p.ink1,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        height: 1.48,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ] else if (!widget.isLatest) ...[
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _expanded = false),
+              icon: Icon(Icons.keyboard_arrow_up_rounded, size: 16, color: p.ink3),
+              label: Text('收起历史', style: TextStyle(color: p.ink3, fontSize: 11.5)),
+            ),
+          ),
+        ],
+
+        // Grouped collapsed tool calls pill (keeps only summary visible by default)
+        if (turn.toolMsgs.isNotEmpty) ...[
+          _GroupedToolsPill(
+            palette: p,
+            tools: turn.toolMsgs,
+            expanded: _toolsExpanded,
+            onToggle: () => setState(() => _toolsExpanded = !_toolsExpanded),
+          ),
+          const SizedBox(height: 10),
+        ],
+
+        // Assistant Markdown replies & highlighted Coral Error Cards
+        ...turn.bodyMsgs.map((m) {
+          if (m.isError) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _ErrorTurnCard(
+                palette: p,
+                message: m,
+                onRetry: widget.onRetry,
+              ),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _AssistantTurnBlock(
+              palette: p,
+              message: m,
+              onOpenMarkdown: widget.onOpenMarkdown,
+              onTapInlineLink: widget.onTapInlineLink,
+              onOpenDiff: widget.onOpenDiff,
+              onDecideApproval: (decision) =>
+                  widget.onDecideApproval(m.id, decision),
+            ),
+          );
+        }),
+      ],
+    );
+  }
+}
+
+class _GroupedToolsPill extends StatelessWidget {
+  final PaperPalette palette;
+  final List<AiTurnMessage> tools;
+  final bool expanded;
+  final VoidCallback onToggle;
+
+  const _GroupedToolsPill({
+    required this.palette,
+    required this.tools,
+    required this.expanded,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    final names = tools
+        .map((t) => t.heading ?? 'tool')
+        .toSet()
+        .take(3)
+        .join(' · ');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ShadowPaperCard(
+          palette: p,
+          color: p.bgPaper,
+          radius: 13,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          onTap: onToggle,
+          child: Row(
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: p.brand,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '已折叠 ${tools.length} 个执行步骤',
+                style: TextStyle(
+                  color: p.ink2,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  names,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: p.ink3,
+                    fontSize: 11.5,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ),
+              Icon(
+                expanded
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: p.ink3,
+              ),
+            ],
+          ),
+        ),
+        if (expanded) ...[
+          const SizedBox(height: 8),
+          ...tools.map(
+            (t) => Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: _ToolCallCollapsibleCard(palette: p, message: t),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ErrorTurnCard extends StatefulWidget {
+  final PaperPalette palette;
+  final AiTurnMessage message;
+  final VoidCallback onRetry;
+
+  const _ErrorTurnCard({
+    required this.palette,
+    required this.message,
+    required this.onRetry,
+  });
+
+  @override
+  State<_ErrorTurnCard> createState() => _ErrorTurnCardState();
+}
+
+class _ErrorTurnCardState extends State<_ErrorTurnCard> {
+  bool _showRaw = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final headline = _parseErrorHeadline(widget.message.text);
+    return ShadowPaperCard(
+      palette: p,
+      color: p.coralSoft,
+      radius: 16,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.error_outline_rounded,
+                size: 16,
+                color: p.coral,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  headline,
+                  style: TextStyle(
+                    color: p.coral,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_showRaw) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: p.bgPaper.withValues(alpha: 0.78),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                widget.message.text,
+                style: TextStyle(
+                  color: p.ink2,
+                  fontSize: 11.5,
+                  fontFamily: 'monospace',
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              InkWell(
+                onTap: () => setState(() => _showRaw = !_showRaw),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    _showRaw ? '收起详情' : '查看详情',
+                    style: TextStyle(
+                      color: p.coral,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                onTap: () {
+                  Clipboard.setData(
+                    ClipboardData(text: widget.message.text),
+                  );
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('已复制错误信息')),
+                  );
+                },
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    '复制错误',
+                    style: TextStyle(
+                      color: p.ink2,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+              const Spacer(),
+              InkWell(
+                onTap: widget.onRetry,
+                borderRadius: BorderRadius.circular(999),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 4.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.coral,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    '重试',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToolCallCollapsibleCard extends StatefulWidget {
+  final PaperPalette palette;
+  final AiTurnMessage message;
+  const _ToolCallCollapsibleCard({
+    required this.palette,
+    required this.message,
+  });
+
+  @override
+  State<_ToolCallCollapsibleCard> createState() =>
+      _ToolCallCollapsibleCardState();
+}
+
+class _ToolCallCollapsibleCardState extends State<_ToolCallCollapsibleCard> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final label = widget.message.heading ?? '工具调用';
+    return ShadowPaperCard(
+      palette: p,
+      color: p.bgPaper,
+      radius: 14,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      onTap: () => setState(() => _expanded = !_expanded),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: p.brand,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: p.ink2,
+                    fontSize: 12.2,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ),
+              Icon(
+                _expanded
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: p.ink3,
+              ),
+            ],
+          ),
+          if (_expanded) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: p.bgCanvas,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                widget.message.text,
+                style: TextStyle(
+                  color: p.ink2,
+                  fontSize: 11.5,
+                  fontFamily: 'monospace',
+                  height: 1.45,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class _AssistantTurnBlock extends StatelessWidget {
   final PaperPalette palette;
   final AiTurnMessage message;
   final void Function(String title, String md) onOpenMarkdown;
+  final Future<void> Function(String text, String? href) onTapInlineLink;
   final void Function(int fileIdx) onOpenDiff;
   final ValueChanged<String> onDecideApproval;
 
@@ -668,9 +1421,79 @@ class _AssistantTurnBlock extends StatelessWidget {
     required this.palette,
     required this.message,
     required this.onOpenMarkdown,
+    required this.onTapInlineLink,
     required this.onOpenDiff,
     required this.onDecideApproval,
   });
+
+  MarkdownStyleSheet _markdownStyle(PaperPalette p) {
+    return MarkdownStyleSheet(
+      p: TextStyle(color: p.ink1, fontSize: 14, height: 1.62),
+      pPadding: const EdgeInsets.only(bottom: 8),
+      h1: TextStyle(
+        color: p.ink1,
+        fontSize: 18.5,
+        fontWeight: FontWeight.w700,
+        height: 1.38,
+      ),
+      h2: TextStyle(
+        color: p.ink1,
+        fontSize: 16.5,
+        fontWeight: FontWeight.w700,
+        height: 1.38,
+      ),
+      h3: TextStyle(
+        color: p.ink1,
+        fontSize: 15,
+        fontWeight: FontWeight.w700,
+        height: 1.4,
+      ),
+      h3Padding: const EdgeInsets.only(top: 10, bottom: 4),
+      h2Padding: const EdgeInsets.only(top: 12, bottom: 4),
+      strong: TextStyle(color: p.ink1, fontWeight: FontWeight.w700),
+      em: TextStyle(color: p.ink2, fontStyle: FontStyle.italic),
+      a: TextStyle(
+        color: p.brandDeep,
+        fontWeight: FontWeight.w600,
+        decoration: TextDecoration.underline,
+        decorationColor: p.brand.withValues(alpha: 0.45),
+      ),
+      listBullet: TextStyle(
+        color: p.brand,
+        fontSize: 14,
+        fontWeight: FontWeight.w700,
+      ),
+      listBulletPadding: const EdgeInsets.only(right: 6),
+      code: TextStyle(
+        color: p.brandDeep,
+        backgroundColor: p.brandMist,
+        fontSize: 12.6,
+        fontFamily: 'monospace',
+      ),
+      codeblockPadding: const EdgeInsets.all(12),
+      codeblockDecoration: BoxDecoration(
+        color: p.bgPaper,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: p.cardShadow,
+      ),
+      blockquotePadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      blockquoteDecoration: BoxDecoration(
+        color: p.bgTint,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(top: BorderSide(color: p.hairline, width: 1)),
+      ),
+      tableHead: TextStyle(
+        color: p.ink1,
+        fontWeight: FontWeight.w600,
+        fontSize: 12.5,
+      ),
+      tableBody: TextStyle(color: p.ink2, fontSize: 12.5),
+      tableBorder: TableBorder.all(color: p.hairline, width: 0.8),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -693,10 +1516,17 @@ class _AssistantTurnBlock extends StatelessWidget {
           const SizedBox(height: 6),
         ],
         if (message.text.isNotEmpty)
-          Text(
-            message.text,
-            style: TextStyle(color: p.ink2, fontSize: 13.8, height: 1.58),
+          MarkdownBody(
+            data: message.text,
+            selectable: false,
+            softLineBreak: true,
+            styleSheet: _markdownStyle(p),
+            onTapLink: (text, href, _) => onTapInlineLink(text, href),
           ),
+        if (message.rawPayload != null) ...[
+          const SizedBox(height: 6),
+          _RawPayloadToggle(palette: p, raw: message.rawPayload!),
+        ],
         if (message.bullets.isNotEmpty) ...[
           const SizedBox(height: 8),
           ...message.bullets.map(
@@ -1103,6 +1933,226 @@ class _AprBtn extends StatelessWidget {
   }
 }
 
+class _RawPayloadToggle extends StatefulWidget {
+  final PaperPalette palette;
+  final String raw;
+  const _RawPayloadToggle({required this.palette, required this.raw});
+
+  @override
+  State<_RawPayloadToggle> createState() => _RawPayloadToggleState();
+}
+
+class _RawPayloadToggleState extends State<_RawPayloadToggle> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: () => setState(() => _open = !_open),
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _open
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  size: 15,
+                  color: p.ink3,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  _open ? '收起原始记录' : '已提取总结 · 查看原始记录',
+                  style: TextStyle(color: p.ink3, fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_open)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(top: 4),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: p.bgCanvas,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              widget.raw,
+              style: TextStyle(
+                color: p.ink3,
+                fontSize: 11,
+                fontFamily: 'monospace',
+                height: 1.4,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _LiveTaskPlanBar extends StatefulWidget {
+  final PaperPalette palette;
+  final List<TaskPlanStep> steps;
+  const _LiveTaskPlanBar({required this.palette, required this.steps});
+
+  @override
+  State<_LiveTaskPlanBar> createState() => _LiveTaskPlanBarState();
+}
+
+class _LiveTaskPlanBarState extends State<_LiveTaskPlanBar> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    final steps = widget.steps;
+    final total = steps.length;
+    final done = steps.where((s) => s.isDone).length;
+    final blocked = steps.where((s) => s.isBlocked).length;
+    final ratio = total > 0 ? done / total : 0.0;
+
+    return ShadowPaperCard(
+      palette: p,
+      color: p.bgPaper,
+      radius: 16,
+      padding: const EdgeInsets.fromLTRB(13, 9, 11, 9),
+      onTap: () => setState(() => _expanded = !_expanded),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: blocked > 0 ? p.coral : p.brand,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Text(
+                '任务计划',
+                style: TextStyle(
+                  color: p.ink1,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: ratio,
+                    minHeight: 4,
+                    backgroundColor: p.bgTint,
+                    color: blocked > 0 ? p.ochre : p.brand,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 9),
+              Text(
+                blocked > 0
+                    ? '$done/$total · $blocked 阻塞'
+                    : '$done/$total 已完成',
+                style: TextStyle(
+                  color: blocked > 0 ? p.coral : p.ink3,
+                  fontSize: 11.2,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 3),
+              Icon(
+                _expanded
+                    ? Icons.keyboard_arrow_down_rounded
+                    : Icons.keyboard_arrow_up_rounded,
+                size: 16,
+                color: p.ink3,
+              ),
+            ],
+          ),
+          if (_expanded) ...[
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 190),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: steps.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 6),
+                itemBuilder: (_, idx) {
+                  final st = steps[idx];
+                  final Color dotColor = st.isDone
+                      ? p.brand
+                      : (st.isBlocked
+                          ? p.coral
+                          : (st.isInProgress ? p.ochre : p.ink4));
+                  final IconData icon = st.isDone
+                      ? Icons.check_circle_rounded
+                      : (st.isBlocked
+                          ? Icons.error_rounded
+                          : (st.isInProgress
+                              ? Icons.play_circle_filled_rounded
+                              : Icons.radio_button_unchecked_rounded));
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(icon, size: 15, color: dotColor),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              st.title,
+                              style: TextStyle(
+                                color: st.isDone ? p.ink2 : p.ink1,
+                                fontSize: 12.2,
+                                fontWeight: st.isInProgress
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                decoration: st.isDone
+                                    ? TextDecoration.lineThrough
+                                    : null,
+                              ),
+                            ),
+                            if (st.note.isNotEmpty)
+                              Text(
+                                st.note,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: st.isBlocked ? p.coral : p.ink3,
+                                  fontSize: 11,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _TaskPlanBar extends StatelessWidget {
   final PaperPalette palette;
   const _TaskPlanBar({required this.palette});
@@ -1147,3 +2197,5 @@ class _TaskPlanBar extends StatelessWidget {
     );
   }
 }
+
+

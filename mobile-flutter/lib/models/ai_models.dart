@@ -83,10 +83,34 @@ class PendingCommandApproval {
       );
 }
 
+class TaskPlanStep {
+  final String id;
+  final String title;
+  final String status; // done | in_progress | pending | blocked | skipped
+  final String note;
+  final List<TaskPlanStep> substeps;
+
+  const TaskPlanStep({
+    this.id = '',
+    required this.title,
+    this.status = 'pending',
+    this.note = '',
+    this.substeps = const [],
+  });
+
+  bool get isDone => status == 'done' || status == 'completed';
+  bool get isInProgress => status == 'in_progress' || status == 'running';
+  bool get isBlocked => status == 'blocked' || status == 'failed' || status == 'error';
+}
+
 class AiTurnMessage {
   final String id;
   final bool isUser;
+  final bool isTool;
+  final bool isError;
+  final String status;
   final String text;
+  final String? rawPayload;
   final String? heading;
   final List<String> bullets;
   final List<AiBulletLink> fileLinks;
@@ -98,7 +122,11 @@ class AiTurnMessage {
   const AiTurnMessage({
     required this.id,
     required this.isUser,
+    this.isTool = false,
+    this.isError = false,
+    this.status = '',
     required this.text,
+    this.rawPayload,
     this.heading,
     this.bullets = const [],
     this.fileLinks = const [],
@@ -111,7 +139,11 @@ class AiTurnMessage {
   AiTurnMessage copyWith({PendingCommandApproval? approval}) => AiTurnMessage(
         id: id,
         isUser: isUser,
+        isTool: isTool,
+        isError: isError,
+        status: status,
         text: text,
+        rawPayload: rawPayload,
         heading: heading,
         bullets: bullets,
         fileLinks: fileLinks,

@@ -814,9 +814,9 @@ impl QuickAgentApp {
             A::Tick => {
                 self.check_due_hub_reminders();
                 let av_task = self.poll_hub_av_state();
-                let remote_task = self.poll_hub_remote();
-                return Task::batch([av_task, remote_task, self.hub.sync()]);
+                return Task::batch([av_task, self.hub.sync()]);
             }
+            A::RemoteTick => return self.poll_hub_remote(true),
             A::RemoteCommands(cmds) => return self.handle_hub_remote_commands(cmds),
             A::AvTick => {
                 return self.poll_hub_av_state();

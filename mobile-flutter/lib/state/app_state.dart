@@ -96,10 +96,17 @@ class AppState extends ChangeNotifier {
   ];
   int activeDesktopIdx = 0;
   bool remoteControlLive = false;
+  bool remoteSwitching = false;
   bool remoteDiffLoading = false;
   bool remoteFilesLoading = false;
   String? remoteRpcError;
   List<String> remoteFilePaths = [];
+  List<TaskPlanStep> remotePlanSteps = [];
+  String? _pendingSwitchTaskId;
+  DateTime? _pendingSwitchUntil;
+  String _lastRemoteFingerprint = '';
+  final Map<String, List<AiTurnMessage>> _cachedRemoteMsgs = {};
+  final Map<String, List<TaskPlanStep>> _cachedRemotePlans = {};
   HubShareSnapshot? liveShareSnapshot;
   String? liveShareStatus;
   bool liveShareCanControl = false;
@@ -210,6 +217,13 @@ class AppState extends ChangeNotifier {
     desktopNodes = [];
     activeDesktopIdx = 0;
     remoteControlLive = false;
+    remoteSwitching = false;
+    _pendingSwitchTaskId = null;
+    _pendingSwitchUntil = null;
+    _lastRemoteFingerprint = '';
+    _cachedRemoteMsgs.clear();
+    _cachedRemotePlans.clear();
+    remotePlanSteps = [];
     remoteEditedFiles.clear();
     remoteWorkspaceFiles.clear();
     remoteFilePaths = [];
@@ -329,16 +343,187 @@ class AppState extends ChangeNotifier {
         activeDesktopIdx = 0;
       }
       final activeRaw = rawNodes[activeDesktopIdx];
-      _applyLiveRemoteSnapshot(activeRaw);
-      notifyListeners();
+      final changed = _applyLiveRemoteSnapshot(activeRaw);
+      if (changed) {
+        notifyListeners();
+      }
     } catch (_) {}
   }
 
-  void _applyLiveRemoteSnapshot(Map<String, dynamic> raw) {
+  static bool _looksLikeErrorText(String text) {
+    final t = text.trimLeft();
+    if (t.isEmpty) return false;
+    final lower = t.toLowerCase();
+    return lower.startsWith('model returned http ') ||
+        lower.startsWith('http 5') ||
+        lower.startsWith('http 4') ||
+        lower.startsWith('api error') ||
+        lower.startsWith('stream error') ||
+        lower.startsWith('error:') ||
+        lower.contains('"type":"api_error"') ||
+        lower.contains('"error":{"message"');
+  }
+
+  /// Extracts clean Markdown from serialized JSON payloads that wrap an
+  /// `"assistant_summary":"..."` field (e.g. archivist/subagent handoff records).
+  static (String text, String? rawPayload) _unwrapAssistantPayload(String raw) {
+    final idx = raw.indexOf('"assistant_summary"');
+    if (idx < 0) return (raw, null);
+    final colon = raw.indexOf(':', idx + 19);
+    if (colon < 0) return (raw, null);
+    final quoteStart = raw.indexOf('"', colon + 1);
+    if (quoteStart < 0) return (raw, null);
+    final buf = StringBuffer();
+    var i = quoteStart + 1;
+    var escaped = false;
+    while (i < raw.length) {
+      final ch = raw[i];
+      if (escaped) {
+        switch (ch) {
+          case 'n':
+            buf.write('\n');
+          case 'r':
+            break;
+          case 't':
+            buf.write('  ');
+          case '"':
+            buf.write('"');
+          case '\\':
+            buf.write('\\');
+          default:
+            buf.write(ch);
+        }
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        break;
+      } else {
+        buf.write(ch);
+      }
+      i++;
+    }
+    final summary = buf.toString().trim();
+    if (summary.length < 8) return (raw, null);
+    return (summary, raw);
+  }
+
+  static List<TaskPlanStep> _parseStructuredPlan(dynamic rawPlan) {
+    if (rawPlan is! List) return const [];
+    final out = <TaskPlanStep>[];
+    for (final item in rawPlan) {
+      if (item is! Map) continue;
+      final title = item['title']?.toString().trim() ?? '';
+      if (title.isEmpty) continue;
+      out.add(TaskPlanStep(
+        id: item['id']?.toString() ?? '',
+        title: title,
+        status: item['status']?.toString() ?? 'pending',
+        note: item['note']?.toString() ?? '',
+        substeps: _parseStructuredPlan(item['substeps']),
+      ));
+    }
+    return out;
+  }
+
+  /// Fallback extractor: reconstructs live task plan steps from `plan_set` and
+  /// `plan_update` tool blocks when talking to an older desktop build.
+  static List<TaskPlanStep> _extractPlanFromBlocks(List rawBlocks) {
+    final stepsById = <String, TaskPlanStep>{};
+    final order = <String>[];
+    void upsertStep(Map m) {
+      final title = m['title']?.toString().trim() ?? '';
+      final id = m['id']?.toString().trim() ?? title;
+      if (id.isEmpty && title.isEmpty) return;
+      final existing = stepsById[id];
+      final step = TaskPlanStep(
+        id: id,
+        title: title.isNotEmpty ? title : (existing?.title ?? id),
+        status: m['status']?.toString().trim().isNotEmpty == true
+            ? m['status'].toString().trim()
+            : (existing?.status ?? 'pending'),
+        note: m['note']?.toString().trim().isNotEmpty == true
+            ? m['note'].toString().trim()
+            : (existing?.note ?? ''),
+      );
+      if (!stepsById.containsKey(id)) {
+        order.add(id);
+      }
+      stepsById[id] = step;
+    }
+
+    for (final b in rawBlocks) {
+      if (b is! Map) continue;
+      final label = b['label']?.toString() ?? '';
+      if (label != 'plan_set' && label != 'plan_update') continue;
+      final text = b['text']?.toString() ?? '';
+      if (text.trim().isEmpty) continue;
+      try {
+        final decoded = jsonDecode(text);
+        if (decoded is Map) {
+          if (label == 'plan_set' && decoded['steps'] is List) {
+            stepsById.clear();
+            order.clear();
+            for (final s in decoded['steps'] as List) {
+              if (s is Map) upsertStep(s);
+            }
+          } else if (label == 'plan_update' && decoded['step'] is Map) {
+            upsertStep(decoded['step'] as Map);
+          }
+          continue;
+        }
+      } catch (_) {}
+      // Tolerant regex fallback when tool preview was truncated mid-JSON
+      final objRe = RegExp(r'\{[^{}]*"title"\s*:\s*"[^"]+"[^{}]*\}');
+      for (final match in objRe.allMatches(text)) {
+        try {
+          final m = jsonDecode(match.group(0)!);
+          if (m is Map) upsertStep(m);
+        } catch (_) {}
+      }
+    }
+    return [for (final k in order) if (stepsById[k] != null) stepsById[k]!];
+  }
+
+  bool _applyLiveRemoteSnapshot(Map<String, dynamic> raw) {
     final nodeName = raw['name']?.toString() ?? '桌面端';
     final activeTid = raw['active_task_id']?.toString() ?? '';
     final rawBlocks = raw['blocks'] as List? ?? const [];
     final rawApproval = raw['pending_approval'];
+    final rawSessions = raw['sessions'] as List? ?? const [];
+    final rawPlan = raw['plan'];
+
+    // Guard against stale heartbeat bouncing the user back to the previous session
+    if (_pendingSwitchTaskId != null) {
+      if (activeTid == _pendingSwitchTaskId) {
+        _pendingSwitchTaskId = null;
+        _pendingSwitchUntil = null;
+        remoteSwitching = false;
+      } else if (_pendingSwitchUntil != null &&
+          DateTime.now().isBefore(_pendingSwitchUntil!)) {
+        return false;
+      } else {
+        _pendingSwitchTaskId = null;
+        _pendingSwitchUntil = null;
+        remoteSwitching = false;
+      }
+    }
+
+    final lastText = rawBlocks.isNotEmpty && rawBlocks.last is Map
+        ? ((rawBlocks.last as Map)['text']?.toString() ?? '')
+        : '';
+    final fingerprint =
+        '$activeTid|${rawBlocks.length}|${lastText.hashCode}|${rawSessions.length}|${rawPlan is List ? rawPlan.length : 0}|${rawApproval != null}';
+    if (fingerprint == _lastRemoteFingerprint && !remoteSwitching) {
+      return false;
+    }
+    _lastRemoteFingerprint = fingerprint;
+
+    // Extract real live task plan
+    final structuredPlan = _parseStructuredPlan(rawPlan);
+    remotePlanSteps = structuredPlan.isNotEmpty
+        ? structuredPlan
+        : _extractPlanFromBlocks(rawBlocks);
 
     PendingCommandApproval? approval;
     if (rawApproval is Map<String, dynamic> &&
@@ -358,15 +543,27 @@ class AppState extends ChangeNotifier {
       final b = rawBlocks[i];
       if (b is! Map<String, dynamic>) continue;
       final role = b['role']?.toString() ?? 'assistant';
-      final text = b['text']?.toString() ?? '';
-      if (text.trim().isEmpty) continue;
+      final status = b['status']?.toString() ?? '';
+      final rawText = b['text']?.toString() ?? '';
+      if (rawText.trim().isEmpty) continue;
+      final isUser = role == 'user';
+      final isTool = role == 'tool';
+      final isErr =
+          !isUser && (role == 'error' || status == 'error' || _looksLikeErrorText(rawText));
+      final (cleanText, rawPayload) = (!isTool && !isErr)
+          ? _unwrapAssistantPayload(rawText)
+          : (rawText, null);
       final isLast = i == rawBlocks.length - 1;
       liveMsgs.add(AiTurnMessage(
         id: 'live_${activeTid}_$i',
-        isUser: role == 'user',
-        heading: role == 'tool' ? b['label']?.toString() : null,
-        text: text,
-        approval: isLast && role != 'user' ? approval : null,
+        isUser: isUser,
+        isTool: isTool,
+        isError: isErr,
+        status: status,
+        heading: (isTool || isErr) ? b['label']?.toString() : null,
+        text: cleanText,
+        rawPayload: rawPayload,
+        approval: isLast && !isUser ? approval : null,
         timestamp: DateTime.now(),
       ));
     }
@@ -381,30 +578,42 @@ class AppState extends ChangeNotifier {
       ));
     }
 
-    // Replace remote sessions list with real desktop sessions
-    final rawSessions = raw['sessions'] as List? ?? const [];
+    // Cache live messages & plan per task_id so switching back is 0ms instant
+    if (activeTid.isNotEmpty) {
+      _cachedRemoteMsgs[activeTid] = List<AiTurnMessage>.from(liveMsgs);
+      _cachedRemotePlans[activeTid] = List<TaskPlanStep>.from(remotePlanSteps);
+    }
+
+    // Replace remote sessions list with real desktop sessions (filtering internal archivist jobs)
     aiSessions.removeWhere((s) => s.mode == AiWorkMode.remotePc);
     if (rawSessions.isNotEmpty) {
       for (final rs in rawSessions) {
         if (rs is! Map<String, dynamic>) continue;
         final tid = rs['task_id']?.toString() ?? '';
+        final title = rs['title']?.toString() ?? '未命名会话';
         if (tid.isEmpty) continue;
+        if ((tid.startsWith('task_archivist_') ||
+                tid.startsWith('archivist_') ||
+                title.trim() == 'Blueprint Archivist') &&
+            tid != activeTid) {
+          continue;
+        }
         final isCur = tid == activeTid;
         aiSessions.add(AiChatSession(
           id: tid,
-          title: rs['title']?.toString() ?? '未命名会话',
+          title: title,
           workspace: rs['workspace']?.toString() ?? activeDesktop.workspace,
           model: rs['model']?.toString() ?? selectedModel,
           timeLabel: rs['status']?.toString() == 'running' ? '运行中' : '电脑端',
           mode: AiWorkMode.remotePc,
-          messages: isCur ? liveMsgs : [],
+          messages: isCur ? liveMsgs : (_cachedRemoteMsgs[tid] ?? []),
         ));
       }
       activeRemoteSessionId = activeTid.isNotEmpty
           ? activeTid
-          : aiSessions
-              .firstWhere((s) => s.mode == AiWorkMode.remotePc)
-              .id;
+          : (aiSessions.any((s) => s.mode == AiWorkMode.remotePc)
+              ? aiSessions.firstWhere((s) => s.mode == AiWorkMode.remotePc).id
+              : '');
     } else {
       const fallbackId = 'remote_live_main';
       aiSessions.add(AiChatSession(
@@ -418,6 +627,7 @@ class AppState extends ChangeNotifier {
       ));
       activeRemoteSessionId = fallbackId;
     }
+    return true;
   }
 
   Future<void> refreshRealRemoteDiff() async {
@@ -510,8 +720,8 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> loadRealRemoteFileContent(String relPath) async {
-    if (!remoteControlLive || device == null) return;
+  Future<String?> loadRealRemoteFileContent(String relPath) async {
+    if (!remoteControlLive || device == null) return null;
     try {
       final res = await hubApi.sendRemoteCommand(
         device!,
@@ -533,24 +743,46 @@ class AppState extends ChangeNotifier {
           );
           notifyListeners();
         }
+        return lines.join('\n');
       }
     } catch (_) {}
+    return null;
   }
 
   void selectAiSession(AiChatSession session) {
     aiMode = session.mode;
     if (session.mode == AiWorkMode.cloud) {
       activeCloudSessionId = session.id;
-    } else {
-      activeRemoteSessionId = session.id;
-      if (remoteControlLive && device != null) {
-        hubApi.sendRemoteCommand(
-          device!,
-          nodeId: activeDesktop.id,
-          kind: 'switch_session',
-          payload: {'task_id': session.id},
-        );
-      }
+      notifyListeners();
+      return;
+    }
+    final changed = activeRemoteSessionId != session.id;
+    activeRemoteSessionId = session.id;
+    if (remoteControlLive && device != null && changed) {
+      _pendingSwitchTaskId = session.id;
+      _pendingSwitchUntil = DateTime.now().add(const Duration(seconds: 12));
+      final hasCached = (_cachedRemoteMsgs[session.id]?.isNotEmpty ?? false);
+      remoteSwitching = !hasCached;
+      _lastRemoteFingerprint = '';
+      remotePlanSteps = _cachedRemotePlans[session.id] ?? [];
+      notifyListeners();
+      hubApi
+          .sendRemoteCommand(
+            device!,
+            nodeId: activeDesktop.id,
+            kind: 'switch_session',
+            payload: {'task_id': session.id},
+          )
+          .whenComplete(() {
+        for (final ms in const [250, 600, 1100, 1800, 2800, 4200, 6500, 9000]) {
+          Future<void>.delayed(Duration(milliseconds: ms), () {
+            if (_pendingSwitchTaskId == session.id) {
+              syncRemoteNodesNow();
+            }
+          });
+        }
+      });
+      return;
     }
     notifyListeners();
   }

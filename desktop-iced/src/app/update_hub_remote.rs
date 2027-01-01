@@ -8,15 +8,159 @@ use crate::kernel::hub_remote::{
 };
 use HubAction as A;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+static REMOTE_POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+fn is_internal_background_task(task_id: &str, title: Option<&str>) -> bool {
+    if task_id.starts_with("task_archivist_") || task_id.starts_with("archivist_") {
+        return true;
+    }
+    matches!(
+        title.map(str::trim),
+        Some("Blueprint Archivist") | Some("Archivist")
+    )
+}
+
+fn serialize_plan_steps(steps: &[PlanStepItem]) -> Vec<Value> {
+    steps
+        .iter()
+        .map(|s| {
+            json!({
+                "title": s.title,
+                "status": s.status,
+                "note": s.note.as_deref().unwrap_or(""),
+                "substeps": serialize_plan_steps(&s.substeps),
+            })
+        })
+        .collect()
+}
+
+fn truncate_remote_str(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
 
 impl QuickAgentApp {
-    pub(super) fn poll_hub_remote(&mut self) -> Task<Message> {
+    fn build_remote_transcript_blocks(&self) -> Vec<Value> {
+        let total = self.state.transcript_blocks.len();
+        // Keep ALL user / assistant / error turns (so long chats never lose history),
+        // while keeping tool details only for the last 40 raw blocks to stay compact.
+        let recent_tool_cutoff = total.saturating_sub(40);
+        let mut out = Vec::new();
+        for (idx, blk) in self.state.transcript_blocks.iter().enumerate() {
+            match blk {
+                TranscriptBlock::User {
+                    text, interjection, ..
+                } => {
+                    out.push(json!({
+                        "role": "user",
+                        "label": if *interjection { "插话" } else { "用户" },
+                        "text": truncate_remote_str(text, 4000),
+                        "status": "",
+                        "streaming": false,
+                    }));
+                }
+                TranscriptBlock::Assistant {
+                    text,
+                    streaming,
+                    tool_progress,
+                    ..
+                } => {
+                    let body = if !text.trim().is_empty() {
+                        truncate_remote_str(text, 12000)
+                    } else if let Some(tp) = tool_progress {
+                        truncate_remote_str(tp, 500)
+                    } else if *streaming {
+                        "正在思考并生成回复…".into()
+                    } else {
+                        continue;
+                    };
+                    out.push(json!({
+                        "role": "assistant",
+                        "label": "QuickAgent",
+                        "text": body,
+                        "status": if *streaming { "streaming" } else { "done" },
+                        "streaming": *streaming,
+                    }));
+                }
+                TranscriptBlock::Tool {
+                    name,
+                    status,
+                    result_preview,
+                    ..
+                } => {
+                    if idx < recent_tool_cutoff && name != "plan_set" && name != "plan_update" {
+                        continue;
+                    }
+                    out.push(json!({
+                        "role": "tool",
+                        "label": truncate_remote_str(name, 80),
+                        "text": truncate_remote_str(result_preview, 600),
+                        "status": status,
+                        "streaming": status == "running",
+                    }));
+                }
+                TranscriptBlock::Subagent {
+                    title,
+                    status,
+                    summary,
+                    ..
+                } => {
+                    if idx < recent_tool_cutoff {
+                        continue;
+                    }
+                    out.push(json!({
+                        "role": "tool",
+                        "label": format!("子任务 · {}", truncate_remote_str(title, 60)),
+                        "text": truncate_remote_str(summary, 500),
+                        "status": status,
+                        "streaming": status == "running",
+                    }));
+                }
+                TranscriptBlock::TurnError { message, .. } => {
+                    out.push(json!({
+                        "role": "error",
+                        "label": "执行异常",
+                        "text": truncate_remote_str(message, 1500),
+                        "status": "error",
+                        "streaming": false,
+                    }));
+                }
+                TranscriptBlock::ObserverCard { .. } => {}
+            }
+        }
+        if out.len() > 240 {
+            out.drain(..out.len() - 240);
+        }
+        out
+    }
+
+    pub(super) fn poll_hub_remote(&mut self, long_poll: bool) -> Task<Message> {
         let Some(dev) = self.hub.device.clone() else {
             return Task::none();
         };
+        if long_poll
+            && REMOTE_POLL_IN_FLIGHT
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return Task::none();
+        }
+        if !long_poll {
+            REMOTE_POLL_IN_FLIGHT.store(true, Ordering::SeqCst);
+        }
 
-        let snap = self.build_host_share_snapshot();
+        let remote_blocks = self.build_remote_transcript_blocks();
+        let plan_steps = serialize_plan_steps(&self.state.cached_plan);
         let active_ws = self.state.active_workspace();
         let active_task_id = self.state.active_task_id.clone().unwrap_or_default();
         let running = self.state.is_active_running();
@@ -25,7 +169,8 @@ impl QuickAgentApp {
             .state
             .tasks
             .iter()
-            .take(20)
+            .filter(|t| !is_internal_background_task(&t.task_id, t.title.as_deref()))
+            .take(30)
             .map(|t| {
                 let title = t
                     .title
@@ -82,14 +227,19 @@ impl QuickAgentApp {
             "active_task_id": active_task_id,
             "running": running,
             "sessions": sessions,
-            "blocks": snap.blocks,
+            "blocks": remote_blocks,
+            "plan": plan_steps,
             "pending_approval": pending_approval,
             "edited_files": [],
-            "wait_ms": 0,
+            "wait_ms": if long_poll { 2800 } else { 0 },
         });
 
         Task::perform(
-            async move { register_remote_node(dev.server, dev.token, body).await },
+            async move {
+                let res = register_remote_node(dev.server, dev.token, body).await;
+                REMOTE_POLL_IN_FLIGHT.store(false, Ordering::SeqCst);
+                res
+            },
             |res| match res {
                 Ok(cmds) if !cmds.is_empty() => {
                     let vals = cmds
@@ -153,6 +303,12 @@ impl QuickAgentApp {
                         && !tid.trim().is_empty()
                     {
                         tasks.push(self.update(Message::SelectTask(tid.trim().to_owned())));
+                        tasks.push(Task::perform(
+                            async {
+                                tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+                            },
+                            |_| Message::Hub(A::RemoteTick),
+                        ));
                     }
                 }
                 "new_session" => {

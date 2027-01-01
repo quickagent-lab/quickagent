@@ -231,6 +231,8 @@ pub(super) struct RegisterBody {
     #[serde(default)]
     edited_files: Value,
     #[serde(default)]
+    plan: Value,
+    #[serde(default)]
     wait_ms: u64,
 }
 
@@ -290,6 +292,7 @@ pub(super) async fn register(
         "blocks": if body.blocks.is_array() { body.blocks } else { json!([]) },
         "pending_approval": body.pending_approval,
         "edited_files": if body.edited_files.is_array() { body.edited_files } else { json!([]) },
+        "plan": if body.plan.is_array() { body.plan } else { json!([]) },
     });
 
     let (mut commands, wake) = hub

@@ -842,6 +842,7 @@ impl QuickAgentApp {
                 8
             };
             subscriptions.push(time::every(Duration::from_secs(seconds)).map(|_| Message::Hub(HubAction::Tick)));
+            subscriptions.push(time::every(Duration::from_secs(3)).map(|_| Message::Hub(HubAction::RemoteTick)));
         }
         if self.hub.share_active() {
             subscriptions.push(
