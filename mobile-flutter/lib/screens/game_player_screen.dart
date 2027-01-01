@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/hub_models.dart';
 import '../services/active_game_session.dart';
@@ -67,6 +68,9 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
   int _actionMask = 0;
   int _shoulderMask = 0;
   int _systemMask = 0;
+  bool _useJoystick = true;
+
+  static const String _kUseJoystickPref = 'qa_game_use_joystick';
 
   ActiveGameSession get _session => widget.state.gameSession;
 
@@ -86,7 +90,33 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
       ]);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     }
+    _loadControlPrefs();
     _attachSession();
+  }
+
+  Future<void> _loadControlPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getBool(_kUseJoystickPref);
+      if (saved != null && mounted && saved != _useJoystick) {
+        setState(() => _useJoystick = saved);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleDirectionMode() async {
+    final next = !_useJoystick;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _useJoystick = next;
+      _dpadMask = 0;
+    });
+    _syncButtons();
+    _showToast(next ? '已切换为跟手摇杆' : '已切换为十字方向键');
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kUseJoystickPref, next);
+    } catch (_) {}
   }
 
   Future<void> _attachSession() async {
@@ -699,17 +729,27 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                         ],
                                         FittedBox(
                                           fit: BoxFit.scaleDown,
-                                          child: _MultiTouchDpad(
-                                            palette: p,
-                                            size: dpadSize,
-                                            translucent: true,
-                                            onMaskChanged: (mask) {
-                                              if (mask != _dpadMask) {
-                                                _dpadMask = mask;
-                                                _syncButtons();
-                                              }
-                                            },
-                                          ),
+                                          child: _useJoystick
+                                              ? _MultiTouchJoystick(
+                                                  size: dpadSize,
+                                                  onMaskChanged: (mask) {
+                                                    if (mask != _dpadMask) {
+                                                      _dpadMask = mask;
+                                                      _syncButtons();
+                                                    }
+                                                  },
+                                                )
+                                              : _MultiTouchDpad(
+                                                  palette: p,
+                                                  size: dpadSize,
+                                                  translucent: true,
+                                                  onMaskChanged: (mask) {
+                                                    if (mask != _dpadMask) {
+                                                      _dpadMask = mask;
+                                                      _syncButtons();
+                                                    }
+                                                  },
+                                                ),
                                         ),
                                         const SizedBox(height: 22),
                                       ],
@@ -721,10 +761,10 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                       _MultiTouchHoldButton(
                                         palette: p,
                                         label: 'SELECT',
-                                        width: 68,
+                                        width: 60,
                                         height: 24,
                                         radius: 999,
-                                        fontSize: 9.5,
+                                        fontSize: 9.2,
                                         translucent: true,
                                         onChanged: (down) {
                                           _systemMask = down
@@ -735,7 +775,15 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                           _syncButtons();
                                         },
                                       ),
-                                      const SizedBox(width: 8),
+                                      const SizedBox(width: 5),
+                                      _OverlayPill(
+                                        icon: _useJoystick
+                                            ? Icons.radio_button_checked_rounded
+                                            : Icons.gamepad_rounded,
+                                        label: _useJoystick ? '摇杆' : '十字',
+                                        onTap: _toggleDirectionMode,
+                                      ),
+                                      const SizedBox(width: 5),
                                       _OverlayPill(
                                         icon: Icons.refresh_rounded,
                                         onTap: _resetGame,
@@ -1085,6 +1133,304 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
 /// Precision anti-mispress separated 4-key D-Pad using raw `Listener`.
 /// - Wide ±34° (68°) pure cardinal sectors prevent accidental diagonals (e.g. Right+Down).
 /// - Generous center deadzone (20%) + outer-corner-only diagonal band (22° wedge at >=30% radius).
+/// Fixed-base follow-finger circular thumbstick (8-way instant tap + smooth drag).
+/// - Touching anywhere inside the ring immediately snaps the thumb knob to the finger
+///   and emits the corresponding 8-way direction (supports quick taps & double-tap run).
+/// - Dragging smoothly moves the knob inside the circular boundary (clamped to rim).
+/// - Releasing snaps the knob cleanly back to center with zero stuck input.
+class _MultiTouchJoystick extends StatefulWidget {
+  final double size;
+  final ValueChanged<int> onMaskChanged;
+
+  const _MultiTouchJoystick({
+    required this.size,
+    required this.onMaskChanged,
+  });
+
+  @override
+  State<_MultiTouchJoystick> createState() => _MultiTouchJoystickState();
+}
+
+class _MultiTouchJoystickState extends State<_MultiTouchJoystick> {
+  int? _activePointer;
+  Offset _knobOffset = Offset.zero;
+  int _mask = 0;
+
+  double get _half => widget.size / 2;
+  double get _knobRadius => widget.size * 0.215;
+  double get _maxTravel => _half - _knobRadius * 0.68;
+
+  int _maskForDelta(Offset delta) {
+    final dist = delta.distance;
+    // Small ~11.5% deadzone at dead center so resting thumb doesn't jitter,
+    // while tapping any side or diagonal responds immediately.
+    if (dist < widget.size * 0.115) return 0;
+
+    final angle = math.atan2(delta.dy, delta.dx) * 180 / math.pi;
+    final absAngle = angle.abs();
+
+    if (absAngle <= 28.0) return EmuButtons.right;
+    if (absAngle >= 152.0) return EmuButtons.left;
+    if (angle >= 62.0 && angle <= 118.0) return EmuButtons.down;
+    if (angle <= -62.0 && angle >= -118.0) return EmuButtons.up;
+    if (angle > 28.0 && angle < 62.0) return EmuButtons.right | EmuButtons.down;
+    if (angle > 118.0 && angle < 152.0) return EmuButtons.left | EmuButtons.down;
+    if (angle < -28.0 && angle > -62.0) return EmuButtons.right | EmuButtons.up;
+    return EmuButtons.left | EmuButtons.up;
+  }
+
+  void _updateFromLocal(Offset localPos) {
+    final raw = localPos - Offset(_half, _half);
+    final dist = raw.distance;
+    final clamped = dist > _maxTravel && dist > 0
+        ? Offset(raw.dx / dist * _maxTravel, raw.dy / dist * _maxTravel)
+        : raw;
+    final nextMask = _maskForDelta(raw);
+    if ((nextMask & ~_mask) != 0) {
+      HapticFeedback.selectionClick();
+    }
+    final maskChanged = nextMask != _mask;
+    setState(() {
+      _knobOffset = clamped;
+      _mask = nextMask;
+    });
+    if (maskChanged) {
+      widget.onMaskChanged(nextMask);
+    }
+  }
+
+  void _release() {
+    final maskChanged = _mask != 0;
+    setState(() {
+      _activePointer = null;
+      _knobOffset = Offset.zero;
+      _mask = 0;
+    });
+    if (maskChanged) {
+      widget.onMaskChanged(0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (e) {
+        if (_activePointer != null) return;
+        _activePointer = e.pointer;
+        _updateFromLocal(e.localPosition);
+      },
+      onPointerMove: (e) {
+        if (e.pointer != _activePointer) return;
+        _updateFromLocal(e.localPosition);
+      },
+      onPointerUp: (e) {
+        if (e.pointer != _activePointer) return;
+        _release();
+      },
+      onPointerCancel: (e) {
+        if (e.pointer != _activePointer) return;
+        _release();
+      },
+      child: SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: CustomPaint(
+          painter: _JoystickPainter(
+            knobOffset: _knobOffset,
+            knobRadius: _knobRadius,
+            mask: _mask,
+            active: _activePointer != null,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _JoystickPainter extends CustomPainter {
+  final Offset knobOffset;
+  final double knobRadius;
+  final int mask;
+  final bool active;
+
+  const _JoystickPainter({
+    required this.knobOffset,
+    required this.knobRadius,
+    required this.mask,
+    required this.active,
+  });
+
+  double? _activeDirectionRadians() {
+    final up = (mask & EmuButtons.up) != 0;
+    final down = (mask & EmuButtons.down) != 0;
+    final left = (mask & EmuButtons.left) != 0;
+    final right = (mask & EmuButtons.right) != 0;
+    final dx = (right ? 1.0 : 0.0) - (left ? 1.0 : 0.0);
+    final dy = (down ? 1.0 : 0.0) - (up ? 1.0 : 0.0);
+    if (dx == 0 && dy == 0) return null;
+    return math.atan2(dy, dx);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final outerR = size.width * 0.46;
+    const emerald = Color(0xFF10B981);
+
+    // 1. Translucent circular base well
+    final basePaint = Paint()
+      ..color = Colors.white.withValues(alpha: active ? 0.09 : 0.06)
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(center, outerR, basePaint);
+
+    // 2. Subtle outer rim ring
+    final rimPaint = Paint()
+      ..color = Colors.white.withValues(alpha: active ? 0.22 : 0.14)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
+    canvas.drawCircle(center, outerR, rimPaint);
+
+    // 3. Subtle inner deadzone guide circle
+    final deadzonePaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.09)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+    canvas.drawCircle(center, size.width * 0.115, deadzonePaint);
+
+    // 4. Four minimal cardinal directional chevrons near the rim
+    final tickAngles = [
+      (-math.pi / 2, (mask & EmuButtons.up) != 0),
+      (math.pi / 2, (mask & EmuButtons.down) != 0),
+      (math.pi, (mask & EmuButtons.left) != 0),
+      (0.0, (mask & EmuButtons.right) != 0),
+    ];
+    for (final (ang, lit) in tickAngles) {
+      final tipR = outerR - 8.5;
+      final tip = Offset(
+        center.dx + math.cos(ang) * tipR,
+        center.dy + math.sin(ang) * tipR,
+      );
+      final backR = tipR - 5.5;
+      const spread = 0.09;
+      final p1 = Offset(
+        center.dx + math.cos(ang - spread) * backR,
+        center.dy + math.sin(ang - spread) * backR,
+      );
+      final p2 = Offset(
+        center.dx + math.cos(ang + spread) * backR,
+        center.dy + math.sin(ang + spread) * backR,
+      );
+      final path = Path()
+        ..moveTo(p1.dx, p1.dy)
+        ..lineTo(tip.dx, tip.dy)
+        ..lineTo(p2.dx, p2.dy);
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = lit
+              ? emerald.withValues(alpha: 0.95)
+              : Colors.white.withValues(alpha: 0.32)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = lit ? 2.4 : 1.7
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    // 5. Glowing emerald arc along the rim for the active 8-way direction
+    final dirAngle = _activeDirectionRadians();
+    if (dirAngle != null) {
+      const sweep = math.pi * 0.32;
+      final arcRect = Rect.fromCircle(center: center, radius: outerR);
+      canvas.drawArc(
+        arcRect,
+        dirAngle - sweep / 2,
+        sweep,
+        false,
+        Paint()
+          ..color = emerald.withValues(alpha: 0.30)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 9.0
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawArc(
+        arcRect,
+        dirAngle - sweep / 2,
+        sweep,
+        false,
+        Paint()
+          ..color = emerald.withValues(alpha: 0.92)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.2
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // 6. Follow-finger thumbstick knob
+    final knobCenter = center + knobOffset;
+
+    // Soft ambient shadow beneath knob
+    canvas.drawCircle(
+      knobCenter + const Offset(0, 3),
+      knobRadius,
+      Paint()..color = Colors.black.withValues(alpha: 0.36),
+    );
+
+    // Subtle emerald outer halo when pushed
+    if (mask != 0) {
+      canvas.drawCircle(
+        knobCenter,
+        knobRadius + 4,
+        Paint()..color = emerald.withValues(alpha: 0.22),
+      );
+    }
+
+    // Knob body (tactile concentric cap)
+    final knobBg = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(-0.25, -0.3),
+        radius: 0.95,
+        colors: mask != 0
+            ? [
+                const Color(0xFF34D399).withValues(alpha: 0.92),
+                const Color(0xFF059669).withValues(alpha: 0.86),
+              ]
+            : [
+                Colors.white.withValues(alpha: active ? 0.34 : 0.26),
+                Colors.white.withValues(alpha: active ? 0.20 : 0.14),
+              ],
+      ).createShader(Rect.fromCircle(center: knobCenter, radius: knobRadius));
+    canvas.drawCircle(knobCenter, knobRadius, knobBg);
+
+    // Crisp rim + inner thumb dish ring
+    canvas.drawCircle(
+      knobCenter,
+      knobRadius,
+      Paint()
+        ..color = Colors.white.withValues(alpha: mask != 0 ? 0.55 : 0.28)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
+    canvas.drawCircle(
+      knobCenter,
+      knobRadius * 0.58,
+      Paint()
+        ..color = Colors.white.withValues(alpha: mask != 0 ? 0.32 : 0.14)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _JoystickPainter old) =>
+      old.knobOffset != knobOffset ||
+      old.knobRadius != knobRadius ||
+      old.mask != mask ||
+      old.active != active;
+}
+
+/// Multi-touch D-pad widget (optional fallback mode).
 class _MultiTouchDpad extends StatefulWidget {
   final PaperPalette palette;
   final double size;
