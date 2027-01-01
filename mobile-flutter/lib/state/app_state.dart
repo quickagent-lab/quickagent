@@ -133,8 +133,17 @@ class AppState extends ChangeNotifier {
 
   bool get isLoggedIn => device != null || demoMode;
 
-  RemoteDesktopNode get activeDesktop =>
-      desktopNodes[activeDesktopIdx.clamp(0, desktopNodes.length - 1)];
+  bool get hasOnlineDesktop => desktopNodes.any((n) => n.online);
+
+  RemoteDesktopNode get activeDesktop => desktopNodes.isEmpty
+      ? const RemoteDesktopNode(
+          id: 'none',
+          name: '暂无在线电脑',
+          workspace: '等待桌面端上线',
+          online: false,
+          latencyMs: 0,
+        )
+      : desktopNodes[activeDesktopIdx.clamp(0, desktopNodes.length - 1)];
 
   HubRoom? get activeRoom {
     if (rooms.isEmpty) return null;
@@ -155,6 +164,17 @@ class AppState extends ChangeNotifier {
     for (final s in aiSessions) {
       if (s.id == targetId) return s;
     }
+    if (aiMode == AiWorkMode.remotePc) {
+      return AiChatSession(
+        id: 'remote_empty',
+        title: '远程电脑',
+        workspace: activeDesktop.workspace,
+        model: selectedModel,
+        timeLabel: '',
+        mode: AiWorkMode.remotePc,
+        messages: const [],
+      );
+    }
     return aiSessions.first;
   }
 
@@ -173,6 +193,9 @@ class AppState extends ChangeNotifier {
     quickBoxEnabled = await _storage.loadQuickBoxEnabled();
     quickBoxUri = await _storage.loadQuickBoxUri();
     device = await _storage.loadActiveDevice();
+    if (device != null) {
+      _clearDemoRemoteData();
+    }
     initialized = true;
     notifyListeners();
     if (device != null) {
@@ -181,6 +204,17 @@ class AppState extends ChangeNotifier {
       }
       startHubSync();
     }
+  }
+
+  void _clearDemoRemoteData() {
+    desktopNodes = [];
+    activeDesktopIdx = 0;
+    remoteControlLive = false;
+    remoteEditedFiles.clear();
+    remoteWorkspaceFiles.clear();
+    remoteFilePaths = [];
+    aiSessions.removeWhere((s) => s.mode == AiWorkMode.remotePc);
+    activeRemoteSessionId = '';
   }
 
   Future<void> setQuickBoxEnabled(bool value) async {
@@ -262,6 +296,11 @@ class AppState extends ChangeNotifier {
   }
 
   void selectDesktopNode(int idx) {
+    if (desktopNodes.isEmpty) {
+      activeDesktopIdx = 0;
+      notifyListeners();
+      return;
+    }
     activeDesktopIdx = idx.clamp(0, desktopNodes.length - 1);
     notifyListeners();
   }
@@ -272,7 +311,8 @@ class AppState extends ChangeNotifier {
     try {
       final rawNodes = await hubApi.listRemoteNodes(d);
       if (rawNodes.isEmpty) {
-        remoteControlLive = false;
+        _clearDemoRemoteData();
+        notifyListeners();
         return;
       }
       remoteControlLive = true;
@@ -584,6 +624,7 @@ class AppState extends ChangeNotifier {
       );
       device = logged;
       demoMode = false;
+      _clearDemoRemoteData();
       _syncCursor = 0;
       _eventCursor = 0;
       meAvatar = '';
@@ -623,6 +664,26 @@ class AppState extends ChangeNotifier {
   void enterDemoMode() {
     demoMode = true;
     device = null;
+    desktopNodes = const [
+      RemoteDesktopNode(
+        id: 'pc-win11',
+        name: 'Win11 台式机',
+        workspace: 'codex-workspace-mcp',
+        online: true,
+        latencyMs: 14,
+      ),
+      RemoteDesktopNode(
+        id: 'pc-mac',
+        name: 'MacBook Pro',
+        workspace: 'ai-ppt-server',
+        online: false,
+        latencyMs: 0,
+      ),
+    ];
+    aiSessions.clear();
+    remoteEditedFiles.clear();
+    remoteWorkspaceFiles.clear();
+    _seedInitialAiContent();
     loginError = null;
     hubStatus = '演示模式（随时可切真服）';
     _seedDemoHubData();

@@ -165,6 +165,57 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                 ),
               ),
               const SizedBox(height: 8),
+              if (s.desktopNodes.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: ShadowPaperCard(
+                    palette: p,
+                    color: p.bgPaper,
+                    radius: 16,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    onTap: () {
+                      s.setAiMode(AiWorkMode.remotePc);
+                      s.syncRemoteNodesNow();
+                      Navigator.pop(context);
+                    },
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: p.ink4,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '暂无在线桌面端',
+                                style: TextStyle(
+                                  color: p.ink1,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                '用最新电脑端 QuickAgent 登录同一 Hub 账号后自动上线',
+                                style: TextStyle(color: p.ink3, fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.refresh_rounded, color: p.brandDeep, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
               ...List.generate(s.desktopNodes.length, (i) {
                 final node = s.desktopNodes[i];
                 final selected = !isCloud && i == s.activeDesktopIdx;
@@ -471,7 +522,9 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                           const SizedBox(height: 18),
                           Text(
                             isRemote
-                                ? '$userName，要控制电脑做什么？'
+                                ? (s.hasOnlineDesktop
+                                    ? '$userName，要控制电脑做什么？'
+                                    : '暂未检测到在线电脑')
                                 : '$userName，想聊点什么？',
                             textAlign: TextAlign.center,
                             style: TextStyle(
@@ -484,11 +537,22 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                           const SizedBox(height: 8),
                           Text(
                             isRemote
-                                ? '当前已连 ${s.activeDesktop.name} · ${s.activeDesktop.workspace}'
+                                ? (s.hasOnlineDesktop
+                                    ? '当前已连 ${s.activeDesktop.name} · ${s.activeDesktop.workspace}'
+                                    : '请在电脑上用最新 QuickAgent 登录同一 Hub 账号（${s.device?.server ?? ''}），上线后会自动出现在这里')
                                 : '左上角打开抽屉查看全部历史会话与工作区',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: p.ink3, fontSize: 12.5),
                           ),
+                          if (isRemote && !s.hasOnlineDesktop && !s.demoMode) ...[
+                            const SizedBox(height: 16),
+                            InkPillButton(
+                              palette: p,
+                              label: '刷新在线电脑',
+                              compact: true,
+                              onTap: () => s.syncRemoteNodesNow(),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -571,11 +635,14 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
             palette: p,
             controller: _inputCtrl,
             placeholder: isRemote
-                ? '指挥 ${s.activeDesktop.name}，或 @ 引用远程源码…'
+                ? (s.hasOnlineDesktop
+                    ? '指挥 ${s.activeDesktop.name}，或 @ 引用远程源码…'
+                    : '等待电脑端 QuickAgent 上线…')
                 : '问问 QuickAgent…',
             mode: s.aiMode,
-            contextChipLabel:
-                '${s.activeDesktop.name} · ${s.activeDesktop.workspace} · ${s.activeDesktop.latencyMs}ms',
+            contextChipLabel: s.hasOnlineDesktop
+                ? '${s.activeDesktop.name} · ${s.activeDesktop.workspace} · ${s.activeDesktop.latencyMs}ms'
+                : '暂无在线电脑 · 点击刷新',
             onTapContextChip: _openModeAndNodeSwitcher,
             permissionMode: s.permissionMode,
             onChangePermission: s.setPermissionMode,
