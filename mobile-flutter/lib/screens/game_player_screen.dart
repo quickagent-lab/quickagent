@@ -515,7 +515,7 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                         },
                                       ),
                                     ),
-                                    const SizedBox(height: 12),
+                                    const SizedBox(height: 8),
                                   ],
                                   _MultiTouchDpad(
                                     palette: p,
@@ -528,7 +528,7 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                       }
                                     },
                                   ),
-                                  const SizedBox(height: 12),
+                                  const SizedBox(height: 36),
                                 ],
                               ),
                             ),
@@ -641,7 +641,7 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                         },
                                       ),
                                     ),
-                                    const SizedBox(height: 12),
+                                    const SizedBox(height: 8),
                                   ],
                                   FittedBox(
                                     fit: BoxFit.scaleDown,
@@ -656,7 +656,7 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                       },
                                     ),
                                   ),
-                                  const SizedBox(height: 12),
+                                  const SizedBox(height: 36),
                                 ],
                               ),
                             ),
@@ -1374,36 +1374,36 @@ class _MultiTouchActionPadState extends State<_MultiTouchActionPad> {
   final Map<int, Offset> _pointers = {};
   int _mask = 0;
 
-  static const double _w = 138;
-  static const double _h = 122;
+  static const double _w = 148;
+  static const double _h = 140;
 
   List<({int bit, String label, Offset center, double radius, bool turbo})>
       get _buttons => const [
             (
               bit: EmuButtons.turboB,
               label: 'TB',
-              center: Offset(_w * 0.25, _h * 0.22),
-              radius: 16.5,
+              center: Offset(_w * 0.25, _h * 0.24),
+              radius: 22.0,
               turbo: true,
             ),
             (
               bit: EmuButtons.turboA,
               label: 'TA',
-              center: Offset(_w * 0.76, _h * 0.16),
-              radius: 16.5,
+              center: Offset(_w * 0.75, _h * 0.17),
+              radius: 22.0,
               turbo: true,
             ),
             (
               bit: EmuButtons.b,
               label: 'B',
-              center: Offset(_w * 0.25, _h * 0.74),
+              center: Offset(_w * 0.25, _h * 0.76),
               radius: 24.5,
               turbo: false,
             ),
             (
               bit: EmuButtons.a,
               label: 'A',
-              center: Offset(_w * 0.76, _h * 0.62),
+              center: Offset(_w * 0.75, _h * 0.66),
               radius: 24.5,
               turbo: false,
             ),
@@ -1481,7 +1481,7 @@ class _MultiTouchActionPadState extends State<_MultiTouchActionPad> {
                     b.label,
                     style: TextStyle(
                       color: Colors.white,
-                      fontSize: b.turbo ? 10 : 15.5,
+                      fontSize: b.turbo ? 12.5 : 15.5,
                       fontWeight: FontWeight.w800,
                       letterSpacing: 0.2,
                     ),
