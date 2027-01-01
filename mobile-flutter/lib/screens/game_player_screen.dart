@@ -862,35 +862,29 @@ class _MultiTouchDpadState extends State<_MultiTouchDpad> {
       final dx = pos.dx - half;
       final dy = pos.dy - half;
       final dist = math.sqrt(dx * dx + dy * dy);
-      if (dist < widget.size * 0.20) continue;
+      // Small center deadzone matching just the center dot (~11%) so inner diagonal pockets never drop input
+      if (dist < widget.size * 0.11) continue;
 
       final angle = math.atan2(dy, dx) * 180 / math.pi;
       final absAngle = angle.abs();
 
-      if (absAngle <= 34.0) {
+      // 56° pure cardinal zones (±28°) + 34° diagonal corner zones (active everywhere outside center dot)
+      if (absAngle <= 28.0) {
         mask |= EmuButtons.right;
-      } else if (absAngle >= 146.0) {
+      } else if (absAngle >= 152.0) {
         mask |= EmuButtons.left;
-      } else if (angle >= 56.0 && angle <= 124.0) {
+      } else if (angle >= 62.0 && angle <= 118.0) {
         mask |= EmuButtons.down;
-      } else if (angle <= -56.0 && angle >= -124.0) {
+      } else if (angle <= -62.0 && angle >= -118.0) {
         mask |= EmuButtons.up;
-      } else if (dist >= widget.size * 0.30) {
-        if (angle > 34.0 && angle < 56.0) {
-          mask |= EmuButtons.right | EmuButtons.down;
-        } else if (angle > 124.0 && angle < 146.0) {
-          mask |= EmuButtons.left | EmuButtons.down;
-        } else if (angle < -34.0 && angle > -56.0) {
-          mask |= EmuButtons.right | EmuButtons.up;
-        } else if (angle < -124.0 && angle > -146.0) {
-          mask |= EmuButtons.left | EmuButtons.up;
-        }
-      } else {
-        if (dx.abs() >= dy.abs()) {
-          mask |= dx >= 0 ? EmuButtons.right : EmuButtons.left;
-        } else {
-          mask |= dy >= 0 ? EmuButtons.down : EmuButtons.up;
-        }
+      } else if (angle > 28.0 && angle < 62.0) {
+        mask |= EmuButtons.right | EmuButtons.down;
+      } else if (angle > 118.0 && angle < 152.0) {
+        mask |= EmuButtons.left | EmuButtons.down;
+      } else if (angle < -28.0 && angle > -62.0) {
+        mask |= EmuButtons.right | EmuButtons.up;
+      } else if (angle < -118.0 && angle > -152.0) {
+        mask |= EmuButtons.left | EmuButtons.up;
       }
     }
     return mask;
