@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'screens/home_shell.dart';
@@ -52,8 +53,9 @@ class _QuickAgentMobileAppState extends State<QuickAgentMobileApp> {
           theme: _state.tone.toThemeData(),
           builder: (context, child) {
             if (child == null) return const SizedBox.shrink();
-            // On desktop/browser wide windows, render inside a crisp 412px mobile viewport
-            // so the user immediately sees true mobile proportions without installing Android Studio.
+            // ONLY on desktop web preview wide viewports, render inside a 412px phone frame.
+            // Real Android/iOS devices ALWAYS use 100% of the native screen (essential for landscape gaming!).
+            if (!kIsWeb) return child;
             return LayoutBuilder(
               builder: (context, constraints) {
                 if (constraints.maxWidth <= 520) return child;

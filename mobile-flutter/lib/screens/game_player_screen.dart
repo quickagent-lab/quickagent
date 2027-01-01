@@ -45,7 +45,6 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
   bool _decodingFrame = false;
   bool _paused = false;
   bool _muted = false;
-  bool _landscape = false;
   bool _hasSaveFile = false;
   String? _error;
   String? _toast;
@@ -68,6 +67,13 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (!kIsWeb) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    }
     _bootEmulator();
   }
 
@@ -272,23 +278,6 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
     _showToast(next ? '已静音' : '已开启声音');
   }
 
-  Future<void> _toggleOrientation() async {
-    final next = !_landscape;
-    setState(() => _landscape = next);
-    if (next) {
-      await SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    } else {
-      await SystemChrome.setPreferredOrientations([
-        DeviceOrientation.portraitUp,
-      ]);
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    }
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -301,9 +290,6 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
     if (!kIsWeb) {
       SystemChrome.setPreferredOrientations([
         DeviceOrientation.portraitUp,
-        DeviceOrientation.portraitDown,
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
       ]);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
@@ -312,10 +298,7 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (_landscape) {
-      return _buildLandscapePlayer(context);
-    }
-    return _buildPortraitHandheld(context);
+    return _buildLandscapePlayer(context);
   }
 
   Widget _buildScreenCanvas({bool fillDark = false}) {
@@ -359,438 +342,248 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
     );
   }
 
-  Widget _buildPortraitHandheld(BuildContext context) {
+  Widget _buildLandscapePlayer(BuildContext context) {
     final p = widget.palette;
     final isGba = widget.system == EmuSystem.gba;
+    final aspect = isGba ? 3.0 / 2.0 : 256.0 / 240.0;
 
     return Scaffold(
-      backgroundColor: p.bgCanvas,
+      backgroundColor: const Color(0xFF0E1218),
       body: SafeArea(
-        child: Column(
-          children: [
-            // Compact Top Header + Quick Action Bar
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-              child: Row(
-                children: [
-                  _MiniIconPill(
-                    palette: p,
-                    icon: Icons.chevron_left_rounded,
-                    onTap: () => Navigator.of(context).pop(),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          widget.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: p.ink1,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          '${widget.system.label} · ${_fpsDisplay}fps',
-                          style: TextStyle(
-                            color: p.brandDeep,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  _MiniTextPill(
-                    palette: p,
-                    label: '存盘',
-                    accent: true,
-                    onTap: _saveState,
-                  ),
-                  const SizedBox(width: 6),
-                  _MiniTextPill(
-                    palette: p,
-                    label: '读盘',
-                    highlighted: _hasSaveFile,
-                    onTap: _loadState,
-                  ),
-                  const SizedBox(width: 6),
-                  _MiniIconPill(
-                    palette: p,
-                    icon: _muted
-                        ? Icons.volume_off_rounded
-                        : Icons.volume_up_rounded,
-                    onTap: _toggleMute,
-                  ),
-                  const SizedBox(width: 6),
-                  _MiniIconPill(
-                    palette: p,
-                    icon: Icons.screen_rotation_rounded,
-                    onTap: _toggleOrientation,
-                  ),
-                ],
-              ),
-            ),
+        top: false,
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final totalW = constraints.maxWidth;
+            final totalH = constraints.maxHeight;
+            // Reserve left & right dedicated handheld grip columns so ZERO buttons
+            // ever overlap the center game screen!
+            final idealScreenW = (totalH - 12).clamp(200.0, totalH) * aspect;
+            final sideW = ((totalW - idealScreenW) / 2).clamp(164.0, 232.0);
+            final dpadSize = (sideW - 18).clamp(138.0, 166.0);
 
-            // Screen Bezel Card (floating pure white shadow bezel)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
-              child: Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF181D24),
-                      borderRadius: BorderRadius.circular(22),
-                      boxShadow: p.floatShadow,
+            return Stack(
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // ── LEFT GRIP: Exit, FPS, GBA L, D-Pad, SELECT ──
+                    SizedBox(
+                      width: sideW,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 10, 6, 10),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                _OverlayPill(
+                                  icon: Icons.chevron_left_rounded,
+                                  label: '退出',
+                                  onTap: () => Navigator.of(context).pop(),
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: _OverlayPill(
+                                    label:
+                                        '${widget.system.label} $_fpsDisplay',
+                                    onTap: null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (isGba) ...[
+                              const SizedBox(height: 8),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: _MultiTouchHoldButton(
+                                  palette: p,
+                                  label: 'L',
+                                  width: (sideW - 24).clamp(90.0, 132.0),
+                                  height: 34,
+                                  radius: 12,
+                                  translucent: true,
+                                  onChanged: (down) {
+                                    _shoulderMask = down
+                                        ? (_shoulderMask | EmuButtons.l)
+                                        : (_shoulderMask & ~EmuButtons.l);
+                                    _syncButtons();
+                                  },
+                                ),
+                              ),
+                            ],
+                            Expanded(
+                              child: Center(
+                                child: _MultiTouchDpad(
+                                  palette: p,
+                                  size: dpadSize,
+                                  translucent: true,
+                                  onMaskChanged: (mask) {
+                                    if (mask != _dpadMask) {
+                                      _dpadMask = mask;
+                                      _syncButtons();
+                                    }
+                                  },
+                                ),
+                              ),
+                            ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                _MultiTouchHoldButton(
+                                  palette: p,
+                                  label: 'SELECT',
+                                  width: 76,
+                                  height: 28,
+                                  radius: 999,
+                                  fontSize: 10,
+                                  translucent: true,
+                                  onChanged: (down) {
+                                    _systemMask = down
+                                        ? (_systemMask | EmuButtons.select)
+                                        : (_systemMask & ~EmuButtons.select);
+                                    _syncButtons();
+                                  },
+                                ),
+                                const SizedBox(width: 8),
+                                _OverlayPill(
+                                  icon: Icons.refresh_rounded,
+                                  onTap: _resetGame,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    child: _buildScreenCanvas(),
-                  ),
-                  if (_toast != null)
-                    Positioned(
-                      bottom: 18,
+
+                    // ── CENTER: 100% UNOBSTRUCTED FULL-HEIGHT GAME SCREEN ──
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 6,
+                          horizontal: 2,
+                        ),
+                        child: Center(
+                          child: _buildScreenCanvas(fillDark: true),
+                        ),
+                      ),
+                    ),
+
+                    // ── RIGHT GRIP: SL/Mute/Portrait, GBA R, TB/TA/B/A, START ──
+                    SizedBox(
+                      width: sideW,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 10, 10, 10),
+                        child: Column(
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 5,
+                              alignment: WrapAlignment.end,
+                              children: [
+                                _OverlayPill(
+                                  label: '存盘',
+                                  onTap: _saveState,
+                                ),
+                                _OverlayPill(
+                                  label: '读盘',
+                                  highlighted: _hasSaveFile,
+                                  onTap: _loadState,
+                                ),
+                                _OverlayPill(
+                                  icon: _muted
+                                      ? Icons.volume_off_rounded
+                                      : Icons.volume_up_rounded,
+                                  onTap: _toggleMute,
+                                ),
+                              ],
+                            ),
+                            if (isGba) ...[
+                              const SizedBox(height: 8),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: _MultiTouchHoldButton(
+                                  palette: p,
+                                  label: 'R',
+                                  width: (sideW - 24).clamp(90.0, 132.0),
+                                  height: 34,
+                                  radius: 12,
+                                  translucent: true,
+                                  onChanged: (down) {
+                                    _shoulderMask = down
+                                        ? (_shoulderMask | EmuButtons.r)
+                                        : (_shoulderMask & ~EmuButtons.r);
+                                    _syncButtons();
+                                  },
+                                ),
+                              ),
+                            ],
+                            Expanded(
+                              child: Center(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: _MultiTouchActionPad(
+                                    palette: p,
+                                    compact: true,
+                                    translucent: true,
+                                    onMaskChanged: (mask) {
+                                      if (mask != _actionMask) {
+                                        _actionMask = mask;
+                                        _syncButtons();
+                                      }
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Center(
+                              child: _MultiTouchHoldButton(
+                                palette: p,
+                                label: 'START',
+                                width: 84,
+                                height: 28,
+                                radius: 999,
+                                fontSize: 10.5,
+                                translucent: true,
+                                onChanged: (down) {
+                                  _systemMask = down
+                                      ? (_systemMask | EmuButtons.start)
+                                      : (_systemMask & ~EmuButtons.start);
+                                  _syncButtons();
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_toast != null)
+                  Positioned(
+                    top: 14,
+                    left: 0,
+                    right: 0,
+                    child: Center(
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 5,
-                        ),
+                            horizontal: 14, vertical: 6),
                         decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.78),
+                          color: Colors.black.withValues(alpha: 0.8),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
                           _toast!,
                           style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                          ),
+                              color: Colors.white, fontSize: 12),
                         ),
                       ),
                     ),
-                ],
-              ),
-            ),
-
-            // Pure-Paper Tactile Handheld Deck
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: Column(
-                  children: [
-                    // GBA L / R shoulder bumpers (and Reset chip in center)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        if (isGba)
-                          _MultiTouchHoldButton(
-                            palette: p,
-                            label: 'L',
-                            width: 82,
-                            height: 36,
-                            radius: 14,
-                            onChanged: (down) {
-                              _shoulderMask = down
-                                  ? (_shoulderMask | EmuButtons.l)
-                                  : (_shoulderMask & ~EmuButtons.l);
-                              _syncButtons();
-                            },
-                          )
-                        else
-                          const SizedBox(width: 82),
-                        _MiniTextPill(
-                          palette: p,
-                          label: '重启',
-                          onTap: _resetGame,
-                        ),
-                        if (isGba)
-                          _MultiTouchHoldButton(
-                            palette: p,
-                            label: 'R',
-                            width: 82,
-                            height: 36,
-                            radius: 14,
-                            onChanged: (down) {
-                              _shoulderMask = down
-                                  ? (_shoulderMask | EmuButtons.r)
-                                  : (_shoulderMask & ~EmuButtons.r);
-                              _syncButtons();
-                            },
-                          )
-                        else
-                          const SizedBox(width: 82),
-                      ],
-                    ),
-
-                    // Main D-Pad + Action Buttons Row
-                    Expanded(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          _MultiTouchDpad(
-                            palette: p,
-                            size: 162,
-                            onMaskChanged: (mask) {
-                              if (mask != _dpadMask) {
-                                _dpadMask = mask;
-                                _syncButtons();
-                              }
-                            },
-                          ),
-                          _MultiTouchActionPad(
-                            palette: p,
-                            compact: false,
-                            onMaskChanged: (mask) {
-                              if (mask != _actionMask) {
-                                _actionMask = mask;
-                                _syncButtons();
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // SELECT & START pills
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          _MultiTouchHoldButton(
-                            palette: p,
-                            label: 'SELECT',
-                            width: 78,
-                            height: 30,
-                            radius: 999,
-                            fontSize: 10.5,
-                            onChanged: (down) {
-                              _systemMask = down
-                                  ? (_systemMask | EmuButtons.select)
-                                  : (_systemMask & ~EmuButtons.select);
-                              _syncButtons();
-                            },
-                          ),
-                          const SizedBox(width: 24),
-                          _MultiTouchHoldButton(
-                            palette: p,
-                            label: 'START',
-                            width: 78,
-                            height: 30,
-                            radius: 999,
-                            fontSize: 10.5,
-                            onChanged: (down) {
-                              _systemMask = down
-                                  ? (_systemMask | EmuButtons.start)
-                                  : (_systemMask & ~EmuButtons.start);
-                              _syncButtons();
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
+                  ),
+              ],
+            );
+          },
         ),
-      ),
-    );
-  }
-
-  Widget _buildLandscapePlayer(BuildContext context) {
-    final p = widget.palette;
-    final isGba = widget.system == EmuSystem.gba;
-
-    return Scaffold(
-      backgroundColor: const Color(0xFF0A0D12),
-      body: Stack(
-        children: [
-          // Centered crisp game screen
-          Center(child: _buildScreenCanvas(fillDark: true)),
-
-          // Top floating utility strip
-          Positioned(
-            top: 10,
-            left: 16,
-            right: 16,
-            child: Row(
-              children: [
-                _OverlayPill(
-                  icon: Icons.chevron_left_rounded,
-                  label: '退出',
-                  onTap: () => Navigator.of(context).pop(),
-                ),
-                const SizedBox(width: 8),
-                _OverlayPill(
-                  label: '${widget.system.label} ${_fpsDisplay}fps',
-                  onTap: null,
-                ),
-                const Spacer(),
-                _OverlayPill(label: '存盘', onTap: _saveState),
-                const SizedBox(width: 6),
-                _OverlayPill(label: '读盘', onTap: _loadState),
-                const SizedBox(width: 6),
-                _OverlayPill(
-                  icon: _muted
-                      ? Icons.volume_off_rounded
-                      : Icons.volume_up_rounded,
-                  onTap: _toggleMute,
-                ),
-                const SizedBox(width: 6),
-                _OverlayPill(
-                  icon: Icons.screen_rotation_rounded,
-                  label: '竖屏',
-                  onTap: _toggleOrientation,
-                ),
-              ],
-            ),
-          ),
-
-          // GBA L/R translucent shoulders
-          if (isGba) ...[
-            Positioned(
-              top: 56,
-              left: 22,
-              child: _MultiTouchHoldButton(
-                palette: p,
-                label: 'L',
-                width: 84,
-                height: 38,
-                radius: 14,
-                translucent: true,
-                onChanged: (down) {
-                  _shoulderMask = down
-                      ? (_shoulderMask | EmuButtons.l)
-                      : (_shoulderMask & ~EmuButtons.l);
-                  _syncButtons();
-                },
-              ),
-            ),
-            Positioned(
-              top: 56,
-              right: 22,
-              child: _MultiTouchHoldButton(
-                palette: p,
-                label: 'R',
-                width: 84,
-                height: 38,
-                radius: 14,
-                translucent: true,
-                onChanged: (down) {
-                  _shoulderMask = down
-                      ? (_shoulderMask | EmuButtons.r)
-                      : (_shoulderMask & ~EmuButtons.r);
-                  _syncButtons();
-                },
-              ),
-            ),
-          ],
-
-          // Left D-Pad overlay
-          Positioned(
-            left: 22,
-            bottom: 24,
-            child: _MultiTouchDpad(
-              palette: p,
-              size: 158,
-              translucent: true,
-              onMaskChanged: (mask) {
-                if (mask != _dpadMask) {
-                  _dpadMask = mask;
-                  _syncButtons();
-                }
-              },
-            ),
-          ),
-
-          // Right Action cluster overlay
-          Positioned(
-            right: 22,
-            bottom: 24,
-            child: _MultiTouchActionPad(
-              palette: p,
-              compact: true,
-              translucent: true,
-              onMaskChanged: (mask) {
-                if (mask != _actionMask) {
-                  _actionMask = mask;
-                  _syncButtons();
-                }
-              },
-            ),
-          ),
-
-          // Bottom center SELECT / START
-          Positioned(
-            bottom: 14,
-            left: 0,
-            right: 0,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _MultiTouchHoldButton(
-                  palette: p,
-                  label: 'SELECT',
-                  width: 72,
-                  height: 28,
-                  radius: 999,
-                  fontSize: 10,
-                  translucent: true,
-                  onChanged: (down) {
-                    _systemMask = down
-                        ? (_systemMask | EmuButtons.select)
-                        : (_systemMask & ~EmuButtons.select);
-                    _syncButtons();
-                  },
-                ),
-                const SizedBox(width: 18),
-                _MultiTouchHoldButton(
-                  palette: p,
-                  label: 'START',
-                  width: 72,
-                  height: 28,
-                  radius: 999,
-                  fontSize: 10,
-                  translucent: true,
-                  onChanged: (down) {
-                    _systemMask = down
-                        ? (_systemMask | EmuButtons.start)
-                        : (_systemMask & ~EmuButtons.start);
-                    _syncButtons();
-                  },
-                ),
-              ],
-            ),
-          ),
-
-          if (_toast != null)
-            Positioned(
-              top: 56,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.78),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    _toast!,
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -1200,93 +993,18 @@ class _MultiTouchHoldButtonState extends State<_MultiTouchHoldButton> {
   }
 }
 
-class _MiniIconPill extends StatelessWidget {
-  final PaperPalette palette;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _MiniIconPill({
-    required this.palette,
-    required this.icon,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: palette.bgPaper,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          padding: const EdgeInsets.all(7),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: palette.cardShadow,
-          ),
-          child: Icon(icon, size: 18, color: palette.ink1),
-        ),
-      ),
-    );
-  }
-}
-
-class _MiniTextPill extends StatelessWidget {
-  final PaperPalette palette;
-  final String label;
-  final bool accent;
-  final bool highlighted;
-  final VoidCallback onTap;
-
-  const _MiniTextPill({
-    required this.palette,
-    required this.label,
-    this.accent = false,
-    this.highlighted = false,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final bg = accent
-        ? palette.brandMist
-        : (highlighted ? palette.ochreSoft : palette.bgPaper);
-    final fg = accent
-        ? palette.brandDeep
-        : (highlighted ? palette.ochre : palette.ink2);
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: accent || highlighted ? null : palette.cardShadow,
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: fg,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _OverlayPill extends StatelessWidget {
   final IconData? icon;
   final String? label;
+  final bool highlighted;
   final VoidCallback? onTap;
 
-  const _OverlayPill({this.icon, this.label, required this.onTap});
+  const _OverlayPill({
+    this.icon,
+    this.label,
+    this.highlighted = false,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1295,7 +1013,9 @@ class _OverlayPill extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.56),
+          color: highlighted
+              ? const Color(0xFFD97706).withValues(alpha: 0.78)
+              : Colors.white.withValues(alpha: 0.14),
           borderRadius: BorderRadius.circular(999),
         ),
         child: Row(
