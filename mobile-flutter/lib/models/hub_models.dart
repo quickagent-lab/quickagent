@@ -275,6 +275,12 @@ class HubGameInvite {
   }
 }
 
+class HubStickerPayload {
+  final String id;
+  final String label;
+  const HubStickerPayload({required this.id, required this.label});
+}
+
 class HubMail {
   final int seq;
   final String from;
@@ -298,6 +304,23 @@ class HubMail {
 
   HubGameInvite? get gameInvite =>
       recalledAt != null ? null : HubGameInvite.tryParse(text);
+
+  HubStickerPayload? get stickerPayload {
+    if (recalledAt != null || kind != 'sticker') return null;
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is Map<String, dynamic>) {
+        final id = (decoded['id'] ?? '').toString().trim();
+        if (id.isNotEmpty) {
+          return HubStickerPayload(
+            id: id,
+            label: (decoded['label'] ?? '表情').toString(),
+          );
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
 
   HubAttachmentMeta? get attachmentMeta {
     if (kind != 'file' && kind != 'image') return null;

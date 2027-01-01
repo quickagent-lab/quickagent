@@ -32,5 +32,7 @@ flutter:
     - assets/studio/
     - assets/settings/
     - assets/avatars/
+    - assets/hub-stickers/
+    - assets/hub-stickers-hc/
     - assets/material-icons/
     - assets/ui/

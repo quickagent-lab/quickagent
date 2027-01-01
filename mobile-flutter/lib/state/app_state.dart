@@ -1436,10 +1436,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> sendHubText(String text) async {
+  Future<String?> sendHubText(String text) async {
     final clean = text.trim();
     final room = activeRoom;
-    if (clean.isEmpty || room == null) return;
+    if (clean.isEmpty) return null;
+    if (room == null) return '请先选择一个聊天会话或好友';
     if (demoMode) {
       final list = _messagesByRoom.putIfAbsent(room.id, () => []);
       final nextSeq = list.isEmpty ? 1 : list.last.seq + 1;
@@ -1449,16 +1450,59 @@ class AppState extends ChangeNotifier {
         roomId: room.id,
         sender: '梁辰',
         createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-        kind: 'chat',
+        kind: 'text',
         text: clean,
       ));
       notifyListeners();
-      return;
+      return null;
     }
     final d = device;
-    if (d == null) return;
-    await hubApi.sendMessage(d, roomId: room.id, text: clean);
-    await syncHubNow();
+    if (d == null) return '请先登录 Hub 服务器';
+    try {
+      await hubApi.sendMessage(d, roomId: room.id, text: clean, kind: 'text');
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String?> sendHubSticker({
+    required String id,
+    required String label,
+  }) async {
+    final room = activeRoom;
+    if (room == null) return '请先选择一个聊天会话或好友';
+    final payload = jsonEncode({'id': id, 'label': label});
+    if (demoMode) {
+      final list = _messagesByRoom.putIfAbsent(room.id, () => []);
+      final nextSeq = list.isEmpty ? 1 : list.last.seq + 1;
+      list.add(HubMail(
+        seq: nextSeq,
+        from: 'me',
+        roomId: room.id,
+        sender: '梁辰',
+        createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        kind: 'sticker',
+        text: payload,
+      ));
+      notifyListeners();
+      return null;
+    }
+    final d = device;
+    if (d == null) return '请先登录 Hub 服务器';
+    try {
+      await hubApi.sendMessage(
+        d,
+        roomId: room.id,
+        text: payload,
+        kind: 'sticker',
+      );
+      await syncHubNow();
+      return null;
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
   }
 
   Future<void> loadDriveForActiveRoom({String query = ''}) async {

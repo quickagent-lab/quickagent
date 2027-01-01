@@ -160,6 +160,8 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
 
   static String _previewMailText(HubMail m) {
     if (m.recalledAt != null) return '撤回了一条消息';
+    final stk = m.stickerPayload;
+    if (stk != null) return '[表情] ${stk.label}';
     final inv = m.gameInvite;
     if (inv != null) return '[2P联机邀请] ${inv.title}';
     if (m.kind == 'image') return '[图片]';

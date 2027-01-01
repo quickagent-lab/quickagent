@@ -194,7 +194,7 @@ class HubApiClient {
     HubDevice device, {
     required String roomId,
     required String text,
-    String kind = 'chat',
+    String kind = 'text',
   }) async {
     final client =
         _buildClient(device.server, timeout: const Duration(seconds: 12));

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/hub_models.dart';
+import '../models/hub_stickers.dart';
 import '../services/file_opener.dart';
 import '../state/app_state.dart';
 import '../theme/paper_tone.dart';
@@ -37,12 +38,28 @@ class HubScreen extends StatefulWidget {
 class _HubScreenState extends State<HubScreen> {
   int _subTab = 0; // 0 = 消息, 1 = 云盘, 2 = 好友
   String _driveFilter = 'all';
+  bool _pickerOpen = false;
+  int _pickerTab = 0; // 0 = 小绿团, 1 = 寄居蟹, 2 = Emoji
+  bool _sendingMsg = false;
   final TextEditingController _msgCtrl = TextEditingController();
+  final ScrollController _chatScrollCtrl = ScrollController();
 
   @override
   void dispose() {
     _msgCtrl.dispose();
+    _chatScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _scrollChatToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_chatScrollCtrl.hasClients) return;
+      _chatScrollCtrl.animateTo(
+        _chatScrollCtrl.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   Future<void> _pickAndUploadFile({bool alsoSaveToDrive = true}) async {
@@ -665,6 +682,7 @@ class _HubScreenState extends State<HubScreen> {
                   ),
                 )
               : ListView.separated(
+                  controller: _chatScrollCtrl,
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
                   itemCount: msgs.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 12),
@@ -673,6 +691,7 @@ class _HubScreenState extends State<HubScreen> {
                     final isMine = m.from == myId || m.from == 'me';
                     final att = m.recalledAt == null ? m.attachmentMeta : null;
                     final gameInvite = m.gameInvite;
+                    final sticker = m.stickerPayload;
                     final avatar = QaAvatar(
                       avatarKey: isMine
                           ? s.meAvatar
@@ -739,6 +758,31 @@ class _HubScreenState extends State<HubScreen> {
                           isMarkdown: att.isMarkdown,
                         ),
                       );
+                    } else if (sticker != null) {
+                      final def = lookupHubSticker(sticker.id);
+                      bubble = def != null
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Image.asset(
+                                def.assetPath,
+                                width: widget.miniMode ? 84 : 112,
+                                height: widget.miniMode ? 84 : 112,
+                                fit: BoxFit.contain,
+                              ),
+                            )
+                          : ShadowPaperCard(
+                              palette: p,
+                              color: isMine ? p.bgUser : p.bgPaper,
+                              radius: 16,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              child: Text(
+                                '[表情] ${sticker.label}',
+                                style: TextStyle(color: p.ink2, fontSize: 13),
+                              ),
+                            );
                     } else if (gameInvite != null) {
                       final isMyActiveHost = s.gameSession.isHostingNetplay &&
                           s.gameSession.netplayRoomId == gameInvite.roomId;
@@ -923,9 +967,14 @@ class _HubScreenState extends State<HubScreen> {
               ],
             ),
           ),
-        // Floating shadow chat input pill with real file/image upload button
+        // Floating shadow chat input pill with file/image upload & sticker/emoji picker
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+          padding: EdgeInsets.fromLTRB(
+            14,
+            4,
+            14,
+            _pickerOpen ? 6 : 12,
+          ),
           child: Container(
             padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
             decoration: BoxDecoration(
@@ -949,14 +998,17 @@ class _HubScreenState extends State<HubScreen> {
                     child: Icon(Icons.add_rounded, size: 20, color: p.ink2),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: TextField(
                     controller: _msgCtrl,
+                    onTap: () {
+                      if (_pickerOpen) setState(() => _pickerOpen = false);
+                    },
                     onSubmitted: (_) => _sendMsg(),
                     style: TextStyle(color: p.ink1, fontSize: 13.5),
                     decoration: InputDecoration(
-                      hintText: '输入消息，或点左侧 + 传文件/图片…',
+                      hintText: '输入消息…',
                       hintStyle: TextStyle(color: p.ink3, fontSize: 12.8),
                       border: InputBorder.none,
                       isDense: true,
@@ -964,12 +1016,33 @@ class _HubScreenState extends State<HubScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
+                InkWell(
+                  key: const Key('hub_sticker_btn'),
+                  onTap: () {
+                    FocusScope.of(context).unfocus();
+                    setState(() => _pickerOpen = !_pickerOpen);
+                  },
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: _pickerOpen ? p.brandMist : Colors.transparent,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.sentiment_satisfied_alt_rounded,
+                      size: 21,
+                      color: _pickerOpen ? p.brandDeep : p.ink2,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
                 Material(
-                  color: p.ctaBg,
+                  color: _sendingMsg ? p.ink4 : p.ctaBg,
                   shape: const CircleBorder(),
                   child: InkWell(
-                    onTap: _sendMsg,
+                    onTap: _sendingMsg ? null : _sendMsg,
                     customBorder: const CircleBorder(),
                     child: Padding(
                       padding: const EdgeInsets.all(8.5),
@@ -985,15 +1058,176 @@ class _HubScreenState extends State<HubScreen> {
             ),
           ),
         ),
+        if (_pickerOpen) _buildStickerEmojiPicker(s, p),
       ],
     );
   }
 
-  void _sendMsg() {
+  Widget _buildStickerEmojiPicker(AppState s, PaperPalette p) {
+    final stickers =
+        _pickerTab == 0 ? kSproutyStickers : kHermitCrabStickers;
+    final panelH = widget.miniMode ? 148.0 : 228.0;
+
+    return Container(
+      height: panelH,
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      decoration: BoxDecoration(
+        color: p.bgPaper,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: p.floatShadow,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 7, 10, 5),
+            child: Row(
+              children: [
+                _HubSeg(
+                  palette: p,
+                  label: '小绿团',
+                  active: _pickerTab == 0,
+                  onTap: () => setState(() => _pickerTab = 0),
+                ),
+                const SizedBox(width: 4),
+                _HubSeg(
+                  palette: p,
+                  label: '寄居蟹',
+                  active: _pickerTab == 1,
+                  onTap: () => setState(() => _pickerTab = 1),
+                ),
+                const SizedBox(width: 4),
+                _HubSeg(
+                  palette: p,
+                  label: 'Emoji',
+                  active: _pickerTab == 2,
+                  onTap: () => setState(() => _pickerTab = 2),
+                ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: () => setState(() => _pickerOpen = false),
+                  child: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 20,
+                    color: p.ink3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _pickerTab == 2
+                ? GridView.builder(
+                    padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 8,
+                      mainAxisSpacing: 4,
+                      crossAxisSpacing: 4,
+                    ),
+                    itemCount: kHubQuickEmojis.length,
+                    itemBuilder: (_, i) {
+                      final emo = kHubQuickEmojis[i];
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => _insertEmoji(emo),
+                        child: Center(
+                          child: Text(
+                            emo,
+                            style: const TextStyle(fontSize: 21),
+                          ),
+                        ),
+                      );
+                    },
+                  )
+                : GridView.builder(
+                    padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: widget.miniMode ? 5 : 4,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: 0.88,
+                    ),
+                    itemCount: stickers.length,
+                    itemBuilder: (_, i) {
+                      final st = stickers[i];
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _sendSticker(st),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Image.asset(
+                                  st.assetPath,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              st.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: p.ink3,
+                                fontSize: 10,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _insertEmoji(String emo) {
+    final text = _msgCtrl.text;
+    final sel = _msgCtrl.selection;
+    final start = sel.isValid ? sel.start : text.length;
+    final end = sel.isValid ? sel.end : text.length;
+    final next = text.replaceRange(start, end, emo);
+    _msgCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + emo.length),
+    );
+  }
+
+  Future<void> _sendSticker(HubStickerDef st) async {
+    if (_sendingMsg) return;
+    setState(() {
+      _sendingMsg = true;
+      _pickerOpen = false;
+    });
+    final err = await widget.state.sendHubSticker(id: st.id, label: st.label);
+    if (!mounted) return;
+    setState(() => _sendingMsg = false);
+    if (err != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+    } else {
+      _scrollChatToBottom();
+    }
+  }
+
+  Future<void> _sendMsg() async {
     final txt = _msgCtrl.text.trim();
-    if (txt.isEmpty) return;
+    if (txt.isEmpty || _sendingMsg) return;
     _msgCtrl.clear();
-    widget.state.sendHubText(txt);
+    setState(() => _sendingMsg = true);
+    final err = await widget.state.sendHubText(txt);
+    if (!mounted) return;
+    setState(() => _sendingMsg = false);
+    if (err != null) {
+      _msgCtrl.text = txt;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+    } else {
+      _scrollChatToBottom();
+    }
   }
 
   Widget _buildCloudDrive(AppState s, HubRoom? room) {
