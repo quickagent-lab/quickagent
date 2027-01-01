@@ -501,3 +501,63 @@ impl QuickAgentApp {
         }
     }
 }
+
+#[cfg(test)]
+mod sync_selection_tests {
+    use super::*;
+
+    fn room_json(id: &str) -> serde_json::Value {
+        json!({
+            "id": id,
+            "name": format!("room-{id}"),
+            "kind": "meeting",
+            "online": true,
+            "members": 3,
+            "host": true,
+            "project": null,
+            "agents": [],
+            "peer_id": null,
+            "is_private_drive": false,
+            "my_role": "owner",
+            "owner_id": "me",
+            "invite_code": null,
+            "voice": [],
+            "shares": []
+        })
+    }
+
+    fn page_for(ids: &[&str]) -> HubPage {
+        let rooms: Vec<_> = ids.iter().map(|id| room_json(id)).collect();
+        serde_json::from_value(json!({
+            "rooms": rooms,
+            "invitations": [],
+            "active": null,
+            "messages": [],
+            "cursor": 0,
+            "more": false
+        }))
+        .expect("valid HubPage")
+    }
+
+    #[test]
+    fn apply_page_reselects_when_selected_room_removed_by_sync() {
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+        let h = &mut app.hub;
+        assert!(!h.apply_page(page_for(&["m1", "m2"]), false));
+        assert_eq!(h.selected, "m1");
+
+        h.apply_page(page_for(&["m2"]), false);
+        assert_eq!(h.selected, "m2");
+    }
+
+    #[test]
+    fn apply_page_keeps_still_present_selected_room() {
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1280.0, 800.0), 1.0);
+        let h = &mut app.hub;
+        h.apply_page(page_for(&["m1", "m2"]), false);
+        h.select("m2".into());
+
+        h.apply_page(page_for(&["m1", "m2"]), false);
+        assert_eq!(h.selected, "m2");
+    }
+}

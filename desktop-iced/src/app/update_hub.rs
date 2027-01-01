@@ -634,7 +634,7 @@ impl Hub {
         )
     }
 
-    fn apply_page(&mut self, page: HubPage, persist: bool) -> bool {
+    pub(super) fn apply_page(&mut self, page: HubPage, persist: bool) -> bool {
         if page.cursor < self.cursor || (page.more && page.cursor == self.cursor) {
             self.status = "同步游标无效".into();
             return false;
@@ -656,7 +656,7 @@ impl Hub {
             self.colleague.clear();
         }
         self.active = page.active;
-        if self.selected.is_empty()
+        if (self.selected.is_empty() || !self.rooms.iter().any(|r| r.id == self.selected))
             && let Some(room) = self.rooms.first()
         {
             self.select(room.id.clone());
