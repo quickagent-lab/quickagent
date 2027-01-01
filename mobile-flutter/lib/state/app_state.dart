@@ -691,7 +691,9 @@ class AppState extends ChangeNotifier {
           model: rs['model']?.toString() ?? selectedModel,
           timeLabel: rs['status']?.toString() == 'running' ? '运行中' : '电脑端',
           mode: AiWorkMode.remotePc,
-          messages: isCur ? liveMsgs : (_cachedRemoteMsgs[tid] ?? []),
+          messages: isCur
+              ? liveMsgs
+              : List<AiTurnMessage>.from(_cachedRemoteMsgs[tid] ?? const []),
         ));
       }
       activeRemoteSessionId = activeTid;
@@ -1629,28 +1631,90 @@ class AppState extends ChangeNotifier {
       shareClient.sendRemoteAction('send', clean);
     }
 
-    final session = activeAiSession;
+    // Ensure we always have a real mutable session in `aiSessions`
+    AiChatSession session = activeAiSession;
+    if (session.id == 'cloud_empty' || session.id == 'remote_empty') {
+      final newId = 's_${DateTime.now().microsecondsSinceEpoch}';
+      final created = AiChatSession(
+        id: newId,
+        title: clean.length > 26 ? '${clean.substring(0, 26)}…' : clean,
+        workspace: aiMode == AiWorkMode.cloud
+            ? '云端工作区'
+            : activeDesktop.workspace,
+        model: selectedModel,
+        timeLabel: '刚刚',
+        mode: aiMode,
+        messages: <AiTurnMessage>[],
+      );
+      aiSessions.insert(0, created);
+      if (aiMode == AiWorkMode.cloud) {
+        activeCloudSessionId = newId;
+      } else {
+        activeRemoteSessionId = newId;
+      }
+      session = created;
+    }
+
     session.messages.add(AiTurnMessage(
       id: 'u_${DateTime.now().microsecondsSinceEpoch}',
       isUser: true,
       text: clean,
       timestamp: DateTime.now(),
     ));
+    _pendingSwitchTaskId = null;
+    _pendingSwitchUntil = null;
+    remoteSwitching = false;
+    _lastRemoteFingerprint = '';
     notifyListeners();
 
-    if (session.mode == AiWorkMode.remotePc &&
-        remoteControlLive &&
-        device != null) {
-      hubApi
-          .sendRemoteCommand(
-            device!,
-            nodeId: activeDesktop.id,
-            kind: 'send_prompt',
-            payload: {'text': clean},
-          )
-          .then((_) => syncRemoteNodesNow())
-          .catchError((_) {});
-      return;
+    if (session.mode == AiWorkMode.remotePc) {
+      if (remoteControlLive && device != null) {
+        // Optimistic status until desktop streams real reply
+        final pendingId = 'pending_${DateTime.now().microsecondsSinceEpoch}';
+        session.messages.add(AiTurnMessage(
+          id: pendingId,
+          isUser: false,
+          text: '已发送给 **${activeDesktop.name}**，正在等待桌面端执行…',
+          timestamp: DateTime.now(),
+        ));
+        notifyListeners();
+        hubApi
+            .sendRemoteCommand(
+              device!,
+              nodeId: activeDesktop.id,
+              kind: 'send_prompt',
+              payload: {'text': clean, 'model': selectedModel},
+            )
+            .then((_) {
+          for (final ms in const [500, 1200, 2500, 4500, 7500]) {
+            Future<void>.delayed(Duration(milliseconds: ms), () {
+              syncRemoteNodesNow();
+            });
+          }
+        }).catchError((Object err) {
+          session.messages.removeWhere((m) => m.id == pendingId);
+          session.messages.add(AiTurnMessage(
+            id: 'err_${DateTime.now().microsecondsSinceEpoch}',
+            isUser: false,
+            isError: true,
+            text: '发送到电脑端失败：${err.toString().replaceFirst('Exception: ', '')}',
+            timestamp: DateTime.now(),
+          ));
+          notifyListeners();
+        });
+        return;
+      }
+      if (!demoMode) {
+        session.messages.add(AiTurnMessage(
+          id: 'err_${DateTime.now().microsecondsSinceEpoch}',
+          isUser: false,
+          isError: true,
+          text: '当前没有在线桌面端，请先确认电脑端 QuickAgent 已登录同一 Hub 服务器。',
+          timestamp: DateTime.now(),
+        ));
+        notifyListeners();
+        return;
+      }
     }
 
     Future<void>.delayed(const Duration(milliseconds: 420), () {

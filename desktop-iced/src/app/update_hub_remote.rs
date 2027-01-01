@@ -326,6 +326,12 @@ impl QuickAgentApp {
                             running || interject,
                         ));
                         tasks.push(self.notify_toast("已收到手机端远程指令", false));
+                        tasks.push(Task::perform(
+                            async {
+                                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                            },
+                            |_| Message::Hub(A::RemoteTick),
+                        ));
                     }
                 }
                 "stop" => {
