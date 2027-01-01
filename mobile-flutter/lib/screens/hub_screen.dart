@@ -11,6 +11,7 @@ import '../state/app_state.dart';
 import '../theme/paper_tone.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/hub_contacts_view.dart';
+import 'game_player_screen.dart';
 import 'markdown_reader_screen.dart';
 
 /// Tab 1: 聊天 — Messages + Room Cloud Drive + Colleague Discovery unified.
@@ -671,6 +672,7 @@ class _HubScreenState extends State<HubScreen> {
                     final m = msgs[i];
                     final isMine = m.from == myId || m.from == 'me';
                     final att = m.recalledAt == null ? m.attachmentMeta : null;
+                    final gameInvite = m.gameInvite;
                     final avatar = QaAvatar(
                       avatarKey: isMine
                           ? s.meAvatar
@@ -735,6 +737,109 @@ class _HubScreenState extends State<HubScreen> {
                           fileName: att.name,
                           size: att.size,
                           isMarkdown: att.isMarkdown,
+                        ),
+                      );
+                    } else if (gameInvite != null) {
+                      final isMyActiveHost = s.gameSession.isHostingNetplay &&
+                          s.gameSession.netplayRoomId == gameInvite.roomId;
+                      bubble = ShadowPaperCard(
+                        palette: p,
+                        radius: 18,
+                        padding: const EdgeInsets.all(13),
+                        onTap: () {
+                          if (s.device == null) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('请先登录 122 Hub 服务器再加入 2P 联机'),
+                              ),
+                            );
+                            return;
+                          }
+                          if (widget.miniMode && widget.onCloseMini != null) {
+                            widget.onCloseMini!();
+                          }
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => isMyActiveHost
+                                  ? GamePlayerScreen(
+                                      state: s,
+                                      palette: p,
+                                      resumeActive: true,
+                                    )
+                                  : GamePlayerScreen(
+                                      state: s,
+                                      palette: p,
+                                      joinInvite: gameInvite,
+                                    ),
+                            ),
+                          );
+                        },
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 236),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const QaAssetIcon(
+                                    'assets/studio/nes.png',
+                                    size: 32,
+                                  ),
+                                  const SizedBox(width: 9),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          gameInvite.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: p.ink1,
+                                            fontSize: 13.8,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${gameInvite.hostName} 邀请你 2P 双打联机',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: p.ink3,
+                                            fontSize: 11.2,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 7.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: p.brandMist,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  isMyActiveHost
+                                      ? '回到我的 1P 房间'
+                                      : '点击加入 2P 联机',
+                                  style: TextStyle(
+                                    color: p.brandDeep,
+                                    fontSize: 12.2,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       );
                     } else {

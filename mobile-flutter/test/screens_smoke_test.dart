@@ -1,9 +1,13 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quickagent_mobile/main.dart';
 import 'package:quickagent_mobile/models/game_models.dart';
+import 'package:quickagent_mobile/models/hub_models.dart';
 import 'package:quickagent_mobile/services/emu_engine.dart';
 import 'package:quickagent_mobile/services/hub_client.dart';
+import 'package:quickagent_mobile/services/netplay_transport.dart';
 import 'package:quickagent_mobile/widgets/common_widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -32,6 +36,44 @@ void main() {
     expect(materialSvgForFile('deploy.ps1'), 'assets/material-icons/powershell.svg');
     expect(materialSvgForFile('CMakeLists.txt'), 'assets/material-icons/cmake.svg');
     expect(materialSvgForFile('libqa_emu.so'), 'assets/material-icons/exe.svg');
+  });
+
+  test('HubGameInvite & Netplay binary codec round-trip cleanly', () {
+    const inv = HubGameInvite(
+      roomId: 'np_abc123',
+      system: 'nes',
+      title: '热血物语',
+      hostName: '梁辰',
+    );
+    final encoded = inv.encodeMessageText();
+    final parsed = HubGameInvite.tryParse(encoded);
+    expect(parsed, isNotNull);
+    expect(parsed!.roomId, 'np_abc123');
+    expect(parsed.title, '热血物语');
+    expect(parsed.hostName, '梁辰');
+
+    if (NetplayTransport.isSupported) {
+      final rgba = Uint8List.fromList([
+        255, 0, 128, 255,
+        10, 200, 30, 255,
+        0, 0, 0, 255,
+        255, 255, 255, 255,
+      ]);
+      final pkt = NetplayTransport.encodeVideoPacket(7, 2, 2, rgba);
+      final dec = NetplayTransport.decodeVideoPacket(pkt);
+      expect(dec, isNotNull);
+      expect(dec!.seq, 7);
+      expect(dec.width, 2);
+      expect(dec.height, 2);
+      expect(dec.rgba, rgba);
+
+      final pcm = Uint8List.fromList([1, 2, 3, 4, 5, 6]);
+      final apkt = NetplayTransport.encodeAudioPacket(44100, pcm);
+      final adec = NetplayTransport.decodeAudioPacket(apkt);
+      expect(adec, isNotNull);
+      expect(adec!.sampleRate, 44100);
+      expect(adec.pcmBytes, pcm);
+    }
   });
 
   test('HubGameItem & EmuButtons bitmasks match native ABI', () {

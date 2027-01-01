@@ -287,6 +287,96 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
     }
   }
 
+  Future<void> _showJoinDesktopHostDialog() async {
+    final p = widget.state.palette;
+    final addrCtrl = TextEditingController();
+    final pinCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.bgPaper,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          '直连桌面端 2P 主机',
+          style: TextStyle(
+            color: p.ink1,
+            fontSize: 15.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '输入电脑 QuickAgent 复古游戏机开启联机后显示的地址（如 192.168.1.8:17654）：',
+              style: TextStyle(color: p.ink3, fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: p.bgTint,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: TextField(
+                controller: addrCtrl,
+                style: TextStyle(color: p.ink1, fontSize: 13.5),
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  hintText: '主机地址，如 192.168.1.8:17654',
+                  hintStyle: TextStyle(color: p.ink4, fontSize: 12.5),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: p.bgTint,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: TextField(
+                controller: pinCtrl,
+                style: TextStyle(color: p.ink1, fontSize: 13.5),
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  hintText: '房间 PIN（无密码可留空）',
+                  hintStyle: TextStyle(color: p.ink4, fontSize: 12.5),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('取消', style: TextStyle(color: p.ink3)),
+          ),
+          InkPillButton(
+            palette: p,
+            label: '加入 2P',
+            compact: true,
+            onTap: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    final addr = addrCtrl.text.trim();
+    final pin = pinCtrl.text.trim();
+    addrCtrl.dispose();
+    pinCtrl.dispose();
+    if (ok != true || addr.isEmpty || !mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => GamePlayerScreen(
+          state: widget.state,
+          palette: p,
+          joinDirectDesktop: (hostAddr: addr, pin: pin),
+        ),
+      ),
+    );
+  }
+
   Future<void> _deleteCachedRom(HubGameItem item) async {
     final root = await _ensureRomsRoot();
     if (root == null) return;
@@ -381,6 +471,12 @@ class _RetroConsoleScreenState extends State<RetroConsoleScreen> {
                           ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: '直连桌面主机 2P',
+                      onPressed: _showJoinDesktopHostDialog,
+                      icon: Icon(Icons.cast_connected_rounded,
+                          size: 20, color: p.brandDeep),
                     ),
                     IconButton(
                       tooltip: '导入本地 ROM',

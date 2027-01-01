@@ -25,6 +25,8 @@ class GamePlayerScreen extends StatefulWidget {
   final String? romPath;
   final String? biosPath;
   final bool resumeActive;
+  final HubGameInvite? joinInvite;
+  final ({String hostAddr, String pin})? joinDirectDesktop;
 
   const GamePlayerScreen({
     super.key,
@@ -35,6 +37,8 @@ class GamePlayerScreen extends StatefulWidget {
     this.romPath,
     this.biosPath,
     this.resumeActive = false,
+    this.joinInvite,
+    this.joinDirectDesktop,
   });
 
   @override
@@ -86,7 +90,22 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
   }
 
   Future<void> _attachSession() async {
-    if (widget.resumeActive && _session.hasCartridge) {
+    if (widget.joinInvite != null) {
+      final dev = widget.state.device;
+      if (dev != null) {
+        await _session.joinHubNetplayRoom(
+          hubApi: widget.state.hubApi,
+          device: dev,
+          invite: widget.joinInvite!,
+        );
+      }
+    } else if (widget.joinDirectDesktop != null) {
+      await _session.joinDirectDesktopRoom(
+        hostAddr: widget.joinDirectDesktop!.hostAddr,
+        pin: widget.joinDirectDesktop!.pin,
+        nickName: widget.state.device?.name ?? '手机2P',
+      );
+    } else if (widget.resumeActive && _session.hasCartridge) {
       await _session.setInPlayerView(true);
     } else if (widget.system != null &&
         widget.romPath != null &&
@@ -141,6 +160,8 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
 
   static String _previewMailText(HubMail m) {
     if (m.recalledAt != null) return '撤回了一条消息';
+    final inv = m.gameInvite;
+    if (inv != null) return '[2P联机邀请] ${inv.title}';
     if (m.kind == 'image') return '[图片]';
     if (m.kind == 'file') {
       final meta = m.attachmentMeta;
@@ -262,6 +283,216 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
   Future<void> _toggleMute() async {
     final nowMuted = await _session.toggleMute();
     _showToast(nowMuted ? '已静音' : '已开启声音');
+  }
+
+  Future<void> _showNetplayInviteDialog() async {
+    final s = widget.state;
+    final p = widget.palette;
+    final dev = s.device;
+    if (dev == null) {
+      _showToast('请先登录 122 Hub 服务器再发起 2P 联机');
+      return;
+    }
+    final chatRooms = [
+      ...s.rooms.where((r) => !r.isPersonalDrive),
+      ...s.rooms.where((r) => r.isPersonalDrive),
+    ];
+    if (chatRooms.isEmpty) {
+      _showToast('暂无可分享的聊天会话，请先添加好友或群聊');
+      return;
+    }
+
+    String selectedRoomId = (s.activeRoom != null &&
+            chatRooms.any((r) => r.id == s.activeRoom!.id))
+        ? s.activeRoom!.id
+        : chatRooms.first.id;
+    bool busy = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          final hosting = _session.isHostingNetplay;
+          final p2 = _session.netplayP2Name;
+          return Dialog(
+            backgroundColor: p.bgPaper,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 380),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.people_alt_rounded,
+                          size: 20,
+                          color: p.brandDeep,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'NES 2P 联机邀请',
+                            style: TextStyle(
+                              color: p.ink1,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: hosting ? p.brandMist : p.bgTint,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            hosting
+                                ? (p2 != null ? '2P已连：$p2' : '房间已开 · 等2P')
+                                : '未开启',
+                            style: TextStyle(
+                              color: hosting ? p.brandDeep : p.ink3,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '选择聊天房间发送联机卡片，好友点一下即可作为 2P 秒进一起双打：',
+                      style: TextStyle(color: p.ink3, fontSize: 12),
+                    ),
+                    const SizedBox(height: 10),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 130),
+                      child: SingleChildScrollView(
+                        child: Wrap(
+                          spacing: 7,
+                          runSpacing: 7,
+                          children: chatRooms.map((r) {
+                            final on = r.id == selectedRoomId;
+                            return ChoiceChip(
+                              label: Text(
+                                r.isPersonalDrive ? '我的私密云盘' : r.name,
+                                style: TextStyle(
+                                  color: on ? p.brandDeep : p.ink2,
+                                  fontSize: 12,
+                                  fontWeight:
+                                      on ? FontWeight.w700 : FontWeight.w500,
+                                ),
+                              ),
+                              selected: on,
+                              selectedColor: p.brandMist,
+                              backgroundColor: p.bgTint,
+                              side: BorderSide.none,
+                              onSelected: (_) =>
+                                  setDlg(() => selectedRoomId = r.id),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (hosting)
+                          TextButton(
+                            onPressed: busy
+                                ? null
+                                : () async {
+                                    await _session.stopHostingNetplay();
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    _showToast('已关闭 2P 联机房间');
+                                  },
+                            child: Text(
+                              '关闭联机',
+                              style: TextStyle(color: p.coral, fontSize: 12.5),
+                            ),
+                          ),
+                        TextButton(
+                          onPressed: busy ? null : () => Navigator.pop(ctx),
+                          child: Text(
+                            '取消',
+                            style: TextStyle(color: p.ink3, fontSize: 12.5),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: p.brand,
+                            foregroundColor: p.brandInk,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  setDlg(() => busy = true);
+                                  try {
+                                    final invite =
+                                        await _session.startHostingNetplay(
+                                      hubApi: s.hubApi,
+                                      device: dev,
+                                    );
+                                    await s.hubApi.sendMessage(
+                                      dev,
+                                      roomId: selectedRoomId,
+                                      text: invite.encodeMessageText(),
+                                    );
+                                    s.syncHubNow();
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    final targetRoom = chatRooms.firstWhere(
+                                      (r) => r.id == selectedRoomId,
+                                      orElse: () => chatRooms.first,
+                                    );
+                                    _showToast(
+                                      '已发送联机卡片到「${targetRoom.name}」',
+                                    );
+                                  } catch (e) {
+                                    setDlg(() => busy = false);
+                                    _showToast(
+                                      e
+                                          .toString()
+                                          .replaceFirst('Exception: ', ''),
+                                    );
+                                  }
+                                },
+                          child: Text(
+                            busy
+                                ? '开启中…'
+                                : (hosting ? '再次发送邀请' : '发联机卡片到聊天'),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -408,13 +639,30 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                       ),
                                       _OverlayPill(
                                         icon: Icons.eject_rounded,
-                                        label: '拔卡',
+                                        label: _session.isGuestNetplay
+                                            ? '断开'
+                                            : '拔卡',
                                         danger: true,
                                         onTap: _ejectCartridge,
                                       ),
+                                      if (!_session.isGuestNetplay &&
+                                          sys == EmuSystem.nes)
+                                        _OverlayPill(
+                                          icon: Icons.people_alt_rounded,
+                                          label: _session.isHostingNetplay
+                                              ? (_session.netplayP2Name != null
+                                                  ? '2P已连'
+                                                  : '等2P')
+                                              : '联机',
+                                          highlighted:
+                                              _session.isHostingNetplay,
+                                          onTap: _showNetplayInviteDialog,
+                                        ),
                                       _OverlayPill(
-                                        label:
-                                            '${sys.label} ${_session.fpsDisplay}',
+                                        label: _session.netplayBadgeText
+                                                .isNotEmpty
+                                            ? _session.netplayBadgeText
+                                            : '${sys.label} ${_session.fpsDisplay}',
                                         onTap: null,
                                       ),
                                     ],
@@ -537,15 +785,17 @@ class _GamePlayerScreenState extends State<GamePlayerScreen>
                                             onTap: () =>
                                                 _setChatOpen(!_chatOpen),
                                           ),
-                                          _OverlayPill(
-                                            label: '存',
-                                            onTap: _saveState,
-                                          ),
-                                          _OverlayPill(
-                                            label: '读',
-                                            highlighted: _session.hasSaveFile,
-                                            onTap: _loadState,
-                                          ),
+                                          if (!_session.isGuestNetplay) ...[
+                                            _OverlayPill(
+                                              label: '存',
+                                              onTap: _saveState,
+                                            ),
+                                            _OverlayPill(
+                                              label: '读',
+                                              highlighted: _session.hasSaveFile,
+                                              onTap: _loadState,
+                                            ),
+                                          ],
                                           _OverlayPill(
                                             icon: _session.muted
                                                 ? Icons.volume_off_rounded

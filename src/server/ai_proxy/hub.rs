@@ -46,6 +46,7 @@ mod gdrive;
 mod groups;
 mod media;
 mod meetings;
+mod netplay;
 mod remote_nodes;
 mod schema;
 pub(crate) mod security;
@@ -118,7 +119,8 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
                         "room-drive-v1",
                         "drive-chunked-v1",
                         "remote-control-v1",
-                        "games-library-v1"
+                        "games-library-v1",
+                        "games-netplay-v1"
                     ],
                 }))
             }),
@@ -186,6 +188,8 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .route("/drive/files/{node_id}", get(drive::download_file))
         .route("/games", get(games::list_games))
         .route("/games/{platform}/{file}", get(games::download_game))
+        .route("/netplay/rooms", post(netplay::create_room))
+        .route("/netplay/rooms/{room_id}/ws", get(netplay::connect_ws))
         .route("/sync", post(sync))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .merge(upload_route)
@@ -199,6 +203,7 @@ pub(crate) fn router_with_config(path: &Path, config: HubSecurityConfig) -> anyh
         .layer(axum::Extension(session_relay::ShareHub::default()))
         .layer(axum::Extension(remote_nodes::RemoteNodeHub::default()))
         .layer(axum::Extension(games_lib))
+        .layer(axum::Extension(netplay::NetplayHub::default()))
         .layer(axum::Extension(security))
         .layer(axum::middleware::from_fn(security::security_headers))
         .with_state(Arc::new(Mutex::new(conn)));

@@ -232,6 +232,49 @@ class HubAttachmentMeta {
       );
 }
 
+const String kGameInvitePrefix = 'QA_GAME_INVITE::';
+
+class HubGameInvite {
+  final String roomId;
+  final String system;
+  final String title;
+  final String hostName;
+
+  const HubGameInvite({
+    required this.roomId,
+    required this.system,
+    required this.title,
+    required this.hostName,
+  });
+
+  String encodeMessageText() =>
+      '$kGameInvitePrefix${jsonEncode({
+        'room_id': roomId,
+        'system': system,
+        'title': title,
+        'host': hostName,
+      })}';
+
+  static HubGameInvite? tryParse(String text) {
+    if (!text.startsWith(kGameInvitePrefix)) return null;
+    try {
+      final raw = text.substring(kGameInvitePrefix.length).trim();
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final roomId = (decoded['room_id'] ?? '').toString().trim();
+      if (roomId.isEmpty) return null;
+      return HubGameInvite(
+        roomId: roomId,
+        system: (decoded['system'] ?? 'nes').toString().toLowerCase(),
+        title: (decoded['title'] ?? '复古游戏联机').toString(),
+        hostName: (decoded['host'] ?? '房主').toString(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 class HubMail {
   final int seq;
   final String from;
@@ -252,6 +295,9 @@ class HubMail {
     required this.text,
     this.recalledAt,
   });
+
+  HubGameInvite? get gameInvite =>
+      recalledAt != null ? null : HubGameInvite.tryParse(text);
 
   HubAttachmentMeta? get attachmentMeta {
     if (kind != 'file' && kind != 'image') return null;

@@ -22,6 +22,8 @@ class NativeEmuEngine {
 
   void setButtons(int mask) {}
 
+  void setButtonsP2(int mask) {}
+
   EmuFrameData? stepFrame() => null;
 
   void reset() {}

@@ -150,6 +150,7 @@ enum ActiveCore {
 pub struct EmuHandle {
     core: ActiveCore,
     buttons: u32,
+    buttons_p2: u32,
     frame_count: u64,
 }
 
@@ -211,6 +212,7 @@ pub extern "C" fn qa_emu_create() -> *mut EmuHandle {
     Box::into_raw(Box::new(EmuHandle {
         core: ActiveCore::None,
         buttons: 0,
+        buttons_p2: 0,
         frame_count: 0,
     }))
 }
@@ -245,6 +247,7 @@ pub extern "C" fn qa_emu_load_rom(
         let (rom_bytes, zip_kind) = extract_rom_if_zip(raw)?;
         let sys = detect_system(&rom_bytes, zip_kind.unwrap_or(system_hint));
         h.buttons = 0;
+        h.buttons_p2 = 0;
         h.frame_count = 0;
 
         if sys == 1 {
@@ -337,6 +340,36 @@ pub extern "C" fn qa_emu_set_buttons(handle: *mut EmuHandle, mask: u32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn qa_emu_set_buttons_p2(handle: *mut EmuHandle, mask: u32) {
+    if !handle.is_null() {
+        unsafe {
+            (*handle).buttons_p2 = mask;
+        }
+    }
+}
+
+fn apply_nes_pad(pad: &mut tetanes_core::input::Joypad, mask: u32) {
+    let turbo_a = (mask & BTN_TURBO_A) != 0;
+    let turbo_b = (mask & BTN_TURBO_B) != 0;
+    let a = (mask & BTN_A) != 0;
+    let b = (mask & BTN_B) != 0;
+    pad.set_button(JoypadBtn::TurboA, turbo_a);
+    pad.set_button(JoypadBtn::TurboB, turbo_b);
+    if !turbo_a || a {
+        pad.set_button(JoypadBtn::A, a);
+    }
+    if !turbo_b || b {
+        pad.set_button(JoypadBtn::B, b);
+    }
+    pad.set_button(JoypadBtn::Select, (mask & BTN_SELECT) != 0);
+    pad.set_button(JoypadBtn::Start, (mask & BTN_START) != 0);
+    pad.set_button(JoypadBtn::Up, (mask & BTN_UP) != 0);
+    pad.set_button(JoypadBtn::Down, (mask & BTN_DOWN) != 0);
+    pad.set_button(JoypadBtn::Left, (mask & BTN_LEFT) != 0);
+    pad.set_button(JoypadBtn::Right, (mask & BTN_RIGHT) != 0);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn qa_emu_reset(handle: *mut EmuHandle) {
     if handle.is_null() {
         return;
@@ -369,27 +402,11 @@ pub extern "C" fn qa_emu_step_frame(
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<i32, ()> {
         let h = unsafe { &mut *handle };
         let mask = h.buttons;
+        let mask_p2 = h.buttons_p2;
         match &mut h.core {
             ActiveCore::Nes(deck) => {
-                let pad = deck.joypad_mut(Player::One);
-                let turbo_a = (mask & BTN_TURBO_A) != 0;
-                let turbo_b = (mask & BTN_TURBO_B) != 0;
-                let a = (mask & BTN_A) != 0;
-                let b = (mask & BTN_B) != 0;
-                pad.set_button(JoypadBtn::TurboA, turbo_a);
-                pad.set_button(JoypadBtn::TurboB, turbo_b);
-                if !turbo_a || a {
-                    pad.set_button(JoypadBtn::A, a);
-                }
-                if !turbo_b || b {
-                    pad.set_button(JoypadBtn::B, b);
-                }
-                pad.set_button(JoypadBtn::Select, (mask & BTN_SELECT) != 0);
-                pad.set_button(JoypadBtn::Start, (mask & BTN_START) != 0);
-                pad.set_button(JoypadBtn::Up, (mask & BTN_UP) != 0);
-                pad.set_button(JoypadBtn::Down, (mask & BTN_DOWN) != 0);
-                pad.set_button(JoypadBtn::Left, (mask & BTN_LEFT) != 0);
-                pad.set_button(JoypadBtn::Right, (mask & BTN_RIGHT) != 0);
+                apply_nes_pad(deck.joypad_mut(Player::One), mask);
+                apply_nes_pad(deck.joypad_mut(Player::Two), mask_p2);
 
                 let _ = deck.clock_frame().map_err(|_| ())?;
                 let fb = deck.frame_buffer();

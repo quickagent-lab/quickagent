@@ -461,6 +461,41 @@ class HubApiClient {
     }
   }
 
+  /// Creates an authenticated 2P netplay relay room on the Hub server (`games-netplay-v1`).
+  Future<({String roomId, String hostName})> createNetplayRoom(
+    HubDevice device, {
+    required String system,
+    required String title,
+  }) async {
+    final data = await _postAuthed(device, 'netplay/rooms', {
+      'system': system,
+      'title': title,
+    });
+    final roomId = data['room_id']?.toString() ?? '';
+    if (roomId.isEmpty) {
+      throw Exception('创建联机房间失败：服务器未返回 room_id');
+    }
+    return (
+      roomId: roomId,
+      hostName: data['host_name']?.toString() ?? device.name,
+    );
+  }
+
+  /// Builds the WebSocket URL for a Hub 2P netplay relay room (`role`: `host` or `guest`).
+  String buildNetplayWsUrl(
+    HubDevice device, {
+    required String roomId,
+    required String role,
+  }) {
+    final base = device.server;
+    final wsBase = base.startsWith('https://')
+        ? base.replaceFirst('https://', 'wss://')
+        : base.replaceFirst('http://', 'ws://');
+    final rid = Uri.encodeComponent(roomId);
+    final tok = Uri.encodeQueryComponent(device.token);
+    return '$wsBase/agent/hub/v2/netplay/rooms/$rid/ws?role=$role&token=$tok';
+  }
+
   /// Lists retro game ROMs hosted on the Hub server's cloud library (`games-library-v1`).
   Future<HubGamesCatalog> listGames(HubDevice device) async {
     final client =

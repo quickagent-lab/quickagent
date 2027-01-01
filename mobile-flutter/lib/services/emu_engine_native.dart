@@ -108,6 +108,7 @@ class NativeEmuEngine {
   late final _DimDart _width;
   late final _DimDart _height;
   late final _SetButtonsDart _setButtons;
+  late final _SetButtonsDart _setButtonsP2;
   late final _ResetDart _reset;
   late final _StepFrameDart _stepFrame;
   late final _SaveStateDart _saveState;
@@ -133,6 +134,8 @@ class NativeEmuEngine {
     _height = lib.lookupFunction<_DimNative, _DimDart>('qa_emu_height');
     _setButtons = lib.lookupFunction<_SetButtonsNative, _SetButtonsDart>(
         'qa_emu_set_buttons');
+    _setButtonsP2 = lib.lookupFunction<_SetButtonsNative, _SetButtonsDart>(
+        'qa_emu_set_buttons_p2');
     _reset = lib.lookupFunction<_ResetNative, _ResetDart>('qa_emu_reset');
     _stepFrame = lib
         .lookupFunction<_StepFrameNative, _StepFrameDart>('qa_emu_step_frame');
@@ -206,6 +209,12 @@ class NativeEmuEngine {
   void setButtons(int mask) {
     if (!_disposed && _handle != ffi.nullptr) {
       _setButtons(_handle, mask);
+    }
+  }
+
+  void setButtonsP2(int mask) {
+    if (!_disposed && _handle != ffi.nullptr) {
+      _setButtonsP2(_handle, mask);
     }
   }
 
