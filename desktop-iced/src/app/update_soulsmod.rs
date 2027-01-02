@@ -886,6 +886,42 @@ impl QuickAgentApp {
                     |r| Message::SoulsMod(SoulsModMessage::MapExportedToStudio3D(r)),
                 )
             }
+            SoulsModMessage::LoadMapRegion3x3ToStudio3D(map_id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let st = &mut self.state.soulsmod_studio;
+                st.busy = true;
+                st.last_error = None;
+                st.map_id = map_id.clone();
+                st.status_text = format!(
+                    "正在零解包拼接 {map_id} 周边 3×3 开放世界区块（768m×768m GPU 硬件实例化）…"
+                );
+                let payload = json!({
+                    "action": "msb_export_studio3d",
+                    "map_id": map_id,
+                    "stitch_3x3": true,
+                    "neighbor_radius": 1,
+                    "max_map_pieces": 64,
+                    "max_assets": 12000,
+                    "include_regions": true,
+                    "include_enemies": false,
+                    "fit_extent": 24.0,
+                    "vanilla_dir": st.vanilla_dir,
+                    "mod_a_dir": st.mod_a_dir,
+                    "output_dir": st.output_dir,
+                });
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.soulsmod_action(payload).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |r| Message::SoulsMod(SoulsModMessage::MapExportedToStudio3D(r)),
+                )
+            }
             SoulsModMessage::MapExportedToStudio3D(res) => {
                 self.state.soulsmod_studio.busy = false;
                 match res {
@@ -896,17 +932,29 @@ impl QuickAgentApp {
                             let aeg = v["asset_instances_loaded"].as_u64().unwrap_or(0);
                             let tris = v["total_triangles"].as_u64().unwrap_or(0);
                             let texs = v["textures_embedded"].as_u64().unwrap_or(0);
+                            let tiles_cnt = v["tiles_merged"]
+                                .as_array()
+                                .map(|a| a.len())
+                                .unwrap_or(1);
                             self.state.soulsmod_studio.last_exported_obj = Some(obj_path.clone());
-                            self.state.soulsmod_studio.status_text = format!(
-                                "地图 {mid} 已零解包送入 Studio3D（{aeg} 建筑/树木 · {texs} 张真实贴图 · {tris} 面）"
-                            );
+                            let scene_title = if tiles_cnt > 1 {
+                                self.state.soulsmod_studio.status_text = format!(
+                                    "3×3 全景 {mid}（{tiles_cnt} 区块）已零解包送入 Studio3D（{aeg} 建筑/树木 · {texs} 张真实贴图 · {tris} 面）"
+                                );
+                                format!("艾尔登法环 · 3×3 全景 {mid} ({tiles_cnt} 区块)")
+                            } else {
+                                self.state.soulsmod_studio.status_text = format!(
+                                    "地图 {mid} 已零解包送入 Studio3D（{aeg} 建筑/树木 · {texs} 张真实贴图 · {tris} 面）"
+                                );
+                                format!("艾尔登法环 · {mid}")
+                            };
                             self.state.active_dock = ActiveDock::Studio3D;
                             self.state.last_office_dock = Some(ActiveDock::Studio3D);
                             self.state.studio_home_slot = None;
                             // Clear default "工位实验室 · 原木日光" office room before importing the Elden Ring world!
                             let _ = self.update_studio3d(Studio3DMessage::Edit(
                                 qa_3d_core::Edit::NewScene {
-                                    title: Some(format!("艾尔登法环 · {mid}")),
+                                    title: Some(scene_title),
                                 },
                             ));
                             self.state.studio3d.scene.show_grid = false;

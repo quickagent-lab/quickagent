@@ -237,17 +237,19 @@
   },
   {
     "name": "soulsmod__load_map_into_studio3d",
-    "description": "Stream an Elden Ring map (.msb.dcx + MapPiece FLVER2 meshes + HorseRideOverride Region cubes + Enemy spawn markers) directly from Zero-Unpack BHD5/BDT + Mod overlay into QuickAgent Studio3D without UXM unpacking.",
+    "description": "Stream an Elden Ring map (.msb.dcx + MapPiece FLVER2 meshes + GPU-instanced AEG buildings/trees + real PBR textures + HorseRideOverride cubes) directly from Zero-Unpack BHD5/BDT + Mod overlay into QuickAgent Studio3D without UXM unpacking. Set stitch_3x3=true (or neighbor_radius=1) on any overworld _00 tile (e.g. m60_43_31_00 Castle Morne) to seamlessly stitch the surrounding 3x3 region (768m x 768m) plus overlapping _01 parent tiles.",
     "inputSchema": {
       "type": "object",
       "required": ["map_id"],
       "properties": {
-        "map_id": { "type": "string", "description": "Map ID such as m28_00_00_00 or m61_47_35_00" },
-        "max_map_pieces": { "type": "integer", "description": "Max MapPiece FLVER2 blocks to stream (default 24)" },
-        "max_assets": { "type": "integer", "description": "Max architectural AEG Asset instances to stream (default 260)" },
+        "map_id": { "type": "string", "description": "Map ID such as m60_43_31_00 (Castle Morne), m28_00_00_00, or m61_47_35_00" },
+        "stitch_3x3": { "type": "boolean", "description": "When true on an overworld _00 tile, seamlessly stitches the surrounding 3x3 region (up to 9 tiles, 768m x 768m, auto-skipping empty ocean tiles) + overlapping _01 parent tiles via GPU hardware instancing." },
+        "neighbor_radius": { "type": "integer", "description": "Overworld tile stitch radius (0 = single tile, 1 = 3x3 region, 2 = 5x5 region; overrides stitch_3x3)." },
+        "max_map_pieces": { "type": "integer", "description": "Max MapPiece FLVER2 blocks to stream (default 24 single / 64 stitched)" },
+        "max_assets": { "type": "integer", "description": "Max architectural AEG Asset instances to stream (default 4000 single / 12000 stitched)" },
         "include_regions": { "type": "boolean" },
         "include_enemies": { "type": "boolean" },
-        "fit_extent": { "type": "number", "description": "Auto-center & scale map to this Studio3D extent in meters (default 14.0; set 0 for raw 1:1 world meters)" },
+        "fit_extent": { "type": "number", "description": "Auto-center & scale map to this Studio3D extent in meters (default 18.0 single / 24.0 stitched; set 0 for raw 1:1 world meters)" },
         "open_in_studio3d": { "type": "boolean" },
         "out_obj_path": { "type": "string" }
       }

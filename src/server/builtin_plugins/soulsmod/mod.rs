@@ -402,6 +402,15 @@ pub(crate) async fn execute_tool(
             if open_3d {
                 if let Some(obj_path) = res["obj_path"].as_str() {
                     let mid = res["map_id"].as_str().unwrap_or("EldenRing");
+                    let tiles_cnt = res["tiles_merged"]
+                        .as_array()
+                        .map(|a| a.len())
+                        .unwrap_or(1);
+                    let title = if tiles_cnt > 1 {
+                        format!("艾尔登法环 · 3×3 全景 {mid} ({tiles_cnt} 区块)")
+                    } else {
+                        format!("艾尔登法环 · {mid}")
+                    };
                     push_studio_action(
                         "studio3d",
                         "import_asset",
@@ -409,7 +418,7 @@ pub(crate) async fn execute_tool(
                             "path": obj_path,
                             "focus": true,
                             "clear_scene": true,
-                            "scene_title": format!("艾尔登法环 · {mid}"),
+                            "scene_title": title,
                             "source": "soulsmod_map",
                         }),
                     );

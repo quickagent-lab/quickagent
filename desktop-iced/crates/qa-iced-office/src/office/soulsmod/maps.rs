@@ -182,24 +182,41 @@ pub(super) fn view_maps_tab<'a>(
         row![
             button(
                 text(format!("零解包加载 {} 进 Studio3D", st.map_id))
-                    .size(11.8)
+                    .size(11.6)
                     .font(bold_font())
                     .shaping(text::Shaping::Advanced)
                     .color(p.brand_ink),
             )
-            .padding([7, 14])
+            .padding([7, 13])
             .style(flat_button(brand, brand_deep, p.brand_ink, capsule_cut_radius()))
             .on_press(Message::SoulsMod(SoulsModMessage::LoadMapToStudio3D(
                 st.map_id.clone()
             ))),
             button(
+                text("一键拼接周边 3×3 区块")
+                    .size(11.6)
+                    .font(bold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([7, 13])
+            .style(flat_button(
+                p.brand_soft,
+                p.bg_tint_hover,
+                brand_deep,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::SoulsMod(SoulsModMessage::LoadMapRegion3x3ToStudio3D(
+                st.map_id.clone()
+            ))),
+            button(
                 text("预演全图 634 张禁马扫描")
-                    .size(11.2)
+                    .size(11.0)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
                     .color(ink1),
             )
-            .padding([7, 12])
+            .padding([7, 11])
             .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
             .on_press(Message::SoulsMod(SoulsModMessage::BatchEditMaps {
                 preset: "unlock_riding_everywhere".into(),
@@ -207,12 +224,12 @@ pub(super) fn view_maps_tab<'a>(
             })),
             button(
                 text("一键无损解锁全图骑马")
-                    .size(11.2)
+                    .size(11.0)
                     .font(bold_font())
                     .shaping(text::Shaping::Advanced)
                     .color(warn_color),
             )
-            .padding([7, 12])
+            .padding([7, 11])
             .style(flat_button(
                 Color::from_rgba(0.85, 0.52, 0.12, 0.14),
                 Color::from_rgba(0.85, 0.52, 0.12, 0.24),

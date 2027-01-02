@@ -823,4 +823,70 @@ end"#;
         assert!(rep.total_triangles > 40_000, "expected rich Castle Morne geometry");
         let _ = std::fs::remove_file(&out_glb);
     }
+
+    #[test]
+    fn region_3x3_castle_morne_stitch_when_present() {
+        let game_dir = std::path::Path::new(r"E:\SteamLibrary\steamapps\common\ELDEN RING\Game");
+        if !game_dir.join("eldenring.exe").is_file() || !game_dir.join("Data0.bhd").is_file() {
+            return;
+        }
+        let mod_a = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER");
+        let vfs = bhd5::EldenVfs::mount(game_dir, mod_a.is_dir().then_some(mod_a), None).unwrap();
+        let tc = dcx::discover_toolchain(&[game_dir.to_path_buf()]);
+        let out_glb = std::env::temp_dir().join("qa_test_castle_morne_3x3.glb");
+        let t0 = std::time::Instant::now();
+        let rep = msb::export_map_region_for_studio3d(
+            &vfs,
+            "m60_43_31_00",
+            &out_glb,
+            64,
+            12000,
+            true,
+            false,
+            24.0,
+            1,
+            &tc,
+        )
+        .expect("export 3x3 Castle Morne GLB");
+        let glb_mb = std::fs::metadata(&out_glb).unwrap().len() as f64 / (1024.0 * 1024.0);
+        println!(
+            "CASTLE MORNE 3x3 GLB ({} ms, {:.2} MB): tiles={} ({:?}) companion={:?} pieces={} aeg_inst={} unique_aeg={} mats={} texs={} tris={} scale={:.5}",
+            t0.elapsed().as_millis(),
+            glb_mb,
+            rep.tiles_merged.len(),
+            rep.tiles_merged,
+            rep.companion_tile_merged,
+            rep.map_pieces_loaded,
+            rep.asset_instances_loaded,
+            rep.asset_models_decoded,
+            rep.materials_count,
+            rep.textures_embedded,
+            rep.total_triangles,
+            rep.scale_applied,
+        );
+        assert!(
+            rep.tiles_merged.len() >= 5,
+            "expected >=5 populated contiguous tiles around Castle Morne, got {:?}",
+            rep.tiles_merged
+        );
+        assert!(
+            rep.tiles_merged.iter().any(|t| t == "m60_43_30_00"),
+            "must include southern Morne Moangrave boss beach m60_43_30_00"
+        );
+        assert!(
+            rep.tiles_merged.iter().any(|t| t == "m60_43_32_00"),
+            "must include northern Castle Morne Approach m60_43_32_00"
+        );
+        assert!(
+            rep.asset_instances_loaded >= 2500,
+            "expected >=2500 GPU-instanced AEG objects across 3x3 region, got {}",
+            rep.asset_instances_loaded
+        );
+        assert!(
+            rep.scale_applied > 0.01 && rep.scale_applied < 1.0,
+            "3x3 bbox must stay clean without outlier vertices: scale={}",
+            rep.scale_applied
+        );
+        let _ = std::fs::remove_file(&out_glb);
+    }
 }

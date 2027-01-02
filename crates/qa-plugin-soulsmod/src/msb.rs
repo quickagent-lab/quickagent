@@ -971,6 +971,8 @@ pub struct MapStudio3dExportReport {
     pub materials_count: usize,
     #[serde(default)]
     pub companion_tile_merged: Option<String>,
+    #[serde(default)]
+    pub tiles_merged: Vec<String>,
     pub scale_applied: f32,
     pub world_center_offset: [f32; 3],
     pub bbox_min: [f32; 3],
@@ -994,8 +996,8 @@ fn asset_vfs_path(model_name: &str) -> Option<String> {
     Some(format!("asset/aeg/{group}/{low}.geombnd.dcx"))
 }
 
-fn parse_overworld_parent_tile(map_id: &str) -> Option<(String, [f32; 3])> {
-    // e.g. "m60_43_31_00" -> parent "m60_21_15_01", shift (-128, 0, -128)
+fn parse_overworld_tile_coords(map_id: &str) -> Option<(&str, i32, i32)> {
+    // Matches open-world _00 tiles such as "m60_43_31_00" or DLC "m61_47_35_00"
     let parts: Vec<&str> = map_id.split('_').collect();
     if parts.len() != 4 || parts[3] != "00" {
         return None;
@@ -1004,11 +1006,17 @@ fn parse_overworld_parent_tile(map_id: &str) -> Option<(String, [f32; 3])> {
     if area != "m60" && area != "m61" {
         return None;
     }
-    let xx: u32 = parts[1].parse().ok()?;
-    let yy: u32 = parts[2].parse().ok()?;
-    let parent_id = format!("{area}_{:02}_{:02}_01", xx / 2, yy / 2);
-    let qx = if xx % 2 == 0 { -128.0 } else { 128.0 };
-    let qz = if yy % 2 == 0 { -128.0 } else { 128.0 };
+    let xx: i32 = parts[1].parse().ok()?;
+    let yy: i32 = parts[2].parse().ok()?;
+    Some((area, xx, yy))
+}
+
+fn parse_overworld_parent_tile(map_id: &str) -> Option<(String, [f32; 3])> {
+    // e.g. "m60_43_31_00" -> parent "m60_21_15_01", shift (-128, 0, -128)
+    let (area, xx, yy) = parse_overworld_tile_coords(map_id)?;
+    let parent_id = format!("{area}_{:02}_{:02}_01", xx.div_euclid(2), yy.div_euclid(2));
+    let qx = if xx.rem_euclid(2) == 0 { -128.0 } else { 128.0 };
+    let qz = if yy.rem_euclid(2) == 0 { -128.0 } else { 128.0 };
     Some((parent_id, [qx, 0.0, qz]))
 }
 
@@ -1208,14 +1216,8 @@ fn is_vegetation_aeg(model_name: &str) -> bool {
         || low.starts_with("aeg806")
 }
 
-/// Stream a map's `.msb.dcx` + `MapPiece` & `Asset (AEG)` `FLVER2` meshes + real Elden Ring
-/// `MATBIN` / `TPF` / `DDS` PBR albedo textures on demand via `EldenVfs` (zero 62GB UXM unpack!)
-/// and emit either a **textured binary glTF 2.0 `.glb`** (recommended for Studio3D!) or `.obj`.
-///
-/// - For overworld `_00` tiles (e.g. `m60_43_31_00` Castle Morne), automatically merges major
-///   castle/cliff architectural AEG structures from its parent `_01` tile (`m60_21_15_01`) aligned
-///   in shared world coordinates so cliffs, ramparts, grassy ground, courtyard, and SpeedTree trees
-///   all appear together in one seamless textured scene!
+/// Stream a single map (or stitched open-world region via [`export_map_region_for_studio3d`])
+/// directly from Zero-Unpack `EldenVfs` into a GPU-instanced textured `.glb` or `.obj`.
 pub fn export_map_scene_for_studio3d(
     vfs: &EldenVfs,
     map_id: &str,
@@ -1227,15 +1229,201 @@ pub fn export_map_scene_for_studio3d(
     fit_extent: f32,
     tc: &ExternalToolchain,
 ) -> Result<MapStudio3dExportReport> {
+    export_map_region_for_studio3d(
+        vfs,
+        map_id,
+        out_path,
+        max_map_pieces,
+        max_assets,
+        include_regions,
+        include_enemies,
+        fit_extent,
+        0,
+        tc,
+    )
+}
+
+/// Stream a map (or `(2*neighbor_radius+1) × (2*neighbor_radius+1)` open-world region, e.g.
+/// `neighbor_radius = 1` for a seamless **3×3 = 768m × 768m** overworld panorama!) directly from
+/// Zero-Unpack `EldenVfs` into a GPU-instanced (`EXT_mesh_gpu_instancing`) textured `.glb` or `.obj`.
+///
+/// - Each `_00` overworld tile is 256m × 256m; neighbor `(cx+dx, cy+dz)` is shifted by
+///   `(dx * 256.0, 0.0, dz * 256.0)` in unified world coordinates.
+/// - Pure-ocean empty neighbor tiles (`AEGs == 0 && Enemies == 0 && MapPieces <= 1`) are skipped
+///   automatically so the bounding box stays focused on contiguous coastline, castles, and terrain.
+/// - All overlapping parent `_01` tiles (fortress keeps, sea cliffs, bridges) are aligned using
+///   exact `((2 * px + 0.5 - cx) * 256.0, 0.0, (2 * py + 0.5 - cy) * 256.0)` offsets and
+///   deduplicated against `_00` AEGs within 4.0m.
+#[allow(clippy::too_many_arguments)]
+pub fn export_map_region_for_studio3d(
+    vfs: &EldenVfs,
+    map_id: &str,
+    out_path: &Path,
+    max_map_pieces: usize,
+    max_assets: usize,
+    include_regions: bool,
+    include_enemies: bool,
+    fit_extent: f32,
+    neighbor_radius: u8,
+    tc: &ExternalToolchain,
+) -> Result<MapStudio3dExportReport> {
+    let radius = neighbor_radius.min(2) as i32;
     let msb_rel = format!("map/mapstudio/{map_id}.msb.dcx");
     let (msb_bytes, msb_src) = vfs.read_file(&msb_rel)?;
-    let doc = MsbeDocument::from_dcx_bytes(&msb_bytes, tc)?;
+    let center_doc = MsbeDocument::from_dcx_bytes(&msb_bytes, tc)?;
 
-    // Optional parent _01 overworld companion tile for giant fortress keep / sea-cliff AEG structures
-    let mut companion_tile_merged: Option<String> = None;
+    // Gather center tile + optional populated surrounding overworld _00 tiles
+    let mut tiles_merged: Vec<String> = vec![map_id.to_owned()];
+    let mut tile_centers_xz: Vec<[f32; 2]> = vec![[0.0, 0.0]];
+    let mut tile_coords_included: Vec<(String, i32, i32)> = Vec::new();
+
+    let mut mappiece_parts: Vec<(String, MsbePart)> = Vec::new();
+    let mut primary_aegs: Vec<MsbePart> = Vec::new();
+    let mut all_regions: Vec<MsbeRegion> = Vec::new();
+    let mut all_enemies: Vec<MsbePart> = Vec::new();
+
+    let push_tile_doc = |tid: &str,
+                         doc: MsbeDocument,
+                         ox: f32,
+                         oz: f32,
+                         mappiece_parts: &mut Vec<(String, MsbePart)>,
+                         primary_aegs: &mut Vec<MsbePart>,
+                         all_regions: &mut Vec<MsbeRegion>,
+                         all_enemies: &mut Vec<MsbePart>| {
+        for mut p in doc.parts {
+            p.position[0] += ox;
+            p.position[2] += oz;
+            match p.part_type {
+                PART_TYPE_MAP_PIECE => mappiece_parts.push((tid.to_owned(), p)),
+                PART_TYPE_ASSET => primary_aegs.push(p),
+                PART_TYPE_ENEMY => all_enemies.push(p),
+                _ => {}
+            }
+        }
+        for mut r in doc.regions {
+            r.position[0] += ox;
+            r.position[2] += oz;
+            all_regions.push(r);
+        }
+    };
+
+    push_tile_doc(
+        map_id,
+        center_doc,
+        0.0,
+        0.0,
+        &mut mappiece_parts,
+        &mut primary_aegs,
+        &mut all_regions,
+        &mut all_enemies,
+    );
+
+    if let Some((area, cx, cy)) = parse_overworld_tile_coords(map_id) {
+        tile_coords_included.push((area.to_owned(), cx, cy));
+        if radius > 0 {
+            let mut neighbor_specs: Vec<(String, i32, i32, i32, i32)> = Vec::new();
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    let nx = cx + dx;
+                    let ny = cy + dz;
+                    if nx < 0 || ny < 0 {
+                        continue;
+                    }
+                    let tid = format!("{area}_{nx:02}_{ny:02}_00");
+                    neighbor_specs.push((tid, nx, ny, dx, dz));
+                }
+            }
+            // Load and parse neighbor MSBs in parallel via rayon
+            let loaded_neighbors: Vec<(String, i32, i32, i32, i32, MsbeDocument)> = neighbor_specs
+                .par_iter()
+                .filter_map(|(tid, nx, ny, dx, dz)| {
+                    let rel = format!("map/mapstudio/{tid}.msb.dcx");
+                    let (bytes, _) = vfs.read_file(&rel).ok()?;
+                    let doc = MsbeDocument::from_dcx_bytes(&bytes, tc).ok()?;
+                    let mp_cnt = doc.parts.iter().filter(|p| p.part_type == PART_TYPE_MAP_PIECE).count();
+                    let aeg_cnt = doc.parts.iter().filter(|p| p.part_type == PART_TYPE_ASSET).count();
+                    let enm_cnt = doc.parts.iter().filter(|p| p.part_type == PART_TYPE_ENEMY).count();
+                    // Skip pure open-ocean empty tiles so framing stays locked on contiguous land/castles
+                    if aeg_cnt == 0 && enm_cnt == 0 && mp_cnt <= 1 {
+                        return None;
+                    }
+                    Some((tid.clone(), *nx, *ny, *dx, *dz, doc))
+                })
+                .collect();
+
+            for (tid, nx, ny, dx, dz, doc) in loaded_neighbors {
+                let ox = dx as f32 * 256.0;
+                let oz = dz as f32 * 256.0;
+                tiles_merged.push(tid.clone());
+                tile_centers_xz.push([ox, oz]);
+                tile_coords_included.push((area.to_owned(), nx, ny));
+                push_tile_doc(
+                    &tid,
+                    doc,
+                    ox,
+                    oz,
+                    &mut mappiece_parts,
+                    &mut primary_aegs,
+                    &mut all_regions,
+                    &mut all_enemies,
+                );
+            }
+        }
+    }
+
+    // Optional parent _01 overworld companion tiles for giant fortress keep / sea-cliff AEG structures
+    let mut companion_tiles_used: Vec<String> = Vec::new();
     let mut companion_aeg_parts: Vec<MsbePart> = Vec::new();
     if max_assets > 0 {
-        if let Some((parent_id, q_offset)) = parse_overworld_parent_tile(map_id) {
+        if let Some((area, cx, cy)) = parse_overworld_tile_coords(map_id) {
+            // Collect unique parent _01 tiles overlapping any included _00 tile
+            let mut parent_coords: Vec<(i32, i32)> = tile_coords_included
+                .iter()
+                .map(|(_, nx, ny)| (nx.div_euclid(2), ny.div_euclid(2)))
+                .collect();
+            parent_coords.sort();
+            parent_coords.dedup();
+
+            let loaded_parents: Vec<(String, i32, i32, MsbeDocument)> = parent_coords
+                .par_iter()
+                .filter_map(|&(px, py)| {
+                    let parent_id = format!("{area}_{px:02}_{py:02}_01");
+                    let parent_rel = format!("map/mapstudio/{parent_id}.msb.dcx");
+                    let (p_bytes, _) = vfs.read_file(&parent_rel).ok()?;
+                    let p_doc = MsbeDocument::from_dcx_bytes(&p_bytes, tc).ok()?;
+                    Some((parent_id, px, py, p_doc))
+                })
+                .collect();
+
+            let margin = if radius > 0 { 170.0f32 } else { 185.0f32 };
+            for (parent_id, px, py, p_doc) in loaded_parents {
+                // Exact parent _01 origin in unified world coordinates relative to center _00 tile (cx, cy)
+                let parent_ox = ((2 * px) as f32 + 0.5 - cx as f32) * 256.0;
+                let parent_oz = ((2 * py) as f32 + 0.5 - cy as f32) * 256.0;
+                let mut added = 0usize;
+                for mut p in p_doc
+                    .parts
+                    .into_iter()
+                    .filter(|p| p.part_type == PART_TYPE_ASSET)
+                {
+                    p.position[0] += parent_ox;
+                    p.position[2] += parent_oz;
+                    let near_any_tile = tile_centers_xz.iter().any(|&[tx, tz]| {
+                        (p.position[0] - tx).abs() <= margin && (p.position[2] - tz).abs() <= margin
+                    });
+                    if near_any_tile {
+                        companion_aeg_parts.push(p);
+                        added += 1;
+                    }
+                }
+                if added > 0 {
+                    companion_tiles_used.push(parent_id);
+                }
+            }
+        } else if let Some((parent_id, q_offset)) = parse_overworld_parent_tile(map_id) {
             let parent_rel = format!("map/mapstudio/{parent_id}.msb.dcx");
             if let Ok((p_bytes, _)) = vfs.read_file(&parent_rel) {
                 if let Ok(p_doc) = MsbeDocument::from_dcx_bytes(&p_bytes, tc) {
@@ -1247,7 +1435,6 @@ pub fn export_map_scene_for_studio3d(
                     {
                         let dx = (p.position[0] - q_offset[0]).abs();
                         let dz = (p.position[2] - q_offset[2]).abs();
-                        // Keep parent _01 castle/cliff structures overlapping this _00 tile
                         if dx <= 185.0 && dz <= 185.0 {
                             p.position[0] -= q_offset[0];
                             p.position[2] -= q_offset[2];
@@ -1256,30 +1443,34 @@ pub fn export_map_scene_for_studio3d(
                         }
                     }
                     if added > 0 {
-                        companion_tile_merged = Some(parent_id);
+                        companion_tiles_used.push(parent_id);
                     }
                 }
             }
         }
     }
+    let companion_tile_merged = if companion_tiles_used.is_empty() {
+        None
+    } else {
+        Some(companion_tiles_used.join(", "))
+    };
 
-    // 1. Collect unique MapPiece & Asset model names and decode FLVER2s in parallel via rayon
-    let mut unique_mappiece_models: Vec<String> = doc
-        .parts
+    // 1. Collect unique (tile_id, MapPiece model_name) & Asset model names and decode FLVER2s in parallel
+    let effective_max_pieces = if radius > 0 {
+        max_map_pieces.max(48)
+    } else {
+        max_map_pieces
+    };
+    let mut unique_mappiece_models: Vec<(String, String)> = mappiece_parts
         .iter()
-        .filter(|p| p.part_type == PART_TYPE_MAP_PIECE)
-        .filter_map(|p| p.model_name.clone())
+        .take(effective_max_pieces)
+        .filter_map(|(tid, p)| Some((tid.clone(), p.model_name.clone()?)))
         .collect();
     unique_mappiece_models.sort();
     unique_mappiece_models.dedup();
 
     let mut asset_model_counts: HashMap<String, usize> = HashMap::new();
-    for p in doc
-        .parts
-        .iter()
-        .filter(|p| p.part_type == PART_TYPE_ASSET)
-        .chain(companion_aeg_parts.iter())
-    {
+    for p in primary_aegs.iter().chain(companion_aeg_parts.iter()) {
         if let Some(ref mn) = p.model_name {
             if mn.to_ascii_lowercase().starts_with("aeg") {
                 *asset_model_counts.entry(mn.clone()).or_insert(0) += 1;
@@ -1295,15 +1486,21 @@ pub fn export_map_scene_for_studio3d(
             .then_with(|| asset_model_counts[b].cmp(&asset_model_counts[a]))
             .then_with(|| a.cmp(b))
     });
-    let max_unique_aeg = if max_assets == 0 { 0 } else { 600usize };
+    let max_unique_aeg = if max_assets == 0 {
+        0
+    } else if radius > 0 {
+        1200usize
+    } else {
+        600usize
+    };
     unique_asset_models.truncate(max_unique_aeg);
 
-    let mappiece_meshes: HashMap<String, Flver2SceneMesh> = unique_mappiece_models
+    let mappiece_meshes: HashMap<(String, String), Flver2SceneMesh> = unique_mappiece_models
         .par_iter()
-        .filter_map(|mname| {
-            let vpath = map_piece_vfs_path(map_id, mname)?;
+        .filter_map(|(tid, mname)| {
+            let vpath = map_piece_vfs_path(tid, mname)?;
             let mesh = load_flver_scene_from_vfs(vfs, &vpath, 0, tc)?;
-            Some((mname.clone(), mesh))
+            Some(((tid.clone(), mname.clone()), mesh))
         })
         .collect();
 
@@ -1312,10 +1509,11 @@ pub fn export_map_scene_for_studio3d(
         .filter_map(|mname| {
             let vpath = asset_vfs_path(mname)?;
             // With GPU Hardware Instancing, each unique model is uploaded ONCE to VRAM!
-            // Use LOD1 for landmarks (<= 4 copies) and LOD2 for heavily repeated rocks/walls/props.
             let cnt = asset_model_counts.get(mname).copied().unwrap_or(1);
             let lod = if is_vegetation_aeg(mname) {
                 0
+            } else if radius > 0 {
+                if cnt <= 2 { 1 } else { 2 }
             } else if cnt <= 4 {
                 1
             } else {
@@ -1492,9 +1690,9 @@ pub fn export_map_scene_for_studio3d(
                         name: "Field_01_Cliff_Rock".into(),
                         shader: shader.to_owned(),
                         albedo_stem: Some("aet030_000_a".into()),
-                        base_color: [0.76, 0.73, 0.68, 1.0],
+                        base_color: [1.0, 0.98, 0.94, 1.0],
                         metallic: 0.02,
-                        roughness: 0.90,
+                        roughness: 0.88,
                         alpha_masked: false,
                         alpha_blend: false,
                         double_sided: true,
@@ -1534,44 +1732,44 @@ pub fn export_map_scene_for_studio3d(
         }
     };
 
-    // Group 1: MapPieces (high-detail terrain / structural ground shell)
+    // Group 1: MapPieces (high-detail terrain / structural ground shell across all merged tiles)
     let mut pieces_loaded = 0usize;
-    for part in doc
-        .parts
-        .iter()
-        .filter(|p| p.part_type == PART_TYPE_MAP_PIECE)
-        .take(max_map_pieces)
-    {
+    for (tid, part) in mappiece_parts.iter().take(effective_max_pieces) {
         let Some(ref mname) = part.model_name else {
             continue;
         };
-        let Some(mesh) = mappiece_meshes.get(mname) else {
+        let Some(mesh) = mappiece_meshes.get(&(tid.clone(), mname.clone())) else {
             continue;
         };
         append_flver_instance(mesh, part, mname, true);
         pieces_loaded += 1;
     }
 
-    // Group 2: Architectural AEG + SpeedTree Trees (primary tile + parent _01 fortress companion!)
+    // Group 2: Architectural AEG + SpeedTree Trees (all _00 tiles + overlapping parent _01 fortress companions!)
     // For `.glb`: emit via Khronos `EXT_mesh_gpu_instancing` (100% ZERO-DROP full map objects —
     // every single wall, watchtower, cliff boulder, arch, prop & tree rendered in 1 hardware draw call per unique model!).
     let mut asset_instances_loaded = 0usize;
     let mut instanced_models: Vec<InstancedModel> = Vec::new();
+    let max_horiz = (radius as f32 + 1.0) * 320.0 + 160.0;
 
     if max_assets > 0 {
-        // Deduplicate companion _01 parts that already exist at the same position in primary _00
-        let primary_aegs: Vec<&MsbePart> = doc
-            .parts
-            .iter()
-            .filter(|p| p.part_type == PART_TYPE_ASSET)
-            .collect();
+        // Fast O(N) spatial deduplication of companion _01 parts against all _00 parts
+        let mut primary_pos_by_model: HashMap<&str, Vec<[f32; 2]>> = HashMap::new();
+        for pp in &primary_aegs {
+            if let Some(ref mn) = pp.model_name {
+                primary_pos_by_model
+                    .entry(mn.as_str())
+                    .or_default()
+                    .push([pp.position[0], pp.position[2]]);
+            }
+        }
         let dedup_companion: Vec<&MsbePart> = companion_aeg_parts
             .iter()
             .filter(|cp| {
-                !primary_aegs.iter().any(|pp| {
-                    pp.model_name == cp.model_name
-                        && (pp.position[0] - cp.position[0]).abs() < 4.0
-                        && (pp.position[2] - cp.position[2]).abs() < 4.0
+                let Some(ref mn) = cp.model_name else { return false };
+                let Some(existing) = primary_pos_by_model.get(mn.as_str()) else { return true };
+                !existing.iter().any(|&[ex, ez]| {
+                    (ex - cp.position[0]).abs() < 4.0 && (ez - cp.position[2]).abs() < 4.0
                 })
             })
             .collect();
@@ -1580,12 +1778,15 @@ pub fn export_map_scene_for_studio3d(
             // Group ALL valid placements by unique AEG model name — ZERO triangle cap dropping!
             let mut by_model: BTreeMap<String, Vec<([f32; 3], [f32; 3], [f32; 3])>> = BTreeMap::new();
             let mut accepted = 0usize;
-            for p in primary_aegs.into_iter().chain(dedup_companion.into_iter()) {
+            for p in primary_aegs.iter().chain(dedup_companion.into_iter()) {
                 if accepted >= max_assets {
                     break;
                 }
                 let Some(mn) = p.model_name.as_ref() else { continue };
-                if p.position[1].abs() > 350.0 || p.position[0].abs() > 450.0 || p.position[2].abs() > 450.0 {
+                if p.position[1].abs() > 500.0
+                    || p.position[0].abs() > max_horiz
+                    || p.position[2].abs() > max_horiz
+                {
                     continue;
                 }
                 let Some((_, diag)) = asset_meshes.get(mn) else { continue };
@@ -1713,7 +1914,7 @@ pub fn export_map_scene_for_studio3d(
         } else {
             // Legacy baked OBJ path
             let mut ranked: Vec<(&MsbePart, f32)> = primary_aegs
-                .into_iter()
+                .iter()
                 .chain(dedup_companion.into_iter())
                 .filter_map(|p| {
                     let mn = p.model_name.as_ref()?;
@@ -1739,7 +1940,7 @@ pub fn export_map_scene_for_studio3d(
     // Group 3: Riding & Fast-Travel Restriction Cubes ONLY (translucent crimson glass so they never block view!)
     let mut regions_added = 0usize;
     if include_regions {
-        for r in &doc.regions {
+        for r in &all_regions {
             let is_nohorse = r.region_type == REGION_TYPE_HORSE_RIDE_OVERRIDE;
             let is_ft = r.region_type == REGION_TYPE_FAST_TRAVEL_RESTRICTION;
             if !is_nohorse && !is_ft {
@@ -1760,9 +1961,9 @@ pub fn export_map_scene_for_studio3d(
             let bucket = buckets.entry(key.to_owned()).or_insert_with(|| MaterialBucket {
                 name: key.trim_start_matches("zz_").to_owned(),
                 base_color: if is_nohorse {
-                    [0.92, 0.20, 0.16, 0.30]
+                    [0.92, 0.20, 0.16, 0.10]
                 } else {
-                    [0.24, 0.56, 0.92, 0.28]
+                    [0.24, 0.56, 0.92, 0.10]
                 },
                 metallic: 0.0,
                 roughness: 0.35,
@@ -1788,7 +1989,7 @@ pub fn export_map_scene_for_studio3d(
             is_marker: true,
             ..Default::default()
         };
-        for p in doc.parts.iter().filter(|p| p.part_type == PART_TYPE_ENEMY) {
+        for p in &all_enemies {
             push_box_to_bucket(&mut eb, p.position, p.rotation, [1.0, 1.0, 2.2]);
             enemies_added += 1;
         }
@@ -1992,6 +2193,7 @@ pub fn export_map_scene_for_studio3d(
         textures_embedded,
         materials_count,
         companion_tile_merged,
+        tiles_merged,
         scale_applied,
         world_center_offset,
         bbox_min: out_min,

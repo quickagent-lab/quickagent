@@ -20,7 +20,7 @@ use crate::{
     diagnose::{DiagnoseReport, diagnose_mod_pack},
     flver::extract_flver_to_obj,
     hks_audit::{audit_and_merge_hks, parse_hks, replace_hks_function},
-    msb::{MsbeDocument, batch_process_maps, export_map_scene_for_studio3d},
+    msb::{MsbeDocument, batch_process_maps, export_map_region_for_studio3d},
     pipeline::{
         ModProjectConfig, RegistryScanResult, build_modengine_pack, repack_container_from_dir,
         scan_mod_registry, unpack_container_to_dir,
@@ -1325,11 +1325,24 @@ impl SoulsModWorkspace {
                     .trim()
                     .trim_end_matches(".msb.dcx")
                     .to_owned();
-                let max_pieces = payload["max_map_pieces"].as_u64().unwrap_or(24) as usize;
-                let max_assets = payload["max_assets"].as_u64().unwrap_or(4000) as usize;
+                let neighbor_radius = payload["neighbor_radius"]
+                    .as_u64()
+                    .map(|v| v.min(2) as u8)
+                    .unwrap_or_else(|| {
+                        if payload["stitch_3x3"].as_bool().unwrap_or(false) {
+                            1
+                        } else {
+                            0
+                        }
+                    });
+                let default_pieces = if neighbor_radius > 0 { 64 } else { 24 };
+                let default_assets = if neighbor_radius > 0 { 12000 } else { 4000 };
+                let default_fit = if neighbor_radius > 0 { 24.0 } else { 18.0 };
+                let max_pieces = payload["max_map_pieces"].as_u64().unwrap_or(default_pieces) as usize;
+                let max_assets = payload["max_assets"].as_u64().unwrap_or(default_assets) as usize;
                 let include_regions = payload["include_regions"].as_bool().unwrap_or(true);
                 let include_enemies = payload["include_enemies"].as_bool().unwrap_or(false);
-                let fit_extent = payload["fit_extent"].as_f64().unwrap_or(18.0) as f32;
+                let fit_extent = payload["fit_extent"].as_f64().unwrap_or(default_fit) as f32;
                 let (out_obj, tc) = {
                     let g = self.inner.read().unwrap();
                     let out = payload["out_obj_path"]
@@ -1343,7 +1356,12 @@ impl SoulsModWorkspace {
                                 .as_deref()
                                 .map(PathBuf::from)
                                 .unwrap_or_else(std::env::temp_dir);
-                            base.join("studio3d_exports").join(format!("{map_id}_map.glb"))
+                            let fname = if neighbor_radius > 0 {
+                                format!("{map_id}_3x3_map.glb")
+                            } else {
+                                format!("{map_id}_map.glb")
+                            };
+                            base.join("studio3d_exports").join(fname)
                         });
                     (out, g.config.toolchain.clone())
                 };
@@ -1352,7 +1370,7 @@ impl SoulsModWorkspace {
                     payload["mod_a_dir"].as_str(),
                     payload["output_dir"].as_str(),
                 )?;
-                let rep = export_map_scene_for_studio3d(
+                let rep = export_map_region_for_studio3d(
                     &vfs,
                     &map_id,
                     &out_obj,
@@ -1361,13 +1379,19 @@ impl SoulsModWorkspace {
                     include_regions,
                     include_enemies,
                     fit_extent,
+                    neighbor_radius,
                     &tc,
                 )?;
                 {
                     let mut g = self.inner.write().unwrap();
                     g.last_exported_obj = Some(rep.obj_path.clone());
+                    let region_tag = if rep.tiles_merged.len() > 1 {
+                        format!("3×3 全景（{} 区块）", rep.tiles_merged.len())
+                    } else {
+                        "真纹理地图".to_owned()
+                    };
                     g.log_activity(format!(
-                        "零解包导出真纹理地图 {map_id} 到 Studio3D：{} 地形 + {} 建筑/树木 ({} 种 AEG) + {} 张 PBR 贴图（{} 面）",
+                        "零解包导出{region_tag} {map_id} 到 Studio3D：{} 地形 + {} 建筑/树木 ({} 种 AEG) + {} 张 PBR 贴图（{} 面）",
                         rep.map_pieces_loaded,
                         rep.asset_instances_loaded,
                         rep.asset_models_decoded,

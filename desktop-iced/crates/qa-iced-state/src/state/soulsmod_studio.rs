@@ -82,6 +82,7 @@ pub enum SoulsModMessage {
     BatchEditMaps { preset: String, dry_run: bool },
     BatchMapsDone(Result<Value, String>),
     LoadMapToStudio3D(String),
+    LoadMapRegion3x3ToStudio3D(String),
     MapExportedToStudio3D(Result<Value, String>),
 }
 
