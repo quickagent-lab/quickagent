@@ -430,6 +430,18 @@ impl EldenVfs {
         self.index.contains_key(&from_path_hash64(virtual_path))
     }
 
+    /// Return `(archive_name, unpadded_size)` if `virtual_path` exists in Vanilla/DLC BHD5 index.
+    pub fn vanilla_entry_info(&self, virtual_path: &str) -> Option<(&str, u64)> {
+        let entry = self.index.get(&from_path_hash64(virtual_path))?;
+        let (arch_name, _) = self.bdt_paths.get(entry.archive_index)?;
+        Some((arch_name.as_str(), entry.unpadded_size as u64))
+    }
+
+    /// Return `(output_dir, mod_a_dir)` overlay roots currently mounted in this VFS.
+    pub fn overlay_dirs(&self) -> (Option<&Path>, Option<&Path>) {
+        (self.output_dir.as_deref(), self.mod_a_dir.as_deref())
+    }
+
     /// Read any Elden Ring asset (e.g. `map/mapstudio/m28_00_00_00.msb.dcx` or
     /// `asset/aeg/aeg099/aeg099_001.geombnd.dcx`) seamlessly across Output -> Mod A -> Vanilla BDT.
     pub fn read_file(&self, virtual_path: &str) -> Result<(Vec<u8>, VfsSource)> {

@@ -11,6 +11,7 @@ pub mod diagnose;
 pub mod flver;
 pub mod flver_writer;
 pub mod hks_audit;
+pub mod map_catalog;
 pub mod msb;
 pub mod msb_writer;
 pub mod pipeline;
@@ -1055,5 +1056,33 @@ end"#;
         assert!(reg.tables["AssetEnvironmentGeometryParam"].rows.contains_key(&99901));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn map_catalog_lists_hundreds_of_maps_with_chinese_names_when_present() {
+        // Offline sanity check on landmark naming
+        let (name, region, lm) = map_catalog::describe_map_id("m60_43_31_00");
+        assert!(name.contains("摩恩城") && region == "宁姆格福/啜泣半岛" && lm);
+        let (name2, region2, lm2) = map_catalog::describe_map_id("m21_00_00_00");
+        assert!(name2.contains("幽影城") && region2 == "DLC 黄金树幽影" && lm2);
+
+        let game_dir = std::path::Path::new(r"E:\SteamLibrary\steamapps\common\ELDEN RING\Game");
+        if !game_dir.join("eldenring.exe").is_file() || !game_dir.join("Data0.bhd").is_file() {
+            return;
+        }
+        let mod_a = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER");
+        let vfs = bhd5::EldenVfs::mount(game_dir, mod_a.is_dir().then_some(mod_a), None).unwrap();
+        let t0 = std::time::Instant::now();
+        let rep = map_catalog::list_vfs_maps(&vfs, None, None, false, false);
+        println!(
+            "VFS MAP CATALOG ({} ms): total={} regions={:?} sample_top5={:?}",
+            t0.elapsed().as_millis(),
+            rep.total_maps,
+            rep.region_counts,
+            rep.maps.iter().take(5).map(|m| format!("{} {}", m.map_id, m.display_name)).collect::<Vec<_>>()
+        );
+        assert!(rep.total_maps >= 350, "expected >=350 Elden Ring maps, got {}", rep.total_maps);
+        let search = map_catalog::list_vfs_maps(&vfs, Some("圣树"), None, false, false);
+        assert!(search.maps.iter().any(|m| m.map_id == "m15_00_00_00"));
     }
 }

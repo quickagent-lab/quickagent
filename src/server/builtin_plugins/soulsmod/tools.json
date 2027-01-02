@@ -205,6 +205,19 @@
     }
   },
   {
+    "name": "soulsmod__vfs_list_maps",
+    "description": "Instantly enumerate ALL 500-650+ Elden Ring maps (Base Game + Shadow of the Erdtree DLC + Mod overlays) via Zero-Unpack VFS in <2ms, enriched with Chinese/English landmark names and region groups (大型箱庭 / DLC 黄金树幽影 / 宁姆格福/啜泣半岛 / 利耶尼亚 / 盖利德 / 亚坛/火山 / 雪山/圣树 / 地下世界 / 墓地/洞窟/神授塔). Supports keyword search and region filtering.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string", "description": "Optional search text matching Chinese/English landmark name, region, or map ID (e.g. 圣树 / 火山 / 幽影城 / m60_43)" },
+        "region": { "type": "string", "description": "Optional region filter (大型箱庭 / DLC 黄金树幽影 / 开放世界 / 地下/洞窟)" },
+        "only_mod_overridden": { "type": "boolean" },
+        "include_lod_tiles": { "type": "boolean" }
+      }
+    }
+  },
+  {
     "name": "soulsmod__msb_inspect",
     "description": "Inspect any Elden Ring map (.msb.dcx, e.g. m28_00_00_00 Midra's Manse or m61_47_35_00 Abyssal Woods) via Zero-Unpack VFS: counts MapPieces, Assets, Enemies, Collisions (including DisableTorrent flags), and Regions (including HorseRideOverride Block/Permit cubes).",
     "inputSchema": {

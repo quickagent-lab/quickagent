@@ -362,6 +362,18 @@ pub(crate) async fn execute_tool(
             notify_ui("sync_state", false, json!({ "source": name }));
             Ok(res)
         }
+        "soulsmod__vfs_list_maps" => {
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("vfs_list_maps"));
+                for k in ["vanilla_dir", "mod_a_dir", "output_dir"] {
+                    if let Some(p) = resolve_opt(&root, &args, k) {
+                        obj.insert(k.into(), json!(p));
+                    }
+                }
+            }
+            tokio::task::spawn_blocking(move || ws.apply_action(payload)).await?
+        }
         "soulsmod__msb_inspect" => {
             let mut payload = args.clone();
             if let Some(obj) = payload.as_object_mut() {

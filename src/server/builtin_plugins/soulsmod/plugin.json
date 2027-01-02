@@ -21,6 +21,7 @@
     "soulsmod__build_pack",
     "soulsmod__diagnose_pack",
     "soulsmod__vfs_status",
+    "soulsmod__vfs_list_maps",
     "soulsmod__msb_inspect",
     "soulsmod__msb_batch_edit",
     "soulsmod__msb_place_asset",

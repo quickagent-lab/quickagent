@@ -47,54 +47,210 @@ pub(super) fn view_maps_tab<'a>(
     let gold_bg = Color::from_rgba(0.95, 0.68, 0.22, if is_dark { 0.22 } else { 0.16 });
     let gold_hover = Color::from_rgba(0.95, 0.68, 0.22, 0.30);
 
-    let vfs_badge = st
-        .vfs_status
-        .as_ref()
-        .and_then(|v| v["total_bdt_gb"].as_f64())
-        .map(|g| format!("VFS {g:.1} GB ✓"))
-        .unwrap_or_else(|| "VFS 未挂载".into());
+    let vfs_badge = if st.vfs_maps_total > 0 {
+        format!("已索引 {} 图 ✓", st.vfs_maps_total)
+    } else if let Some(g) = st.vfs_status.as_ref().and_then(|v| v["total_bdt_gb"].as_f64()) {
+        format!("VFS {g:.1} GB ✓")
+    } else {
+        "挂载并扫描全图".into()
+    };
 
-    // ── Left Column (248px): VFS + Map Selector ──────────────────────────────
+    let region_pill = |label: &'static str| {
+        let on = st.map_region_filter == label;
+        button(
+            text(label)
+                .size(9.8)
+                .font(if on { bold_font() } else { ui_font() })
+                .shaping(text::Shaping::Advanced)
+                .color(if on { brand_deep } else { ink2 }),
+        )
+        .padding([3, 7])
+        .style(flat_button(
+            if on { p.brand_soft } else { p.bg_tint_solid },
+            p.bg_tint_hover,
+            ink1,
+            999.0.into(),
+        ))
+        .on_press(Message::SoulsMod(SoulsModMessage::SetMapRegionFilter(label.into())))
+    };
+
+    // ── Left Column (282px): Full 900+ Map Browser (Search + Region Filter) ──
     let mut map_list = column![].spacing(5).width(Length::Fill);
-    for &(mid, label, tag) in ICONIC_MAPS {
-        let active = st.map_id.eq_ignore_ascii_case(mid);
-        map_list = map_list.push(
-            button(
-                column![
-                    text(label)
-                        .size(11.4)
-                        .font(if active { bold_font() } else { semibold_font() })
-                        .shaping(text::Shaping::Advanced)
-                        .color(if active { brand_deep } else { ink1 }),
+    let q_low = st.map_search_query.trim().to_ascii_lowercase();
+    let reg_f = st.map_region_filter.as_str();
+    let mut matched_count = 0usize;
+
+    if !st.vfs_maps.is_empty() {
+        for item in &st.vfs_maps {
+            let mid = item["map_id"].as_str().unwrap_or("");
+            let name = item["display_name"].as_str().unwrap_or(mid);
+            let region = item["region"].as_str().unwrap_or("");
+            let source = item["source"].as_str().unwrap_or("Vanilla");
+            let is_ow = item["is_overworld"].as_bool().unwrap_or(false);
+
+            // Region pill filter
+            let reg_ok = match reg_f {
+                "全部" => true,
+                "开放世界" => is_ow,
+                "地下/洞窟" => region == "地下世界" || region == "墓地/洞窟/神授塔",
+                "法魂覆盖" => source == "ModAOverlay" || source == "OutputOverlay",
+                other => region == other,
+            };
+            if !reg_ok {
+                continue;
+            }
+            if !q_low.is_empty() {
+                let hay = format!(
+                    "{} {} {} {}",
+                    mid.to_ascii_lowercase(),
+                    name.to_ascii_lowercase(),
+                    region.to_ascii_lowercase(),
+                    source.to_ascii_lowercase()
+                );
+                if !hay.contains(&q_low) {
+                    continue;
+                }
+            }
+            matched_count += 1;
+            if matched_count > 120 {
+                continue;
+            }
+
+            let active = st.map_id.eq_ignore_ascii_case(mid);
+            let (src_lbl, src_col) = match source {
+                "OutputOverlay" => ("已改", ok_color),
+                "ModAOverlay" => ("法魂", warn_color),
+                "DLC" => ("DLC", Color::from_rgb(0.56, 0.34, 0.88)),
+                _ => ("原版", ink3),
+            };
+
+            let mid_owned = mid.to_owned();
+            let mid_3d = mid.to_owned();
+            map_list = map_list.push(
+                container(
                     row![
-                        text(mid).size(10.0).font(mono_font()).color(ink3),
-                        space::horizontal(),
-                        text(tag)
-                            .size(9.6)
-                            .font(ui_font())
+                        button(
+                            column![
+                                text(name.to_owned())
+                                    .size(11.1)
+                                    .font(if active { bold_font() } else { semibold_font() })
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(if active { brand_deep } else { ink1 }),
+                                row![
+                                    text(mid_owned.clone()).size(9.8).font(mono_font()).color(ink3),
+                                    text("·").size(9.8).color(ink3),
+                                    text(region.to_owned())
+                                        .size(9.5)
+                                        .font(ui_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink3),
+                                    space::horizontal(),
+                                    text(src_lbl)
+                                        .size(9.4)
+                                        .font(semibold_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(src_col),
+                                ]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 8])
+                        .style(flat_button(
+                            Color::TRANSPARENT,
+                            Color::TRANSPARENT,
+                            ink1,
+                            8.0.into(),
+                        ))
+                        .on_press(Message::SoulsMod(SoulsModMessage::InspectMap(mid_owned))),
+                        button(
+                            text("3D")
+                                .size(9.8)
+                                .font(bold_font())
+                                .color(if active { p.brand_ink } else { brand_deep }),
+                        )
+                        .padding([4, 7])
+                        .style(flat_button(
+                            if active { brand } else { p.brand_soft },
+                            brand_deep,
+                            p.brand_ink,
+                            7.0.into(),
+                        ))
+                        .on_press(Message::SoulsMod(SoulsModMessage::LoadMapToStudio3D(mid_3d))),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .padding(Padding::from([1, 4]))
+                .style(move |_| {
+                    flat_surface(
+                        if active { p.brand_soft } else { p.bg_tint_solid },
+                        9.0.into(),
+                    )
+                }),
+            );
+        }
+        if matched_count > 120 {
+            map_list = map_list.push(
+                text(format!("已显示前 120 / {matched_count} 张，输入关键词可快速精确定位…"))
+                    .size(10.0)
+                    .font(ui_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            );
+        }
+    } else {
+        for &(mid, label, tag) in ICONIC_MAPS {
+            let active = st.map_id.eq_ignore_ascii_case(mid);
+            matched_count += 1;
+            map_list = map_list.push(
+                button(
+                    column![
+                        text(label)
+                            .size(11.4)
+                            .font(if active { bold_font() } else { semibold_font() })
                             .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    ],
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding([7, 9])
-            .style(flat_button(
-                if active { p.brand_soft } else { p.bg_tint_solid },
-                p.bg_tint_hover,
-                ink1,
-                9.0.into(),
-            ))
-            .on_press(Message::SoulsMod(SoulsModMessage::InspectMap(mid.into()))),
-        );
+                            .color(if active { brand_deep } else { ink1 }),
+                        row![
+                            text(mid).size(10.0).font(mono_font()).color(ink3),
+                            space::horizontal(),
+                            text(tag)
+                                .size(9.6)
+                                .font(ui_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        ],
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([7, 9])
+                .style(flat_button(
+                    if active { p.brand_soft } else { p.bg_tint_solid },
+                    p.bg_tint_hover,
+                    ink1,
+                    9.0.into(),
+                ))
+                .on_press(Message::SoulsMod(SoulsModMessage::InspectMap(mid.into()))),
+            );
+        }
     }
+
+    let count_hint = if st.vfs_maps_total > 0 {
+        format!("匹配 {matched_count} / {} 张地图（点行选图 · 点 3D 秒开）", st.vfs_maps_total)
+    } else {
+        "点右上角挂载 VFS 解锁全图 900+ 地图列表".into()
+    };
 
     let left_panel = container(
         column![
             row![
-                text("法环地图与 VFS")
+                text("全图浏览器")
                     .size(12.2)
                     .font(bold_font())
                     .shaping(text::Shaping::Advanced)
@@ -102,45 +258,49 @@ pub(super) fn view_maps_tab<'a>(
                 space::horizontal(),
                 button(
                     text(if st.busy { "挂载中…".to_owned() } else { vfs_badge })
-                        .size(10.0)
+                        .size(9.8)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
-                        .color(if st.vfs_status.is_some() { ok_color } else { brand_deep }),
+                        .color(if st.vfs_maps_total > 0 || st.vfs_status.is_some() { ok_color } else { brand_deep }),
                 )
                 .padding([3, 8])
                 .style(flat_button(p.brand_soft, p.bg_tint_hover, ink1, 999.0.into()))
                 .on_press(Message::SoulsMod(SoulsModMessage::MountVfs)),
             ]
             .align_y(Alignment::Center),
+            container(
+                text_input("搜地名 / 区域 / ID（圣树·火山·幽影城）", &st.map_search_query)
+                    .on_input(|v| Message::SoulsMod(SoulsModMessage::FieldChanged(SoulsModField::MapSearchQuery, v)))
+                    .size(10.8)
+                    .padding([5, 7])
+                    .style(borderless_input(p)),
+            )
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
             row![
-                container(
-                    text_input("地图 ID 如 m60_43_31_00", &st.map_id)
-                        .on_input(|v| Message::SoulsMod(SoulsModMessage::FieldChanged(SoulsModField::MapId, v)))
-                        .size(11.0)
-                        .padding([5, 7])
-                        .style(borderless_input(p)),
-                )
-                .width(Length::Fill)
-                .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
-                button(
-                    text("解析")
-                        .size(10.6)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                )
-                .padding([5, 9])
-                .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-                .on_press(Message::SoulsMod(SoulsModMessage::InspectMap(st.map_id.clone()))),
+                region_pill("全部"),
+                region_pill("大型箱庭"),
+                region_pill("DLC 黄金树幽影"),
             ]
-            .spacing(5),
+            .spacing(4),
+            row![
+                region_pill("开放世界"),
+                region_pill("地下/洞窟"),
+                region_pill("法魂覆盖"),
+            ]
+            .spacing(4),
+            text(count_hint)
+                .size(9.8)
+                .font(ui_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
             scrollable(map_list).height(Length::Fill),
         ]
-        .spacing(7)
+        .spacing(6)
         .width(Length::Fill)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(248.0))
+    .width(Length::Fixed(282.0))
     .height(Length::Fill)
     .padding(Padding::from([10, 10]))
     .style(move |_| flat_surface(p.bg_paper, 12.0.into()));

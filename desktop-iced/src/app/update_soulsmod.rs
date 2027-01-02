@@ -107,7 +107,11 @@ impl QuickAgentApp {
                 }
             }
             SoulsModMessage::SetTab(tab) => {
+                let is_maps = tab == "maps";
                 self.state.soulsmod_studio.active_tab = tab;
+                if is_maps && self.state.soulsmod_studio.vfs_maps.is_empty() {
+                    return self.update_soulsmod(SoulsModMessage::LoadMapCatalog);
+                }
                 Task::none()
             }
             SoulsModMessage::ToggleConfigStrip => {
@@ -143,6 +147,7 @@ impl QuickAgentApp {
                     SoulsModField::ContainerQuery => st.container_query = val,
                     SoulsModField::MapId => st.map_id = val,
                     SoulsModField::MapFilter => st.map_filter = val,
+                    SoulsModField::MapSearchQuery => st.map_search_query = val,
                     SoulsModField::InjectModelPath => st.inject_model_path = val,
                     SoulsModField::InjectAssetId => st.inject_asset_id = val,
                     SoulsModField::InjectPosX => st.inject_pos_x = val,
@@ -747,11 +752,47 @@ impl QuickAgentApp {
                             "零解包 VFS 已就绪：{gb:.2} GB 原版+DLC（{n} 条资产 · 0 GB 占盘）"
                         );
                         self.state.soulsmod_studio.vfs_status = Some(v);
+                        return self.update_soulsmod(SoulsModMessage::LoadMapCatalog);
                     }
                     Err(e) => {
                         self.state.soulsmod_studio.last_error = Some(e);
                     }
                 }
+                Task::none()
+            }
+            SoulsModMessage::LoadMapCatalog => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let st = &self.state.soulsmod_studio;
+                let payload = json!({
+                    "action": "vfs_list_maps",
+                    "vanilla_dir": st.vanilla_dir,
+                    "mod_a_dir": st.mod_a_dir,
+                    "output_dir": st.output_dir,
+                });
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.soulsmod_action(payload).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |r| Message::SoulsMod(SoulsModMessage::MapCatalogLoaded(r)),
+                )
+            }
+            SoulsModMessage::MapCatalogLoaded(res) => {
+                if let Ok(v) = res {
+                    let total = v["total_maps"].as_u64().unwrap_or(0) as usize;
+                    let maps = v["maps"].as_array().cloned().unwrap_or_default();
+                    self.state.soulsmod_studio.vfs_maps_total = total;
+                    self.state.soulsmod_studio.vfs_maps = maps;
+                }
+                Task::none()
+            }
+            SoulsModMessage::SetMapRegionFilter(reg) => {
+                self.state.soulsmod_studio.map_region_filter = reg;
                 Task::none()
             }
             SoulsModMessage::InspectMap(map_id) => {

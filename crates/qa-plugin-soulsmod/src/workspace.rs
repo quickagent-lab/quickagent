@@ -1247,6 +1247,25 @@ impl SoulsModWorkspace {
                 }
                 Ok(serde_json::to_value(st)?)
             }
+            "vfs_list_maps" => {
+                let vfs = self.get_or_mount_vfs(
+                    payload["vanilla_dir"].as_str(),
+                    payload["mod_a_dir"].as_str(),
+                    payload["output_dir"].as_str(),
+                )?;
+                let query = payload["query"].as_str();
+                let region = payload["region"].as_str();
+                let only_mod = payload["only_mod_overridden"].as_bool().unwrap_or(false);
+                let include_lod = payload["include_lod_tiles"].as_bool().unwrap_or(false);
+                let rep = crate::map_catalog::list_vfs_maps(
+                    &vfs,
+                    query,
+                    region,
+                    only_mod,
+                    include_lod,
+                );
+                Ok(serde_json::to_value(rep)?)
+            }
             "msb_inspect" => {
                 let map_id = payload["map_id"]
                     .as_str()
