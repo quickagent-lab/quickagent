@@ -107,7 +107,7 @@ pub(crate) fn view_login(h: &Hub, p: Palette) -> Element<'_, Message> {
                 },
                 ..Default::default()
             }),
-            text("记住服务器地址和密码（下次一键登录）")
+            text("记住服务器地址、账号和密码（下次一键登录）")
                 .size(12.0)
                 .shaping(text::Shaping::Advanced)
                 .color(ink2),
