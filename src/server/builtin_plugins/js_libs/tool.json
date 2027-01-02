@@ -1,0 +1,82 @@
+[
+  {
+    "name": "libs__list",
+    "description": "List built-in Node.js compatibility modules (fs, crypto, path, url, os, querystring, assert, yaml) and installed pure-JS packages available to require('<pkg>') in project and personal scopes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["all", "project", "user"]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "libs__save",
+    "description": "Smoke-test a pure-JS CommonJS/UMD package inside qa-agent-vm and save it under .quickagent/libs/<name>.js so any turn or BP.* module can load it via require('<name>').",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Package name (e.g. 'dayjs', 'csv-helper', '@acme/format')"
+        },
+        "code": {
+          "type": "string",
+          "description": "Pure-JS CommonJS/UMD source exporting via module.exports or exports"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["project", "user"],
+          "description": "Optional: 'user' (personal global library shared across all chats/projects) or 'project' (current workspace)"
+        }
+      },
+      "required": ["name", "code"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "libs__install",
+    "description": "Download a single-file pure-JS CJS/UMD npm package (from jsDelivr/unpkg or an explicit URL), smoke-test it inside qa-agent-vm, and cache it locally for offline require('<package>').",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "package": {
+          "type": "string",
+          "description": "Package name (e.g. 'dayjs', 'semver', 'marked', 'lodash')"
+        },
+        "url": {
+          "type": "string",
+          "description": "Optional explicit HTTPS URL to a single-file CJS/UMD JS bundle"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["project", "user"],
+          "description": "Optional: 'user' (personal global library) or 'project' (current workspace)"
+        }
+      },
+      "required": ["package"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "libs__remove",
+    "description": "Remove an installed pure-JS package from project or personal .quickagent/libs/.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["project", "user"]
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    }
+  }
+]

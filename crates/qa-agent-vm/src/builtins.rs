@@ -21,7 +21,14 @@ pub(super) fn arity(name: &str) -> Option<(usize, usize)> {
         "path.relative" => (2, 2),
         "path.basename" | "url.parse" => (1, 2),
         "path.normalize" | "path.dirname" | "path.extname" => (1, 1),
-        "os.homedir" | "os.platform" | "os.tmpdir" => (0, 0),
+        "os.homedir" | "os.platform" | "os.tmpdir" | "os.arch" | "os.type" | "os.eol" => (0, 0),
+        "crypto.randomUUID" => (0, 0),
+        "crypto.randomBytes" => (1, 1),
+        "crypto.hash" => (2, 3),
+        "crypto.hmac" => (3, 4),
+        "crypto.timingSafeEqual" => (2, 2),
+        "querystring.parse" | "querystring.decode" => (1, 3),
+        "querystring.stringify" | "querystring.encode" => (1, 3),
         "process.env" | "atob" | "btoa" => (1, 1),
         "TextEncoder.encode" => (0, 1),
         "Buffer.byteLength" => (1, 2),
@@ -50,6 +57,279 @@ fn platform() -> &'static str {
         "windows" => "win32",
         other => other,
     }
+}
+
+/// Node's os.arch() names.
+fn arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "x86" => "ia32",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// Node's os.type() names.
+fn os_type() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows_NT",
+        "macos" => "Darwin",
+        "linux" => "Linux",
+        other => other,
+    }
+}
+
+fn value_to_bytes(val: &Value, api: &str) -> Result<Vec<u8>> {
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    if let Some(s) = val.as_str() {
+        ensure!(s.len() <= MAX_BYTES, "RangeError: {api} input exceeds 4 MiB");
+        return Ok(s.as_bytes().to_vec());
+    }
+    if let Some(arr) = val.as_array() {
+        ensure!(arr.len() <= MAX_BYTES, "RangeError: {api} input exceeds 4 MiB");
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let n = item
+                .as_i64()
+                .or_else(|| item.as_f64().map(|f| f as i64))
+                .with_context(|| format!("TypeError: {api} byte array elements must be numbers"))?;
+            out.push((n & 0xff) as u8);
+        }
+        return Ok(out);
+    }
+    bail!("TypeError: {api} expects a string or Buffer")
+}
+
+fn md5_digest(input: &[u8]) -> Vec<u8> {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+    let mut msg = input.to_vec();
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_le_bytes());
+
+    let (mut a0, mut b0, mut c0, mut d0): (u32, u32, u32, u32) =
+        (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476);
+    for chunk in msg.chunks_exact(64) {
+        let mut m = [0u32; 16];
+        for (i, word) in m.iter_mut().enumerate() {
+            *word = u32::from_le_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | (!b & d), i),
+                16..=31 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let tmp = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(
+                a.wrapping_add(f)
+                    .wrapping_add(K[i])
+                    .wrapping_add(m[g])
+                    .rotate_left(S[i]),
+            );
+            a = tmp;
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    let mut out = Vec::with_capacity(16);
+    for w in [a0, b0, c0, d0] {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+fn digest_bytes(alg: &str, data: &[u8]) -> Result<(Vec<u8>, usize)> {
+    use sha2::Digest;
+    match alg.trim().to_ascii_lowercase().as_str() {
+        "sha256" | "sha-256" => Ok((sha2::Sha256::digest(data).to_vec(), 64)),
+        "sha512" | "sha-512" => Ok((sha2::Sha512::digest(data).to_vec(), 128)),
+        "sha384" | "sha-384" => Ok((sha2::Sha384::digest(data).to_vec(), 128)),
+        "sha224" | "sha-224" => Ok((sha2::Sha224::digest(data).to_vec(), 64)),
+        "md5" => Ok((md5_digest(data), 64)),
+        other => bail!("TypeError: crypto unsupported hash algorithm '{other}' (supported: sha256, sha512, sha384, sha224, md5)"),
+    }
+}
+
+fn encode_digest(bytes: &[u8], encoding: Option<&str>) -> Result<Value> {
+    match encoding.unwrap_or("hex").trim().to_ascii_lowercase().as_str() {
+        "hex" => {
+            let mut s = String::with_capacity(bytes.len() * 2);
+            for b in bytes {
+                use std::fmt::Write;
+                let _ = write!(s, "{b:02x}");
+            }
+            Ok(json!(s))
+        }
+        "base64" => Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes))),
+        "base64url" => Ok(json!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))),
+        "buffer" => Ok(json!(bytes)),
+        other => bail!("TypeError: crypto unsupported digest encoding '{other}'"),
+    }
+}
+
+fn crypto_builtin(name: &str, args: &[Value]) -> Result<Option<Value>> {
+    Ok(Some(match name {
+        "crypto.randomUUID" => {
+            let mut b = [0u8; 16];
+            getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("crypto.randomUUID failed: {e}"))?;
+            b[6] = (b[6] & 0x0f) | 0x40;
+            b[8] = (b[8] & 0x3f) | 0x80;
+            json!(format!(
+                "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+            ))
+        }
+        "crypto.randomBytes" => {
+            let size = args[0]
+                .as_u64()
+                .or_else(|| args[0].as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))
+                .context("TypeError: crypto.randomBytes size must be a non-negative integer")?;
+            ensure!(size <= 65_536, "RangeError: crypto.randomBytes size exceeds 65536");
+            let mut buf = vec![0u8; size as usize];
+            if !buf.is_empty() {
+                getrandom::fill(&mut buf)
+                    .map_err(|e| anyhow::anyhow!("crypto.randomBytes failed: {e}"))?;
+            }
+            json!(buf)
+        }
+        "crypto.hash" => {
+            let alg = args[0].as_str().context("TypeError: crypto.hash algorithm must be a string")?;
+            let data = value_to_bytes(&args[1], "crypto.hash")?;
+            let enc = args.get(2).and_then(Value::as_str);
+            let (digest, _) = digest_bytes(alg, &data)?;
+            encode_digest(&digest, enc)?
+        }
+        "crypto.hmac" => {
+            let alg = args[0].as_str().context("TypeError: crypto.hmac algorithm must be a string")?;
+            let key = value_to_bytes(&args[1], "crypto.hmac")?;
+            let data = value_to_bytes(&args[2], "crypto.hmac")?;
+            let enc = args.get(3).and_then(Value::as_str);
+            let (_, block_size) = digest_bytes(alg, &[])?;
+            let mut key_block = if key.len() > block_size {
+                digest_bytes(alg, &key)?.0
+            } else {
+                key
+            };
+            key_block.resize(block_size, 0);
+            let mut inner = Vec::with_capacity(block_size + data.len());
+            let mut outer = Vec::with_capacity(block_size + 64);
+            for &b in &key_block {
+                inner.push(b ^ 0x36);
+                outer.push(b ^ 0x5c);
+            }
+            inner.extend_from_slice(&data);
+            let inner_hash = digest_bytes(alg, &inner)?.0;
+            outer.extend_from_slice(&inner_hash);
+            let mac = digest_bytes(alg, &outer)?.0;
+            encode_digest(&mac, enc)?
+        }
+        "crypto.timingSafeEqual" => {
+            let a = value_to_bytes(&args[0], "crypto.timingSafeEqual")?;
+            let b = value_to_bytes(&args[1], "crypto.timingSafeEqual")?;
+            ensure!(
+                a.len() == b.len(),
+                "RangeError: Input buffers must have the same byte length"
+            );
+            let mut diff = 0u8;
+            for (x, y) in a.iter().zip(b.iter()) {
+                diff |= x ^ y;
+            }
+            json!(diff == 0)
+        }
+        _ => return Ok(None),
+    }))
+}
+
+fn querystring_builtin(name: &str, args: &[Value]) -> Result<Option<Value>> {
+    Ok(Some(match name {
+        "querystring.parse" | "querystring.decode" => {
+            let raw = args[0]
+                .as_str()
+                .context("TypeError: querystring.parse input must be a string")?;
+            ensure!(raw.len() <= INPUT_LIMIT, "RangeError: querystring input too large");
+            let mut map: serde_json::Map<String, Value> = serde_json::Map::new();
+            for (k, v) in url::form_urlencoded::parse(raw.as_bytes()) {
+                let key = k.into_owned();
+                let val = Value::String(v.into_owned());
+                match map.get_mut(&key) {
+                    None => {
+                        map.insert(key, val);
+                    }
+                    Some(Value::Array(arr)) => arr.push(val),
+                    Some(existing) => {
+                        let prev = existing.take();
+                        *existing = Value::Array(vec![prev, val]);
+                    }
+                }
+            }
+            Value::Object(map)
+        }
+        "querystring.stringify" | "querystring.encode" => {
+            let Some(obj) = args[0].as_object() else {
+                return Ok(Some(json!("")));
+            };
+            let mut ser = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in obj {
+                match v {
+                    Value::Array(items) => {
+                        for item in items {
+                            let s = match item {
+                                Value::String(s) => s.clone(),
+                                Value::Number(n) => n.to_string(),
+                                Value::Bool(b) => b.to_string(),
+                                _ => String::new(),
+                            };
+                            ser.append_pair(k, &s);
+                        }
+                    }
+                    Value::String(s) => {
+                        ser.append_pair(k, s);
+                    }
+                    Value::Number(n) => {
+                        ser.append_pair(k, &n.to_string());
+                    }
+                    Value::Bool(b) => {
+                        ser.append_pair(k, &b.to_string());
+                    }
+                    _ => {
+                        ser.append_pair(k, "");
+                    }
+                }
+            }
+            json!(ser.finish())
+        }
+        _ => return Ok(None),
+    }))
 }
 
 /// atob: forgiving base64 to a binary string, one char per byte, as in Node.
@@ -425,6 +705,12 @@ pub(super) fn call(name: &str, args: Vec<Value>) -> Result<Value> {
     if let Some(value) = text_encoding(name, &args)? {
         return Ok(value);
     }
+    if let Some(value) = crypto_builtin(name, &args)? {
+        return Ok(value);
+    }
+    if let Some(value) = querystring_builtin(name, &args)? {
+        return Ok(value);
+    }
     let strings = args
         .iter()
         .map(|v| v.as_str().context("built-in arguments must be strings"))
@@ -443,6 +729,9 @@ pub(super) fn call(name: &str, args: Vec<Value>) -> Result<Value> {
         "atob" => json!(atob(strings[0])?),
         "btoa" => json!(btoa(strings[0])?),
         "os.platform" => json!(platform()),
+        "os.arch" => json!(arch()),
+        "os.type" => json!(os_type()),
+        "os.eol" => json!(if cfg!(windows) { "\r\n" } else { "\n" }),
         "os.homedir" => {
             let dir = if cfg!(windows) {
                 std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME"))
@@ -467,7 +756,11 @@ pub(super) fn call(name: &str, args: Vec<Value>) -> Result<Value> {
             std::env::var(strings[0]).map(Value::String).unwrap_or(Value::Null)
         }
         "path.normalize" => json!(normalize(strings[0], true)),
-        "path.isAbsolute" => json!(Path::new(strings[0]).is_absolute()),
+        "path.isAbsolute" => json!(
+            Path::new(strings[0]).is_absolute()
+                || strings[0].starts_with('/')
+                || (cfg!(windows) && strings[0].starts_with('\\'))
+        ),
         "path.join" => {
             let joined = strings
                 .iter()

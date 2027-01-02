@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "js-libs",
+  "library": "libs",
+  "title": "JS 纯库与 Node 兼容包管理",
+  "skill": "SKILL.md",
+  "tools": [
+    "libs__list",
+    "libs__save",
+    "libs__install",
+    "libs__remove"
+  ]
+}

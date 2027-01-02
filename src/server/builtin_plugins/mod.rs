@@ -7,6 +7,7 @@ pub(crate) mod daily_report;
 pub(crate) mod desktop;
 pub mod git;
 pub(crate) mod headless_ui;
+pub(crate) mod js_libs;
 #[cfg(feature = "builtin-medical")]
 pub(crate) mod medical;
 pub(crate) mod nes;
@@ -62,7 +63,7 @@ pub(crate) async fn scoped_plugin<F: Future>(task: String, approved: bool, actio
 
 #[allow(unused_mut)]
 pub fn packages() -> anyhow::Result<Vec<crate::server::skill_packages::Package>> {
-    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?, nes::package()?, soulsmod::package()?];
+    let mut roster = vec![blueprint::package()?, js_libs::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?, nes::package()?, soulsmod::package()?];
     #[cfg(feature = "builtin-medical")]
     roster.push(medical::package()?);
     if let Some(package) = studio3d::package()? {

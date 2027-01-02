@@ -219,6 +219,46 @@ pub fn reload(repl: &mut Runtime, libs: &Libraries, bundle: &str) -> PreloadRepo
     load_segments(repl, libs, manifest.modules, sources, diagnostics)
 }
 
+/// Smoke-test a CommonJS/UMD pure-JS package inside an isolated `qa-agent-vm` REPL
+/// (zero host actions allowed) and return its export type & top-level keys.
+pub fn smoke_test_cjs(name: &str, cjs_source: &str) -> Result<(String, Vec<String>)> {
+    let libs = Libraries::default();
+    let mut repl = Runtime::new_repl(libs.clone())?;
+    let probe = format!("const __m = require({name:?});\nreturn {{ kind: typeof __m, keys: (__m && (typeof __m === 'object' || typeof __m === 'function')) ? Object.keys(__m).slice(0, 32) : [] }};");
+    repl.prepare_segment(&probe, libs, false)?;
+    match repl.next() {
+        State::Action(action) => {
+            repl.resume_action(&action.id, serde_json::json!({ "cjs_source": cjs_source }), false)?;
+            match repl.next() {
+                State::Returned(val) => {
+                    let kind = val["kind"].as_str().unwrap_or("unknown").to_owned();
+                    let keys = val["keys"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Ok((kind, keys))
+                }
+                State::Failed(err) => {
+                    let msg = err.get("message").and_then(|v| v.as_str()).unwrap_or("unknown error");
+                    bail!("package '{name}' failed smoke test: {msg}")
+                }
+                State::Action(_) | State::Waiting => {
+                    bail!("package '{name}' attempted a host action during top-level smoke test")
+                }
+            }
+        }
+        State::Failed(err) => {
+            let msg = err.get("message").and_then(|v| v.as_str()).unwrap_or("unknown error");
+            bail!("package '{name}' failed to prepare: {msg}")
+        }
+        _ => bail!("unexpected VM state during smoke test of '{name}'"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +317,72 @@ mod tests {
             State::Returned(v) => assert_eq!(v, serde_json::json!(141)),
             other => panic!("expected Returned(141), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn node_compat_crypto_assert_querystring_os_and_cjs_packages_work_in_vm() {
+        let libs = Libraries::default();
+        let mut repl = Runtime::new_repl(libs.clone()).unwrap();
+        let script = r#"
+const crypto = require("node:crypto");
+const { strictEqual, deepStrictEqual, ok } = require("node:assert/strict");
+const qs = require("node:querystring");
+const os = require("node:os");
+const mini = require("mini-dayjs");
+
+const sha = crypto.createHash("sha256").update("hello ").update("world").digest("hex");
+strictEqual(sha, "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9");
+
+const md5 = crypto.createHash("md5").update("abc").digest("hex");
+strictEqual(md5, "900150983cd24fb0d6963f7d28e17f72");
+
+const mac = crypto.createHmac("sha256", "key").update("The quick brown fox jumps over the lazy dog").digest("hex");
+strictEqual(mac, "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8");
+
+const id = crypto.randomUUID();
+strictEqual(id.length, 36);
+const rnd = crypto.randomBytes(16).toString("hex");
+strictEqual(rnd.length, 32);
+strictEqual(crypto.timingSafeEqual("abc", "abc"), true);
+strictEqual(crypto.timingSafeEqual("abc", "abd"), false);
+
+const parsed = qs.parse("a=1&b=hello+world&a=2");
+deepStrictEqual(parsed, { a: ["1", "2"], b: "hello world" });
+ok(qs.stringify({ x: 1, y: "ok" }).includes("x=1"));
+ok(os.arch().length > 0 && os.type().length > 0 && os.eol().length > 0);
+
+// Test CJS package returning a callable factory function with chainable instance methods
+strictEqual(mini(10).add(5).mul(2).value(), 30);
+return { ok: true, sha, idLen: id.length };
+"#;
+        let mini_pkg = r#"
+function Mini(v) {
+  return {
+    add(n) { return Mini(v + n); },
+    mul(n) { return Mini(v * n); },
+    value() { return v; },
+  };
+}
+Mini.version = "1.0.0";
+module.exports = Mini;
+"#;
+        repl.prepare_segment(script, libs.clone(), false).unwrap();
+        let state = repl.next();
+        let State::Action(action) = state else {
+            panic!("expected Require action for mini-dayjs, got {state:?}");
+        };
+        assert!(matches!(&action.kind, super::super::ActionKind::Require { library } if library == "mini-dayjs"));
+        repl.resume_action(&action.id, serde_json::json!({ "cjs_source": mini_pkg }), false).unwrap();
+        match repl.next() {
+            State::Returned(val) => {
+                assert_eq!(val["ok"], true);
+                assert_eq!(val["idLen"], 36);
+            }
+            other => panic!("expected Returned(ok), got {other:?}"),
+        }
+
+        let (kind, keys) = smoke_test_cjs("mini-dayjs", mini_pkg).unwrap();
+        assert_eq!(kind, "function");
+        assert!(keys.contains(&"version".to_owned()));
     }
 }

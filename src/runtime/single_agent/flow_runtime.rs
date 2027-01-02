@@ -55,7 +55,20 @@ pub(super) fn resolve_require(
     libs: &Libraries,
     library: &str,
 ) -> (Value, bool) {
-    let base = library.strip_suffix("/promises").unwrap_or(library);
+    let normalized = library.strip_prefix("node:").unwrap_or(library);
+    if normalized == "fs" && libs.contains_key("io") {
+        return (
+            json!({ "cjs_source": crate::server::builtin_plugins::js_libs::NODE_FS_SHIM }),
+            false,
+        );
+    }
+    if normalized == "fs/promises" && libs.contains_key("io") {
+        return (
+            json!({ "cjs_source": crate::server::builtin_plugins::js_libs::NODE_FS_PROMISES_SHIM }),
+            false,
+        );
+    }
+    let base = normalized.strip_suffix("/promises").unwrap_or(normalized);
     if base == "host" {
         return (resolve_host_require(libs), false);
     }
@@ -72,6 +85,16 @@ pub(super) fn resolve_require(
         && !js_methods.is_empty()
     {
         return (json!({"methods": {}, "library_methods": js_methods}), false);
+    }
+    // Pure-JS npm/CJS packages in project `.quickagent/libs/` or personal global `libs/`.
+    let project_root = crate::context::session_browser::task_workspace(s.state.workspace.root(), s.task).ok();
+    let personal_root = crate::context::session_browser::chat_assets_dir(s.state.workspace.root()).ok();
+    if let Some(cjs_source) = crate::server::builtin_plugins::js_libs::resolve_cjs_package(
+        project_root.as_deref(),
+        personal_root.as_deref(),
+        normalized,
+    ) {
+        return (json!({ "cjs_source": cjs_source }), false);
     }
     let mut available: Vec<String> = libs.keys().cloned().collect();
     for (name, _) in crate::runtime::flow_libraries::list_libraries(s) {

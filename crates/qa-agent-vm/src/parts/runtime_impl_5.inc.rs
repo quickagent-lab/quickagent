@@ -730,6 +730,10 @@ impl Runtime {
                                     self.store(destination, VmValue::Reference(*id))?;
                                     return Ok(None);
                                 }
+                                if let Some(module) = self.builtin_module(&library)? {
+                                    self.store(destination, module)?;
+                                    return Ok(None);
+                                }
                                 ActionKind::Require { library }.into()
                             }
                             Effect::RequireValue(value) => {

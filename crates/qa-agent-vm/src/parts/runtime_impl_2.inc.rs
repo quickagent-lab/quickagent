@@ -89,7 +89,123 @@ impl Runtime {
     }
     /// The object a required library gives: each method a tool value, async
     /// for "<library>/promises", as with Node's fs and fs/promises.
+    fn eval_cjs_module(&mut self, library: &str, cjs_source: &str) -> Result<VmValue> {
+        let entry = format!("__cjs_{}", self.next_segment.saturating_add(1));
+        self.next_segment = self.next_segment.saturating_add(1);
+        let wrapped = format!(
+            "const __qa_mod_exports = {{}};\nconst __qa_mod = {{ exports: __qa_mod_exports }};\n(function(exports, module) {{\n{cjs_source}\n}})(__qa_mod_exports, __qa_mod);\nconst __qa_cjs_result = __qa_mod.exports;\nreturn null;\n"
+        );
+        let external_names = match self.module_env {
+            Some(env) => self.heap.binding_names(env)?.into_iter().collect::<BTreeSet<_>>(),
+            None => BTreeSet::new(),
+        };
+        let mut segment = super::compiler::compile_segment_unlinked(
+            &wrapped,
+            &entry,
+            super::libraries::Libraries::default(),
+            external_names,
+        )
+        .with_context(|| format!("failed to compile CJS module '{library}'"))?;
+        let function = segment
+            .functions
+            .remove(&entry)
+            .context("compiled CJS module entry missing")?;
+
+        for (id, fn_def) in segment.functions {
+            if id.starts_with("$$") {
+                continue;
+            }
+            self.heap.register_function_length(&id, fn_def.length);
+            self.heap.register_constructor(&id, fn_def.constructable);
+            self.heap.register_generator(&id, fn_def.is_generator, fn_def.is_async);
+            self.program.functions.insert(id, fn_def);
+        }
+        let mod_env = self.heap.new_environment(
+            self.module_env,
+            BTreeMap::new(),
+            BTreeSet::new(),
+        )?;
+        for name in &function.vars {
+            let _ = self.heap.declare_segment_binding(mod_env, name, false)?;
+        }
+        for name in &function.lexical {
+            let _ = self.heap.declare_segment_binding(mod_env, name, true)?;
+        }
+        let _ = self.heap.declare_segment_binding(mod_env, "$_", false)?;
+        self.heap.define_binding(mod_env, "\0explicit_return", VmValue::Boolean(false))?;
+        self.heap.define_binding(mod_env, "\0has_last_expr", VmValue::Boolean(false))?;
+        let sinks_arr = self.heap.allocate(super::heap::HeapNode::Array(Vec::new()))?;
+        self.heap.define_binding(mod_env, "\0expr_sinks", VmValue::Reference(sinks_arr))?;
+        self.program.functions.insert(entry.clone(), function);
+
+        let saved_frames = std::mem::take(&mut self.frames);
+        let saved_pending = self.pending.take();
+        let saved_finished = self.finished;
+        let saved_result = std::mem::replace(&mut self.result, Value::Null);
+        let saved_error = self.error.take();
+        let saved_root_result = self.root_result.take();
+        let saved_async_action = self.active_async_action.take();
+        let saved_reaction = self.active_reaction.take();
+
+        self.finished = false;
+        self.frames.push(Frame {
+            function: entry,
+            pc: 0,
+            locals: BTreeMap::new(),
+            vm_locals: Some(TempSlots::new()),
+            env: Some(mod_env),
+            destination: None,
+            handlers: Vec::new(),
+            handler_envs: Vec::new(),
+            completion: None,
+            executor: None,
+            origin: Vec::new(),
+            task_callback: false,
+            constructed: None,
+            diagnostic_at: None,
+            work_origin: None,
+            derived_env: None,
+            super_env: None,
+            generator: None,
+            generator_function: None,
+        });
+
+        let outcome = self.run_until_suspended();
+        let exported = self
+            .heap
+            .lookup_binding(mod_env, "__qa_cjs_result")
+            .unwrap_or(VmValue::Undefined);
+
+        self.frames = saved_frames;
+        self.pending = saved_pending;
+        self.finished = saved_finished;
+        self.result = saved_result;
+        self.error = saved_error;
+        self.root_result = saved_root_result;
+        self.active_async_action = saved_async_action;
+        self.active_reaction = saved_reaction;
+
+        match outcome {
+            State::Returned(_) => {
+                if let VmValue::Reference(id) = exported {
+                    self.required.insert(library.to_owned(), id);
+                }
+                Ok(exported)
+            }
+            State::Failed(err) => {
+                let msg = err.get("message").and_then(Value::as_str).unwrap_or("module error");
+                bail!("CJS module '{library}' initialization failed: {msg}")
+            }
+            State::Action(_) | State::Waiting => {
+                bail!("CJS module '{library}' cannot perform host actions during top-level require()")
+            }
+        }
+    }
+
     fn link(&mut self, library: &str, value: &Value) -> Result<VmValue> {
+        if let Some(cjs_source) = value.get("cjs_source").and_then(Value::as_str) {
+            return self.eval_cjs_module(library, cjs_source);
+        }
         let methods = value["methods"].as_object().context("a required library returns its methods")?;
         let asynchronous = library.ends_with("/promises");
         let prefix = if asynchronous { "tool:async-tool:" } else { "tool:" };
@@ -121,17 +237,133 @@ impl Runtime {
     /// values at compile time.
     fn builtin_module(&mut self, library: &str) -> Result<Option<VmValue>> {
         let spec = library.strip_prefix("node:").unwrap_or(library);
+        if spec == "crypto" {
+            const NODE_CRYPTO_CJS: &str = r#"
+const _c = require("_qa_crypto");
+function createHash(alg) {
+  const parts = [];
+  const h = {
+    update(data) {
+      if (typeof data === "string") parts.push(data);
+      else if (Buffer.isBuffer(data) || Array.isArray(data)) parts.push(Buffer.from(data).toString("latin1"));
+      else parts.push(String(data));
+      return h;
+    },
+    digest(enc) {
+      const hex = _c.hash(alg, parts.join(""), enc || "hex");
+      return enc === undefined ? Buffer.from(hex, "hex") : hex;
+    },
+  };
+  return h;
+}
+function createHmac(alg, key) {
+  const parts = [];
+  const k = typeof key === "string" ? key : Buffer.from(key).toString("latin1");
+  const h = {
+    update(data) {
+      if (typeof data === "string") parts.push(data);
+      else if (Buffer.isBuffer(data) || Array.isArray(data)) parts.push(Buffer.from(data).toString("latin1"));
+      else parts.push(String(data));
+      return h;
+    },
+    digest(enc) {
+      const hex = _c.hmac(alg, k, parts.join(""), enc || "hex");
+      return enc === undefined ? Buffer.from(hex, "hex") : hex;
+    },
+  };
+  return h;
+}
+module.exports = {
+  createHash,
+  createHmac,
+  randomUUID: _c.randomUUID,
+  randomBytes: _c.randomBytes,
+  hash: _c.hash,
+  hmac: _c.hmac,
+  timingSafeEqual: _c.timingSafeEqual,
+};
+"#;
+            return self.eval_cjs_module(library, NODE_CRYPTO_CJS).map(Some);
+        }
+        if spec == "assert" || spec == "assert/strict" {
+            const NODE_ASSERT_CJS: &str = r#"
+function deepEq(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!deepEq(a[i], b[i])) return false;
+    return true;
+  }
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (!Object.hasOwn(b, k) || !deepEq(a[k], b[k])) return false;
+  return true;
+}
+function assertFn(cond, msg) {
+  if (!cond) {
+    const e = new Error(msg || "AssertionError: expected truthy value");
+    e.name = "AssertionError";
+    throw e;
+  }
+}
+assertFn.ok = assertFn;
+assertFn.strictEqual = function(actual, expected, msg) {
+  if (!Object.is(actual, expected)) {
+    const e = new Error(msg || ("AssertionError: expected " + JSON.stringify(actual) + " === " + JSON.stringify(expected)));
+    e.name = "AssertionError";
+    throw e;
+  }
+};
+assertFn.equal = assertFn.strictEqual;
+assertFn.notStrictEqual = function(actual, expected, msg) {
+  if (Object.is(actual, expected)) {
+    const e = new Error(msg || ("AssertionError: expected values not to be strictly equal: " + JSON.stringify(actual)));
+    e.name = "AssertionError";
+    throw e;
+  }
+};
+assertFn.deepStrictEqual = function(actual, expected, msg) {
+  if (!deepEq(actual, expected)) {
+    const e = new Error(msg || ("AssertionError: deepStrictEqual failed: " + JSON.stringify(actual) + " !== " + JSON.stringify(expected)));
+    e.name = "AssertionError";
+    throw e;
+  }
+};
+assertFn.deepEqual = assertFn.deepStrictEqual;
+assertFn.throws = function(fn, msg) {
+  let threw = false;
+  try { fn(); } catch (_) { threw = true; }
+  if (!threw) {
+    const e = new Error(msg || "AssertionError: Missing expected exception");
+    e.name = "AssertionError";
+    throw e;
+  }
+};
+assertFn.fail = function(msg) {
+  const e = new Error(msg || "AssertionError: Failed");
+  e.name = "AssertionError";
+  throw e;
+};
+module.exports = assertFn;
+"#;
+            return self.eval_cjs_module(library, NODE_ASSERT_CJS).map(Some);
+        }
         let methods: &[&str] = match spec {
             "path" => &["join", "resolve", "relative", "basename", "normalize", "dirname", "extname", "isAbsolute"],
             "url" => &["parse"],
-            "os" => &["homedir", "platform", "tmpdir"],
+            "os" => &["homedir", "platform", "tmpdir", "arch", "type", "eol"],
+            "querystring" => &["parse", "stringify", "decode", "encode"],
+            "_qa_crypto" => &["randomUUID", "randomBytes", "hash", "hmac", "timingSafeEqual"],
             "yaml" => &["parse", "stringify"],
             "js-yaml" => &["load", "dump"],
             _ => return Ok(None),
         };
+        let native_prefix = if spec == "_qa_crypto" { "crypto" } else { spec };
         let mut properties = Vec::with_capacity(methods.len());
         for method in methods {
-            let native = self.heap.native(&format!("{spec}.{method}"))?;
+            let native = self.heap.native(&format!("{native_prefix}.{method}"))?;
             properties.push((method.to_string(), VmValue::Reference(native)));
         }
         let id = self.heap.allocate(HeapNode::Object(properties))?;

@@ -1394,7 +1394,7 @@ pub(super) fn builtin(heap: &mut Heap, name: &str, args: &[VmValue]) -> Result<V
                 return Ok(VmValue::Undefined);
             }
             let value = heap.from_json(&result)?;
-            if name == "Buffer.from"
+            if matches!(name, "Buffer.from" | "crypto.randomBytes")
                 && let VmValue::Reference(id) = value
                 && let Some(VmValue::Reference(proto)) = heap.intrinsic("Buffer.prototype")
             {

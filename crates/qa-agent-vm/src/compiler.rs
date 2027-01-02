@@ -80,10 +80,14 @@ fn required_name(call: &ast::CallExpr) -> Option<String> {
     let ast::Expr::Lit(ast::Lit::Str(name)) = &**expr else { return None };
     Some(name.value.to_string_lossy().into_owned())
 }
-/// A library name, optionally with /promises for its async methods.
+/// A library name (including scoped `@scope/pkg`, `assert/strict`, or `<lib>/promises`).
 fn valid_library(spec: &str) -> bool {
     let name = spec.strip_suffix("/promises").unwrap_or(spec);
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    if name.is_empty() || name.starts_with('/') || name.ends_with('/') || name.contains("..") {
+        return false;
+    }
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '@'))
 }
 /// `host:` is a compatibility alias, independent of import/require syntax.
 /// A `node:` prefix is dropped too, so `require("node:fs")` gets the same
@@ -98,7 +102,9 @@ fn node_builtin_module(spec: &str) -> Option<(&'static str, &'static [&'static s
     Some(match spec.strip_prefix("node:").unwrap_or(spec) {
         "path" => ("path", &["join", "resolve", "relative", "basename", "normalize", "dirname", "extname", "isAbsolute"]),
         "url" => ("url", &["parse"]),
-        "os" => ("os", &["homedir", "platform", "tmpdir"]),
+        "os" => ("os", &["homedir", "platform", "tmpdir", "arch", "type", "eol"]),
+        "querystring" => ("querystring", &["parse", "stringify", "decode", "encode"]),
+        "_qa_crypto" => ("crypto", &["randomUUID", "randomBytes", "hash", "hmac", "timingSafeEqual"]),
         // The npm packages flows reach for most; `yaml` and `js-yaml` spell
         // the same two operations differently.
         "yaml" => ("yaml", &["parse", "stringify"]),
