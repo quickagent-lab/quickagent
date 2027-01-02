@@ -93,6 +93,9 @@ class AppState extends ChangeNotifier {
   List<CloudWorkspaceInfo> cloudWorkspaces = [];
   String? _pendingCloudSwitchTaskId;
   DateTime? _pendingCloudSwitchUntil;
+  DateTime? _pendingCloudSendUntil;
+  String _pendingCloudSendBaseline = '';
+  String _lastCloudStreamSig = '';
   String _lastCloudFingerprint = '';
   final Map<String, List<AiTurnMessage>> _cachedCloudMsgs = {};
   final Map<String, List<TaskPlanStep>> _cachedCloudPlans = {};
@@ -124,6 +127,9 @@ class AppState extends ChangeNotifier {
   List<TaskPlanStep> remotePlanSteps = [];
   String? _pendingSwitchTaskId;
   DateTime? _pendingSwitchUntil;
+  DateTime? _pendingRemoteSendUntil;
+  String _pendingRemoteSendBaseline = '';
+  String _lastRemoteStreamSig = '';
   String _lastRemoteFingerprint = '';
   final Map<String, List<AiTurnMessage>> _cachedRemoteMsgs = {};
   final Map<String, List<TaskPlanStep>> _cachedRemotePlans = {};
@@ -581,6 +587,9 @@ class AppState extends ChangeNotifier {
         }
         activeCloudSessionId = '';
         cloudPlanSteps = [];
+        _pendingCloudSendUntil = null;
+        _pendingCloudSendBaseline = '';
+        _lastCloudStreamSig = '';
         _lastCloudFingerprint = '';
         remoteEditedFiles.clear();
         remoteWorkspaceFiles.clear();
@@ -609,6 +618,9 @@ class AppState extends ChangeNotifier {
       if (res['ok'] == true) {
         activeCloudSessionId = '';
         cloudPlanSteps = [];
+        _pendingCloudSendUntil = null;
+        _pendingCloudSendBaseline = '';
+        _lastCloudStreamSig = '';
         _lastCloudFingerprint = '';
         remoteEditedFiles.clear();
         remoteWorkspaceFiles.clear();
@@ -802,16 +814,40 @@ class AppState extends ChangeNotifier {
     final lastText = rawBlocks.isNotEmpty && rawBlocks.last is Map
         ? ((rawBlocks.last as Map)['text']?.toString() ?? '')
         : '';
+    final streamSig = '$activeTid|${rawBlocks.length}|${lastText.hashCode}';
+
+    // Guard against stale pre-send snapshot wiping newly submitted optimistic
+    // messages (which caused a flash back to the empty/pre-send state).
+    final pendingSendUntil =
+        isCloud ? _pendingCloudSendUntil : _pendingRemoteSendUntil;
+    final pendingSendBaseline =
+        isCloud ? _pendingCloudSendBaseline : _pendingRemoteSendBaseline;
+    if (pendingSendUntil != null) {
+      if (DateTime.now().isBefore(pendingSendUntil) &&
+          streamSig == pendingSendBaseline) {
+        return false;
+      }
+      if (isCloud) {
+        _pendingCloudSendUntil = null;
+        _pendingCloudSendBaseline = '';
+      } else {
+        _pendingRemoteSendUntil = null;
+        _pendingRemoteSendBaseline = '';
+      }
+    }
+
     final fingerprint =
-        '$nodeWs|$activeTid|${rawBlocks.length}|${lastText.hashCode}|${rawSessions.length}|${rawPlan is List ? rawPlan.length : 0}|$rawModel|${rawModels.length}|${rawWorkspaces.length}|${rawApproval != null}';
+        '$nodeWs|$streamSig|${rawSessions.length}|${rawPlan is List ? rawPlan.length : 0}|$rawModel|${rawModels.length}|${rawWorkspaces.length}|${rawApproval != null}';
     final prevFp = isCloud ? _lastCloudFingerprint : _lastRemoteFingerprint;
     final switchingNow = isCloud ? cloudSwitching : remoteSwitching;
     if (fingerprint == prevFp && !switchingNow) {
       return false;
     }
     if (isCloud) {
+      _lastCloudStreamSig = streamSig;
       _lastCloudFingerprint = fingerprint;
     } else {
+      _lastRemoteStreamSig = streamSig;
       _lastRemoteFingerprint = fingerprint;
     }
 
@@ -1125,6 +1161,8 @@ class AppState extends ChangeNotifier {
     final targetNodeId = isCloud ? activeCloudNode.id : activeDesktop.id;
     if (live && device != null && changed) {
       if (isCloud) {
+        _pendingCloudSendUntil = null;
+        _pendingCloudSendBaseline = '';
         _pendingCloudSwitchTaskId = session.id;
         _pendingCloudSwitchUntil = DateTime.now().add(const Duration(seconds: 12));
         final hasCached = (_cachedCloudMsgs[session.id]?.isNotEmpty ?? false);
@@ -1132,6 +1170,8 @@ class AppState extends ChangeNotifier {
         _lastCloudFingerprint = '';
         cloudPlanSteps = _cachedCloudPlans[session.id] ?? [];
       } else {
+        _pendingRemoteSendUntil = null;
+        _pendingRemoteSendBaseline = '';
         _pendingSwitchTaskId = session.id;
         _pendingSwitchUntil = DateTime.now().add(const Duration(seconds: 12));
         final hasCached = (_cachedRemoteMsgs[session.id]?.isNotEmpty ?? false);
@@ -1181,6 +1221,9 @@ class AppState extends ChangeNotifier {
       activeCloudSessionId = id;
       cloudPlanSteps = [];
       cloudSwitching = false;
+      _pendingCloudSendUntil = null;
+      _pendingCloudSendBaseline = '';
+      _lastCloudStreamSig = '';
       _lastCloudFingerprint = '';
       if (cloudControlLive && device != null) {
         _pendingCloudSwitchTaskId = '';
@@ -1205,6 +1248,9 @@ class AppState extends ChangeNotifier {
       activeRemoteSessionId = id;
       remotePlanSteps = [];
       remoteSwitching = false;
+      _pendingRemoteSendUntil = null;
+      _pendingRemoteSendBaseline = '';
+      _lastRemoteStreamSig = '';
       _lastRemoteFingerprint = '';
       if (remoteControlLive && device != null) {
         _pendingSwitchTaskId = '';
@@ -2171,7 +2217,7 @@ class AppState extends ChangeNotifier {
         id: newId,
         title: clean.length > 26 ? '${clean.substring(0, 26)}…' : clean,
         workspace: aiMode == AiWorkMode.cloud
-            ? '云端工作区'
+            ? activeCloudNode.workspace
             : activeDesktop.workspace,
         model: selectedModel,
         timeLabel: '刚刚',
@@ -2194,21 +2240,29 @@ class AppState extends ChangeNotifier {
       timestamp: DateTime.now(),
     ));
     final isCloud = session.mode == AiWorkMode.cloud;
+    final nodeLive = isCloud ? cloudControlLive : remoteControlLive;
+    final targetNode = isCloud ? activeCloudNode : activeDesktop;
     if (isCloud) {
       _pendingCloudSwitchTaskId = null;
       _pendingCloudSwitchUntil = null;
       cloudSwitching = false;
+      if (nodeLive && device != null) {
+        _pendingCloudSendBaseline = _lastCloudStreamSig;
+        _pendingCloudSendUntil = DateTime.now().add(const Duration(seconds: 12));
+      }
       _lastCloudFingerprint = '';
     } else {
       _pendingSwitchTaskId = null;
       _pendingSwitchUntil = null;
       remoteSwitching = false;
+      if (nodeLive && device != null) {
+        _pendingRemoteSendBaseline = _lastRemoteStreamSig;
+        _pendingRemoteSendUntil = DateTime.now().add(const Duration(seconds: 12));
+      }
       _lastRemoteFingerprint = '';
     }
     notifyListeners();
 
-    final nodeLive = isCloud ? cloudControlLive : remoteControlLive;
-    final targetNode = isCloud ? activeCloudNode : activeDesktop;
     final permWire = switch (permissionMode) {
       AiPermissionMode.ask => 'ask',
       AiPermissionMode.workspace => 'auto_project',

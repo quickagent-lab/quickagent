@@ -262,10 +262,91 @@ def read_workspace_file(ws_path: Path, rel_path: str) -> dict[str, Any]:
     return {"path": clean, "lines": lines}
 
 
+def extract_content_text(val: Any) -> str:
+    """Extract plain/markdown text from string or structured content part list.
+
+    Matches desktop-iced (`qa-iced-kernel::AgentEventItem::message_text`),
+    ignoring `reasoning`/`thinking` parts and never stringifying raw dicts.
+    """
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        parts: list[str] = []
+        for item in val:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                ptype = str(item.get("type") or "")
+                if ptype in ("reasoning", "thinking"):
+                    continue
+                t = item.get("text")
+                if isinstance(t, str):
+                    parts.append(t)
+        return "".join(parts)
+    if isinstance(val, dict):
+        if "content" in val:
+            return extract_content_text(val.get("content"))
+        if isinstance(val.get("text"), str):
+            return val["text"]
+    return ""
+
+
+def extract_message_text(data: dict[str, Any]) -> str:
+    msg = data.get("message")
+    if msg is not None:
+        from_msg = extract_content_text(msg)
+        if from_msg.strip():
+            return from_msg
+    for key in ("text", "prompt", "content"):
+        raw = data.get(key)
+        if raw is not None:
+            extracted = extract_content_text(raw)
+            if extracted.strip():
+                return extracted
+    return ""
+
+
+def extract_tool_result_text(data: dict[str, Any]) -> str:
+    for key in ("output", "result", "preview", "error"):
+        val = data.get(key)
+        if val is not None:
+            if isinstance(val, str) and val.strip():
+                return val
+            if isinstance(val, (dict, list)) and val:
+                return json.dumps(val, ensure_ascii=False)
+    msg = data.get("message")
+    if isinstance(msg, dict):
+        txt = extract_content_text(msg.get("content"))
+        if txt.strip():
+            return txt
+    meta = data.get("meta")
+    if isinstance(meta, dict) and meta.get("result") is not None:
+        res = meta["result"]
+        return res if isinstance(res, str) else json.dumps(res, ensure_ascii=False)
+    return ""
+
+
+def normalize_permission_mode(mode: str) -> str:
+    m = mode.strip().lower()
+    mapping = {
+        "ask": "ask",
+        "auto_project": "workspace_write",
+        "workspace_write": "workspace_write",
+        "workspace": "workspace_write",
+        "auto_review": "auto_review",
+        "full_auto": "full_access",
+        "full_access": "full_access",
+        "full": "full_access",
+        "read_only": "read_only",
+    }
+    return mapping.get(m, "ask")
+
+
 def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None]:
     blocks: list[dict[str, Any]] = []
     plan_steps: list[dict[str, Any]] = []
     decided_calls: dict[str, int] = {}
+    tool_index_by_call: dict[str, int] = {}
     pending_approvals: list[tuple[int, dict[str, Any]]] = []
 
     for ev in events:
@@ -273,7 +354,7 @@ def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[st
         seq = int(ev.get("seq") or 0)
         data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
         if et == "approval/decision":
-            cid = str(data.get("call_id") or "")
+            cid = str(data.get("call_id") or data.get("callId") or "")
             if cid:
                 decided_calls[cid] = max(decided_calls.get(cid, 0), seq)
 
@@ -282,8 +363,8 @@ def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[st
         seq = int(ev.get("seq") or 0)
         data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
 
-        if et in ("user/message", "user/interjection"):
-            txt = str(data.get("text") or data.get("prompt") or data.get("content") or "").strip()
+        if et in ("user", "user/message", "user/interjection"):
+            txt = extract_message_text(data).strip()
             if txt:
                 blocks.append(
                     {
@@ -294,7 +375,8 @@ def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[st
                         "streaming": False,
                     }
                 )
-            plan_steps = []
+            if et != "user/interjection":
+                plan_steps = []
         elif et == "turn/start":
             plan_steps = []
         elif et in ("plan/updated", "task/plan"):
@@ -312,7 +394,14 @@ def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[st
                     if isinstance(s, dict) and str(s.get("title") or s.get("step") or s.get("label") or "").strip()
                 ]
         elif et == "assistant/delta":
-            delta = str(data.get("delta") or data.get("text") or data.get("content") or "")
+            if data.get("reset") is True:
+                if blocks and blocks[-1]["role"] == "assistant" and blocks[-1]["streaming"]:
+                    blocks.pop()
+                continue
+            channel_is_reasoning = data.get("channel") == "reasoning"
+            explicit_text = data.get("text") if isinstance(data.get("text"), str) else ""
+            raw_delta = data.get("delta") if isinstance(data.get("delta"), str) else ""
+            delta = explicit_text or ("" if channel_is_reasoning else raw_delta)
             if delta:
                 if blocks and blocks[-1]["role"] == "assistant" and blocks[-1]["streaming"]:
                     blocks[-1]["text"] = truncate_str(blocks[-1]["text"] + delta, 12000)
@@ -327,7 +416,7 @@ def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[st
                         }
                     )
         elif et in ("assistant", "assistant/message"):
-            txt = str(data.get("text") or data.get("content") or data.get("message") or "").strip()
+            txt = extract_message_text(data).strip()
             if txt:
                 if blocks and blocks[-1]["role"] == "assistant" and blocks[-1]["streaming"]:
                     blocks[-1]["text"] = truncate_str(txt, 12000)
@@ -344,12 +433,17 @@ def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[st
                         }
                     )
         elif et in ("tool/call", "tool_call", "call/start"):
-            name = str(data.get("tool") or data.get("name") or "tool")
-            args = data.get("arguments") or data.get("args") or ""
-            if isinstance(args, dict):
+            if blocks and blocks[-1]["role"] == "assistant" and blocks[-1]["streaming"]:
+                blocks[-1]["streaming"] = False
+                blocks[-1]["status"] = "done"
+            call_id = str(data.get("callId") or data.get("call_id") or data.get("id") or "")
+            name = str(data.get("name") or data.get("tool") or "tool")
+            args = data.get("input") if data.get("input") is not None else (data.get("arguments") or data.get("args") or "")
+            if isinstance(args, (dict, list)):
                 args_str = json.dumps(args, ensure_ascii=False)
             else:
                 args_str = str(args)
+            idx = len(blocks)
             blocks.append(
                 {
                     "role": "tool",
@@ -359,30 +453,55 @@ def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[st
                     "streaming": True,
                 }
             )
+            if call_id:
+                tool_index_by_call[call_id] = idx
         elif et in ("tool/result", "tool_result", "call/end"):
-            name = str(data.get("tool") or data.get("name") or "tool")
-            ok = data.get("ok", True)
-            out = data.get("output") or data.get("result") or data.get("preview") or data.get("error") or ""
-            if isinstance(out, (dict, list)):
-                out_str = json.dumps(out, ensure_ascii=False)
-            else:
-                out_str = str(out)
+            msg_obj = data.get("message") if isinstance(data.get("message"), dict) else {}
+            src_obj = msg_obj.get("source") if isinstance(msg_obj.get("source"), dict) else {}
+            call_id = str(
+                src_obj.get("callId")
+                or src_obj.get("call_id")
+                or msg_obj.get("toolCallId")
+                or msg_obj.get("tool_call_id")
+                or data.get("callId")
+                or data.get("call_id")
+                or data.get("id")
+                or ""
+            )
+            name = str(data.get("name") or data.get("tool") or msg_obj.get("toolName") or "tool")
+            is_err = (
+                msg_obj.get("isError") is True
+                or msg_obj.get("is_error") is True
+                or data.get("error") is not None
+                or data.get("isError") is True
+                or data.get("is_error") is True
+                or data.get("ok") is False
+            )
+            out_str = extract_tool_result_text(data)
             updated = False
-            for b in reversed(blocks):
-                if b["role"] == "tool" and b["status"] == "running" and b["label"] == truncate_str(name, 80):
-                    b["status"] = "done" if ok else "error"
-                    b["streaming"] = False
-                    if out_str.strip():
-                        b["text"] = truncate_str(out_str, 600)
-                    updated = True
-                    break
+            if call_id and call_id in tool_index_by_call:
+                b = blocks[tool_index_by_call[call_id]]
+                b["status"] = "error" if is_err else "done"
+                b["streaming"] = False
+                if out_str.strip():
+                    b["text"] = truncate_str(out_str, 600)
+                updated = True
+            if not updated:
+                for b in reversed(blocks):
+                    if b["role"] == "tool" and b["status"] == "running" and (not name or b["label"] == truncate_str(name, 80)):
+                        b["status"] = "error" if is_err else "done"
+                        b["streaming"] = False
+                        if out_str.strip():
+                            b["text"] = truncate_str(out_str, 600)
+                        updated = True
+                        break
             if not updated and out_str.strip():
                 blocks.append(
                     {
                         "role": "tool",
                         "label": truncate_str(name, 80),
                         "text": truncate_str(out_str, 600),
-                        "status": "done" if ok else "error",
+                        "status": "error" if is_err else "done",
                         "streaming": False,
                     }
                 )
@@ -404,7 +523,7 @@ def parse_events_to_snapshot(events: list[dict[str, Any]]) -> tuple[list[dict[st
                     if b["status"] == "streaming":
                         b["status"] = "done"
         elif et == "approval/request":
-            cid = str(data.get("call_id") or "")
+            cid = str(data.get("call_id") or data.get("callId") or "")
             if cid and decided_calls.get(cid, -1) < seq:
                 tool = str(data.get("tool") or "tool")
                 raw_args = data.get("arguments") or ""
@@ -620,8 +739,14 @@ class CloudNodeBridge:
             if kind == "send_prompt":
                 text = str(payload.get("text") or "").strip()
                 interject = bool(payload.get("interject", False))
-                perm = str(payload.get("permission_mode") or self.permission_mode or "ask")
+                perm = normalize_permission_mode(str(payload.get("permission_mode") or self.permission_mode or "ask"))
                 self.permission_mode = perm
+                req_model = str(payload.get("model") or "").strip()
+                if req_model:
+                    self.selected_model = req_model
+                    matched = next((m for m in self.cached_models if m["model_id"] == req_model), None)
+                    if matched:
+                        self.selected_provider = matched["provider_id"]
                 if not text:
                     return
                 if not self.active_task_id:
@@ -635,7 +760,7 @@ class CloudNodeBridge:
                     code, res = http_json(
                         "POST",
                         f"{AGENT_URL}/agent/sessions",
-                        {"kind": "chat", "workspace": ws_str},
+                        {"kind": "code", "workspace": ws_str},
                         timeout=8.0,
                     )
                     if code < 200 or code >= 300 or not res.get("task_id"):
@@ -714,16 +839,15 @@ class CloudNodeBridge:
                         )
 
             elif kind == "set_permission":
-                mode = str(payload.get("mode") or "ask").strip()
-                if mode in ("ask", "auto_project", "full_auto"):
-                    self.permission_mode = mode
-                    if self.active_task_id:
-                        http_json(
-                            "PATCH",
-                            f"{AGENT_URL}/agent/tasks/{urllib.parse.quote(self.active_task_id)}",
-                            {"permission_mode": mode},
-                            timeout=5.0,
-                        )
+                mode = normalize_permission_mode(str(payload.get("mode") or "ask"))
+                self.permission_mode = mode
+                if self.active_task_id:
+                    http_json(
+                        "PATCH",
+                        f"{AGENT_URL}/agent/tasks/{urllib.parse.quote(self.active_task_id)}",
+                        {"permission_mode": mode},
+                        timeout=5.0,
+                    )
 
             elif kind == "decide_approval":
                 cid = str(payload.get("call_id") or "").strip()
@@ -815,6 +939,8 @@ class CloudNodeBridge:
         while True:
             try:
                 snap = self.build_snapshot(wait_ms=2500)
+                if snap.get("running"):
+                    snap["wait_ms"] = 600
                 code, res = http_json(
                     "POST",
                     f"{HUB_URL}/agent/hub/v2/remote/register",
@@ -829,6 +955,7 @@ class CloudNodeBridge:
                             self.handle_command(cmd)
                     if cmds:
                         # Immediately push fresh state after handling commands
+                        time.sleep(0.15)
                         fresh = self.build_snapshot(wait_ms=0)
                         http_json(
                             "POST",
