@@ -21,8 +21,15 @@ impl QuickAgentApp {
                     git.workspace.clone_from(&ws);
                     git.snapshot = None;
                     git.repo_files.clear();
+                    git.expanded_dirs.clear();
                     git.close_diff();
                     git.selected_commit = None;
+                }
+                if is_internal_agent_workspace(&ws) {
+                    git.loading = false;
+                    git.snapshot = None;
+                    git.repo_files.clear();
+                    return Task::none();
                 }
                 git.loading = true;
                 let source = ws.clone();
@@ -39,12 +46,25 @@ impl QuickAgentApp {
                     move |(snap, files)| Message::GitLoaded(source.clone(), snap, files),
                 )
             }
+            Message::GitToggleDir(dir) => {
+                if !self.state.git.expanded_dirs.remove(&dir) {
+                    self.state.git.expanded_dirs.insert(dir);
+                }
+                Task::none()
+            }
             Message::GitLoaded(ws, snap, files) => {
                 if self.state.git.workspace != ws || self.state.active_workspace() != ws {
                     return Task::none();
                 }
                 self.state.git.loading = false;
                 self.state.git.snapshot = Some(snap);
+                if self.state.git.expanded_dirs.is_empty()
+                    && let Some(first_dir) = files
+                        .iter()
+                        .find_map(|f| f.split_once('/').map(|(d, _)| d.to_owned()))
+                {
+                    self.state.git.expanded_dirs.insert(first_dir);
+                }
                 self.state.git.repo_files = files;
                 Task::none()
             }

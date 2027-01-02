@@ -70,72 +70,234 @@ pub(super) fn choice_card_button_style(
     }
 }
 
-fn graphics_section(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
+/// Compact circular `!` button that toggles an inline explanatory tip for a settings row.
+pub(super) fn info_tip_button<'a>(
+    active: bool,
+    tip: GeneralInfoTip,
+    p: Palette,
+) -> Element<'a, Message> {
+    let fg = if active { rgba(p.brand_deep) } else { rgba(p.ink_3) };
+    let bg = if active { p.brand_soft } else { p.bg_paper };
+    button(
+        container(
+            text("!")
+                .size(10.5)
+                .font(bold_font())
+                .color(fg),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(19.0))
+    .height(Length::Fixed(19.0))
+    .padding(0)
+    .style(flat_button(bg, p.bg_tint_hover, fg, 999.0.into()))
+    .on_press(Message::SettingsToggleGeneralInfo(tip))
+    .into()
+}
+
+/// Inline compact explanation box revealed only when the user clicks `!`.
+pub(super) fn info_tip_banner<'a>(body: impl Into<String>, p: Palette) -> Element<'a, Message> {
+    container(
+        text(body.into())
+            .size(11.2)
+            .font(ui_font())
+            .shaping(text::Shaping::Advanced)
+            .color(rgba(p.ink_2)),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([7, 10]))
+    .style(move |_| flat_surface(p.bg_paper, 9.0.into()))
+    .into()
+}
+
+/// Compact disclosure toggle pill (`展开 ▾` / `收起 ▴`) for collapsible settings blocks.
+pub(super) fn disclosure_button<'a>(
+    open: bool,
+    closed_label: &'static str,
+    open_label: &'static str,
+    section: GeneralSection,
+    p: Palette,
+) -> Element<'a, Message> {
+    let fg = if open { rgba(p.brand_deep) } else { rgba(p.ink_2) };
+    let bg = if open { p.brand_soft } else { p.bg_paper };
+    button(
+        text(if open { open_label } else { closed_label })
+            .size(11.0)
+            .font(semibold_font())
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(fg),
+    )
+    .padding([5, 10])
+    .style(flat_button(bg, p.bg_tint_hover, fg, capsule_cut_radius()))
+    .on_press(Message::SettingsToggleGeneralSection(section))
+    .into()
+}
+
+fn render_and_watermark_card(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
     use crate::gpu_guard::Mode;
     let g = &app.graphics;
     let active = if app.tone.is_dark() { rgba(p.brand) } else { rgba(p.brand_deep) };
-    let ink = rgba(p.ink_1);
-    let choice = |label: &'static str, mode| {
-        let selected = g.mode == mode;
-        let fg = if selected { active } else { ink };
-        let bg = if selected { p.brand_soft } else { p.bg_tint_hover };
-        button(text(label).size(12).font(semibold_font()).shaping(text::Shaping::Advanced).color(fg))
-            .padding([6, 12])
-            .style(flat_button(bg, p.bg_tint_hover, fg, capsule_cut_radius()))
-            .on_press_maybe((!g.external && !selected).then_some(Message::SetRenderer(mode)))
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+
+    let mode_label = match g.mode {
+        Mode::Auto => "自动渲染",
+        Mode::Gpu => "GPU 优先",
+        Mode::Cpu => "CPU 兼容",
     };
     let details = if g.backend.is_empty() {
         "正在读取渲染设备…".to_owned()
     } else if g.software() {
-        "tiny-skia  ·  CPU 软件渲染  ·  轻量飘雪".to_owned()
+        "tiny-skia · CPU 软件渲染".to_owned()
     } else {
         let api = match g.backend.as_str() {
             "Dx12" => "DirectX 12",
             "Gl" => "OpenGL",
             name => name,
         };
-        format!("wgpu  ·  {api}  ·  {}", g.adapter)
+        format!("wgpu · {api} · {}", g.adapter)
     };
-    let mut actions = row![
-        choice("自动选择", Mode::Auto),
-        choice("GPU 优先", Mode::Gpu),
-        choice("CPU 兼容", Mode::Cpu),
-    ].spacing(7).align_y(Alignment::Center);
-    if !g.external {
-        let (label, action) = if g.restart {
-            ("立即重启", Message::RelaunchApp)
-        } else {
-            ("重新检测", Message::SetRenderer(Mode::Auto))
-        };
-        actions = actions.push(space::horizontal()).push(
-            button(text(label).size(12).font(semibold_font()).shaping(text::Shaping::Advanced).color(active))
-                .padding([6, 10])
-                .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, active, capsule_cut_radius()))
-                .on_press(action),
-        );
-    }
     let help = if g.external {
         "启动环境指定了渲染器。移除 ICED_BACKEND / WGPU_BACKEND 后重启可切换。"
     } else if g.restart {
-        "选择已保存。请先保存工作，重启后生效。"
-    } else if g.mode == Mode::Gpu {
-        "每次启动优先尝试 GPU，不可用时临时使用软件渲染。"
-    } else if g.mode == Mode::Cpu {
-        "已手动选择软件渲染。重新检测将恢复自动选择，重启后生效。"
+        "渲染模式已保存，请先保存工作后重启应用生效。"
     } else {
-        "自动选择可用的图形接口。切换或重新检测将在重启后生效。"
+        "默认自动选择最优图形接口；切换渲染模式将在下次重启后生效。水印可调节对角印染布局、浓度与叶脉样式。"
     };
-    let mut section = column![
-        typo::title("渲染与性能", TitleLevel::H5, p),
-        text(details).size(12).font(ui_font()).shaping(text::Shaping::Advanced).color(rgba(p.ink_2)),
-        actions,
-    ].spacing(8);
-    if let Some(reason) = &g.reason && !g.restart {
-        section = section.push(text(reason.as_str()).size(12).shaping(text::Shaping::Advanced).color(rgba(p.coral)));
+
+    let open = app.settings_draft.general_render_open || g.restart || g.reason.is_some();
+    let tip_open = app.settings_draft.general_info_tip == Some(GeneralInfoTip::Render);
+
+    let mut header = row![
+        typo::title("渲染与水印", TitleLevel::H5, p),
+        text(format!("{mode_label} · {}", app.stamp_layout.label()))
+            .size(11.2)
+            .font(ui_font())
+            .shaping(text::Shaping::Advanced)
+            .color(ink3),
+        info_tip_button(tip_open, GeneralInfoTip::Render, p),
+        space::horizontal(),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if g.restart && !g.external {
+        header = header.push(
+            button(
+                text("立即重启")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(p.brand_ink),
+            )
+            .padding([5, 11])
+            .style(flat_button(
+                rgba(p.brand),
+                rgba(p.brand_deep),
+                p.brand_ink,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::RelaunchApp),
+        );
     }
-    container(section.push(typo::caption(help, p).color(rgba(p.ink_2))))
-        .padding([4, 0]).width(Length::Fill)
-        .style(move |_| settings_card(p, 14.0)).into()
+    header = header.push(disclosure_button(
+        open,
+        "展开 ▾",
+        "收起 ▴",
+        GeneralSection::Render,
+        p,
+    ));
+
+    let mut card = column![header].spacing(10);
+    if tip_open {
+        card = card.push(info_tip_banner(format!("{details}\n{help}"), p));
+    }
+    if let Some(reason) = &g.reason && !g.restart {
+        card = card.push(
+            text(reason.as_str())
+                .size(11.5)
+                .shaping(text::Shaping::Advanced)
+                .color(rgba(p.coral)),
+        );
+    }
+
+    if open {
+        let choice = |label: &'static str, mode| {
+            let selected = g.mode == mode;
+            let fg = if selected { active } else { ink1 };
+            let bg = if selected { p.brand_soft } else { p.bg_paper };
+            button(text(label).size(11.5).font(semibold_font()).shaping(text::Shaping::Advanced).color(fg))
+                .padding([5, 11])
+                .style(flat_button(bg, p.bg_tint_hover, fg, capsule_cut_radius()))
+                .on_press_maybe((!g.external && !selected).then_some(Message::SetRenderer(mode)))
+        };
+        let mut gpu_row = row![
+            typo::field_label("渲染模式", p),
+            choice("自动选择", Mode::Auto),
+            choice("GPU 优先", Mode::Gpu),
+            choice("CPU 兼容", Mode::Cpu),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+        if !g.external && !g.restart {
+            gpu_row = gpu_row.push(space::horizontal()).push(
+                button(text("重新检测").size(11.2).font(semibold_font()).shaping(text::Shaping::Advanced).color(active))
+                    .padding([5, 10])
+                    .style(flat_button(p.bg_paper, p.bg_tint_hover, active, capsule_cut_radius()))
+                    .on_press(Message::SetRenderer(Mode::Auto)),
+            );
+        }
+        let watermark_row = row![
+            typo::field_label("纸面水印", p),
+            button(
+                text(app.stamp_layout.label())
+                    .size(11.2)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([5, 10])
+            .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
+            .on_press(Message::CycleStampLayout),
+            button(
+                text(app.art_intensity.label())
+                    .size(11.2)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([5, 10])
+            .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
+            .on_press(Message::CycleArtIntensity),
+            button(
+                text(if app.veined_logo {
+                    "叶纹: 发丝羽脉"
+                } else {
+                    "叶纹: 经典单脉"
+                })
+                .size(11.2)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(brand_deep),
+            )
+            .padding([5, 10])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
+            .on_press(Message::ToggleVeinedLogo),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+
+        card = card.push(gpu_row).push(watermark_row);
+    }
+
+    container(card)
+        .padding(Padding::from([11, 14]))
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_panel, 13.0.into()))
+        .into()
 }
 
 
@@ -251,97 +413,155 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
             });
 
             let right_content: Element<'a, Message> = match app.settings_tab {
-                // T18 · General tab with user-approved 3-way Paper Tone selector + Watermark + Shell + Workspace
+                // T18 · Compact, decluttered General tab: clean theme swatches + collapsible cards + `!` tips
                 SettingsTab::General => {
-                    let shell_section: Element<'a, Message> = if let Some(sh) = &app.shell_status {
-                        row![
-                            column![
-                                row![
-                                    leaf_dot(7.0, if sh.available { brand } else { coral }),
-                                    text(if sh.available {
-                                        "命令运行环境可用"
-                                    } else {
-                                        "命令运行环境需要配置"
-                                    })
-                                    .size(12.5)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                                ]
-                                .spacing(7)
-                                .align_y(Alignment::Center),
-                                text(format!(
-                                    "{} · {}",
+                    let shell_open = app.settings_draft.general_shell_open
+                        || app.shell_status.as_ref().is_some_and(|s| !s.available);
+                    let shell_tip_open =
+                        app.settings_draft.general_info_tip == Some(GeneralInfoTip::Shell);
+                    let (shell_dot, shell_badge, shell_tip_text) = match &app.shell_status {
+                        Some(sh) if sh.available => {
+                            let ver = if sh.version.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · 版本 {}", sh.version)
+                            };
+                            (
+                                brand,
+                                "可用",
+                                format!(
+                                    "当前已检测：{} · {}{ver}。留空路径将自动检测系统 Shell。",
                                     sh.os,
-                                    if sh.executable.is_empty() {
-                                        "未检测到可执行文件"
-                                    } else {
-                                        &sh.executable
-                                    }
-                                ))
-                                .size(11.5)
-                                .font(mono_font())
-                                .color(ink3),
-                                if !sh.version.is_empty() {
-                                    Element::from(
-                                        text(format!("版本 {}", sh.version))
-                                            .size(11.0)
-                                            .font(mono_font())
-                                            .color(ink3),
-                                    )
-                                } else {
-                                    space().into()
-                                },
-                            ]
-                            .spacing(3)
-                            .width(Length::Fill),
-                            button(
-                                text("重新检测")
-                                    .size(11.5)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(brand_deep),
+                                    if sh.executable.is_empty() { "自动检测" } else { &sh.executable }
+                                ),
                             )
-                            .padding([6, 12])
-                            .style(flat_button(
-                                p.brand_soft,
-                                p.bg_tint_hover,
-                                brand_deep,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::DetectShellNow),
-                        ]
-                        .spacing(12)
-                        .align_y(Alignment::Center)
-                        .into()
-                    } else {
-                        row![
-                            text("尚未检测本地 Shell 环境")
-                                .size(12.0)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3)
-                                .width(Length::Fill),
-                            button(
-                                text("检测环境")
-                                    .size(11.5)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(brand_deep),
-                            )
-                            .padding([6, 12])
-                            .style(flat_button(
-                                p.brand_soft,
-                                p.bg_tint_hover,
-                                brand_deep,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::DetectShellNow),
-                        ]
-                        .align_y(Alignment::Center)
-                        .into()
+                        }
+                        Some(sh) => (
+                            coral,
+                            "需配置",
+                            format!(
+                                "当前环境（{}）未检测到可用 Shell，请点击“引导”安装或手动填写路径。",
+                                sh.os
+                            ),
+                        ),
+                        None => (
+                            rgba(p.ink_4),
+                            "未检测",
+                            "尚未检测本地 Shell 环境，点击“检测”可自动探测 Bash / PowerShell。".to_owned(),
+                        ),
                     };
 
+                    let mut shell_card_col = column![
+                        row![
+                            leaf_dot(7.0, shell_dot),
+                            typo::title("命令运行环境", TitleLevel::H5, p),
+                            text(shell_badge)
+                                .size(11.2)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(if shell_badge == "可用" {
+                                    brand_deep
+                                } else if shell_badge == "需配置" {
+                                    coral
+                                } else {
+                                    ink3
+                                }),
+                            info_tip_button(shell_tip_open, GeneralInfoTip::Shell, p),
+                            space::horizontal(),
+                            button(
+                                text(if app.shell_status.is_some() { "重新检测" } else { "检测" })
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand_deep),
+                            )
+                            .padding([5, 10])
+                            .style(flat_button(
+                                p.brand_soft,
+                                p.bg_tint_hover,
+                                brand_deep,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::DetectShellNow),
+                            button(
+                                text("引导")
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink2),
+                            )
+                            .padding([5, 9])
+                            .style(flat_button(
+                                p.bg_paper,
+                                p.bg_tint_hover,
+                                ink1,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::OpenModal(ModalKind::ShellSetup)),
+                            disclosure_button(
+                                shell_open,
+                                "路径 ▾",
+                                "收起 ▴",
+                                GeneralSection::Shell,
+                                p,
+                            ),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(10);
+
+                    if shell_tip_open {
+                        shell_card_col = shell_card_col.push(info_tip_banner(shell_tip_text, p));
+                    }
+                    if shell_open {
+                        shell_card_col = shell_card_col.push(
+                            row![
+                                column![
+                                    typo::field_label("Bash 路径", p),
+                                    container(
+                                        text_input("留空自动检测（如 /bin/bash）", &app.settings_draft.bash_path)
+                                            .on_input(|v| Message::SettingsShellPathChanged(false, v))
+                                            .size(11.5)
+                                            .font(mono_font())
+                                            .padding([6, 9])
+                                            .style(borderless_input(p)),
+                                    )
+                                    .width(Length::Fill)
+                                    .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                                ]
+                                .spacing(4)
+                                .width(Length::Fill),
+                                column![
+                                    typo::field_label("PowerShell 路径", p),
+                                    container(
+                                        text_input("留空自动检测（pwsh.exe / powershell.exe）", &app.settings_draft.pwsh_path)
+                                            .on_input(|v| Message::SettingsShellPathChanged(true, v))
+                                            .size(11.5)
+                                            .font(mono_font())
+                                            .padding([6, 9])
+                                            .style(borderless_input(p)),
+                                    )
+                                    .width(Length::Fill)
+                                    .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                                ]
+                                .spacing(4)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(10),
+                        );
+                    }
+                    let shell_card = container(shell_card_col)
+                        .padding(Padding::from([11, 14]))
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_tint_panel, 13.0.into()));
+
                     let ws_raw = app.active_workspace();
+                    let ws_short = if ws_raw.is_empty() {
+                        "未选择工作区".to_string()
+                    } else {
+                        crate::kernel::workspace_basename(&ws_raw)
+                    };
                     let ws_display = if ws_raw.is_empty() {
                         "尚未选择工作区".to_string()
                     } else {
@@ -354,385 +574,197 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                         &app.effective_download_dir().to_string_lossy(),
                     );
                     let dl_placeholder = format!("留空使用系统默认（{default_dl}）");
-                    let mut dl_actions = row![
-                        button(
-                            text("选择文件夹")
-                                .size(11.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(brand_deep),
-                        )
-                        .padding([6, 12])
-                        .style(flat_button(
-                            p.brand_soft,
-                            p.bg_tint_hover,
-                            brand_deep,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::PickDownloadDir),
-                        button(
-                            text("打开目录")
-                                .size(11.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                        )
-                        .padding([6, 12])
-                        .style(flat_button(
-                            p.bg_tint_solid,
-                            p.bg_tint_hover,
-                            ink1,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::OpenDownloadDir),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
-                    if !app.download_dir.trim().is_empty() {
-                        dl_actions = dl_actions.push(
-                            button(
-                                text("恢复默认")
-                                    .size(11.5)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                            )
-                            .padding([6, 12])
-                            .style(flat_button(
-                                p.bg_tint_solid,
-                                p.bg_tint_hover,
-                                ink1,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::ResetDownloadDir),
-                        );
-                    }
                     let default_data_disp = display_storage_path(&default_desktop_data_dir());
                     let active_data_disp = display_storage_path(&desktop_data_dir());
                     let active_cfg_disp = display_storage_path(&desktop_config_dir());
                     let data_placeholder = format!("留空使用系统默认（{default_data_disp}）");
                     let has_custom_data = configured_custom_data_dir().is_some()
                         || !app.data_dir_draft.trim().is_empty();
-                    let mut data_actions = row![
-                        button(
-                            text("选择文件夹")
-                                .size(11.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(brand_deep),
-                        )
-                        .padding([6, 12])
-                        .style(flat_button(
-                            p.brand_soft,
-                            p.bg_tint_hover,
-                            brand_deep,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::PickDataDir),
-                        button(
-                            text(if app.migrating_data_dir {
-                                "迁移中…"
-                            } else {
-                                "应用并迁移"
-                            })
-                            .size(11.5)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(p.brand_ink),
-                        )
-                        .padding([6, 12])
-                        .style(flat_button(
-                            rgba(p.brand),
-                            rgba(p.brand_deep),
-                            p.brand_ink,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press_maybe((!app.migrating_data_dir).then_some(Message::ApplyDataDir)),
-                        button(
-                            text("打开目录")
-                                .size(11.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                        )
-                        .padding([6, 12])
-                        .style(flat_button(
-                            p.bg_tint_solid,
-                            p.bg_tint_hover,
-                            ink1,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::OpenDataDir),
+
+                    let storage_open = app.settings_draft.general_storage_open
+                        || app.pending_data_dir_restart.is_some()
+                        || app.migrating_data_dir;
+                    let storage_tip_open =
+                        app.settings_draft.general_info_tip == Some(GeneralInfoTip::Storage);
+
+                    let mut storage_card_col = column![
+                        row![
+                            typo::title("存储与目录", TitleLevel::H5, p),
+                            text(ws_short)
+                                .size(11.2)
+                                .font(mono_font())
+                                .color(ink3),
+                            info_tip_button(storage_tip_open, GeneralInfoTip::Storage, p),
+                            space::horizontal(),
+                            disclosure_button(
+                                storage_open,
+                                "展开 ▾",
+                                "收起 ▴",
+                                GeneralSection::Storage,
+                                p,
+                            ),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                     ]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
-                    if has_custom_data {
-                        data_actions = data_actions.push(
+                    .spacing(10);
+
+                    if storage_tip_open {
+                        storage_card_col = storage_card_col.push(info_tip_banner(
+                            format!(
+                                "数据目录存放会话数据库（SQLite）、模型密钥与插件缓存，迁移后原目录会保留备份；下载目录用于保存 AI 生成的文档、图片与报表。\n当前数据：{active_data_disp}\n当前配置：{active_cfg_disp}"
+                            ),
+                            p,
+                        ));
+                    }
+
+                    if storage_open {
+                        let mut data_actions = row![
                             button(
-                                text("恢复默认")
-                                    .size(11.5)
+                                text("选择")
+                                    .size(11.2)
+                                    .font(semibold_font())
                                     .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
+                                    .color(brand_deep),
                             )
-                            .padding([6, 12])
+                            .padding([5, 11])
                             .style(flat_button(
-                                p.bg_tint_solid,
+                                p.brand_soft,
+                                p.bg_tint_hover,
+                                brand_deep,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::PickDataDir),
+                            button(
+                                text(if app.migrating_data_dir { "迁移中…" } else { "应用并迁移" })
+                                    .size(11.2)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(p.brand_ink),
+                            )
+                            .padding([5, 11])
+                            .style(flat_button(
+                                rgba(p.brand),
+                                rgba(p.brand_deep),
+                                p.brand_ink,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press_maybe((!app.migrating_data_dir).then_some(Message::ApplyDataDir)),
+                            button(
+                                text("打开")
+                                    .size(11.2)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                            )
+                            .padding([5, 10])
+                            .style(flat_button(
+                                p.bg_paper,
                                 p.bg_tint_hover,
                                 ink1,
                                 capsule_cut_radius(),
                             ))
-                            .on_press_maybe((!app.migrating_data_dir).then_some(Message::ResetDataDir)),
-                        );
-                    }
-                    let mut data_dir_card_col = column![
-                        typo::caption(
-                            "存放会话数据库（SQLite）、模型与 API 密钥配置、插件数据及本地缓存；迁移后原目录文件会保留作备份，重启应用生效",
-                            p,
-                        ),
-                        row![
-                            container(
-                                text_input(&data_placeholder, &app.data_dir_draft)
-                                    .id(iced::widget::Id::new("settings-data-dir-input"))
-                                    .on_input(Message::SettingsDataDirChanged)
-                                    .size(11.5)
-                                    .font(mono_font())
-                                    .padding([6, 9])
-                                    .style(borderless_input(p)),
-                            )
-                            .width(Length::Fill)
-                            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
+                            .on_press(Message::OpenDataDir),
                         ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                        data_actions,
-                        row![
-                            ui_icon(UiIcon::Folder, 13.0, brand_deep),
-                            text(format!("当前数据目录：{active_data_disp}"))
-                                .size(11.0)
-                                .font(mono_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                        text(format!("当前配置目录：{active_cfg_disp}"))
-                            .size(10.6)
-                            .font(mono_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    ]
-                    .spacing(8);
-                    if let Some(pending_target) = &app.pending_data_dir_restart {
-                        data_dir_card_col = data_dir_card_col.push(
-                            container(
-                                row![
-                                    text(format!("已切换至 {pending_target}（重启应用后生效）"))
-                                        .size(11.2)
-                                        .font(semibold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(rgba(p.ochre))
-                                        .width(Length::Fill),
-                                    button(
-                                        text("立即重启")
-                                            .size(11.0)
-                                            .font(semibold_font())
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(p.brand_ink),
-                                    )
-                                    .padding([5, 12])
-                                    .style(flat_button(
-                                        rgba(p.brand),
-                                        rgba(p.brand_deep),
-                                        p.brand_ink,
-                                        capsule_cut_radius(),
-                                    ))
-                                    .on_press(Message::RelaunchApp),
-                                ]
-                                .spacing(8)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([8, 10])
-                            .width(Length::Fill)
-                            .style(move |_| flat_surface(p.ochre_soft, 10.0.into())),
-                        );
-                    }
-                    let general_col = column![
-                        column![
-                            typo::title("通用设置", TitleLevel::H2, p),
-                            typo::secondary("自定义纸面主题、数据与配置目录、默认下载目录与命令运行环境。", p),
-                        ]
-                        .spacing(4),
-                        // Appearance Block: 3-way Paper Tone Swatch Cards (PureWhite / WarmCotton / FlatInk)
-                        column![
-                            typo::field_label("纸面主题", p),
-                            row![
-                                paper_swatch_card(
-                                    "纯白纸",
-                                    "#FFFFFF",
-                                    Color::from_rgb8(255, 255, 255),
-                                    Color::from_rgb8(242, 246, 244),
-                                    PaperTone::PureWhite,
-                                    app.tone,
-                                    p,
-                                ),
-                                paper_swatch_card(
-                                    "暖棉纸",
-                                    "#FAF8F3",
-                                    Color::from_rgb8(250, 248, 243),
-                                    Color::from_rgb8(240, 236, 228),
-                                    PaperTone::WarmCotton,
-                                    app.tone,
-                                    p,
-                                ),
-                                paper_swatch_card(
-                                    "墨松夜",
-                                    "#121716",
-                                    Color::from_rgb8(18, 23, 22),
-                                    Color::from_rgb8(28, 37, 34),
-                                    PaperTone::FlatInk,
-                                    app.tone,
-                                    p,
-                                ),
-                            ]
-                            .spacing(12)
-                            .padding(Padding::from([4, 4])),
-                        ]
-                        .spacing(8),
-                        graphics_section(app, p),
-                        // Botanical Watermark Controls
-                        container(
-                            column![
-                                row![
-                                    column![
-                                        typo::title("四叶纸面水印", TitleLevel::H5, p),
-                                        typo::caption("调节对角出血水印排布、印染浓度与叶脉绘制方式", p),
-                                    ]
-                                    .spacing(2),
-                                ],
-                                row![
-                                    button(
-                                        text(app.stamp_layout.label())
-                                            .size(11.5)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink1),
-                                    )
-                                    .padding([6, 12])
-                                    .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
-                                    .on_press(Message::CycleStampLayout),
-                                    button(
-                                        text(app.art_intensity.label())
-                                            .size(11.5)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink1),
-                                    )
-                                    .padding([6, 12])
-                                    .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
-                                    .on_press(Message::CycleArtIntensity),
-                                    button(
-                                        text(if app.veined_logo {
-                                            "叶纹: 发丝羽脉版"
-                                        } else {
-                                            "叶纹: 经典单脉"
-                                        })
-                                        .size(11.5)
-                                        .font(semibold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(brand_deep),
-                                    )
-                                    .padding([6, 12])
-                                    .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
-                                    .on_press(Message::ToggleVeinedLogo),
-                                ]
-                                .spacing(8),
-                            ]
-                            .spacing(10),
-                        )
-                        .padding(Padding::from([4, 0]))
-                        .width(Length::Fill)
-                        .style(move |_| settings_card(p, 14.0)),
-                        // Shell Environment Block (exact React SettingsModal -> General placement + editable paths)
-                        column![
-                            row![
-                                typo::field_label("命令运行环境", p),
-                                space::horizontal(),
+                        .spacing(7)
+                        .align_y(Alignment::Center);
+                        if has_custom_data {
+                            data_actions = data_actions.push(
                                 button(
-                                    text("打开 Shell 引导")
-                                        .size(11.0)
-                                        .font(semibold_font())
+                                    text("恢复默认")
+                                        .size(11.2)
                                         .shaping(text::Shaping::Advanced)
-                                        .color(brand_deep),
+                                        .color(ink2),
                                 )
-                                .padding([3, 10])
+                                .padding([5, 10])
                                 .style(flat_button(
-                                    p.brand_soft,
+                                    p.bg_paper,
                                     p.bg_tint_hover,
-                                    brand_deep,
-                                    999.0.into(),
+                                    ink1,
+                                    capsule_cut_radius(),
                                 ))
-                                .on_press(Message::OpenModal(ModalKind::ShellSetup)),
-                            ]
-                            .align_y(Alignment::Center),
-                            container(
-                                column![
-                                    shell_section,
-                                    row![
-                                        column![
-                                            typo::field_label("Bash 路径（Linux / macOS / Git Bash）", p),
-                                            container(
-                                                text_input("留空自动检测（如 /bin/bash）", &app.settings_draft.bash_path)
-                                                    .on_input(|v| Message::SettingsShellPathChanged(false, v))
-                                                    .size(11.5)
-                                                    .font(mono_font())
-                                                    .padding([6, 9])
-                                                    .style(borderless_input(p)),
-                                            )
-                                            .width(Length::Fill)
-                                            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
-                                        ]
-                                        .spacing(4)
-                                        .width(Length::Fill),
-                                        column![
-                                            typo::field_label("PowerShell 路径（优先 pwsh.exe，自动兼容 5.1）", p),
-                                            container(
-                                                text_input("留空自动检测（pwsh.exe / powershell.exe）", &app.settings_draft.pwsh_path)
-                                                    .on_input(|v| Message::SettingsShellPathChanged(true, v))
-                                                    .size(11.5)
-                                                    .font(mono_font())
-                                                    .padding([6, 9])
-                                                    .style(borderless_input(p)),
-                                            )
-                                            .width(Length::Fill)
-                                            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
-                                        ]
-                                        .spacing(4)
-                                        .width(Length::Fill),
-                                    ]
-                                    .spacing(10),
-                                ]
-                                .spacing(10),
+                                .on_press_maybe((!app.migrating_data_dir).then_some(Message::ResetDataDir)),
+                            );
+                        }
+
+                        let mut dl_actions = row![
+                            button(
+                                text("选择")
+                                    .size(11.2)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand_deep),
                             )
-                            .padding(Padding::from([4, 0]))
-                            .width(Length::Fill)
-                            .style(move |_| settings_card(p, 14.0)),
+                            .padding([5, 11])
+                            .style(flat_button(
+                                p.brand_soft,
+                                p.bg_tint_hover,
+                                brand_deep,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::PickDownloadDir),
+                            button(
+                                text("打开")
+                                    .size(11.2)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                            )
+                            .padding([5, 10])
+                            .style(flat_button(
+                                p.bg_paper,
+                                p.bg_tint_hover,
+                                ink1,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::OpenDownloadDir),
                         ]
-                        .spacing(8),
-                        // App Self-Update Block
-                        super::settings_update::view_update_section(app, p),
-                        // Data, SQLite DB & Settings Storage Root Block
-                        column![
-                            typo::field_label("数据与配置存储目录", p),
-                            container(data_dir_card_col)
-                                .padding(Padding::from([4, 0]))
-                                .width(Length::Fill)
-                                .style(move |_| settings_card(p, 14.0)),
-                        ]
-                        .spacing(8),
-                        // Default Asset Download Directory Block
-                        column![
-                            typo::field_label("默认下载目录", p),
-                            container(
+                        .spacing(7)
+                        .align_y(Alignment::Center);
+                        if !app.download_dir.trim().is_empty() {
+                            dl_actions = dl_actions.push(
+                                button(
+                                    text("恢复默认")
+                                        .size(11.2)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink2),
+                                )
+                                .padding([5, 10])
+                                .style(flat_button(
+                                    p.bg_paper,
+                                    p.bg_tint_hover,
+                                    ink1,
+                                    capsule_cut_radius(),
+                                ))
+                                .on_press(Message::ResetDownloadDir),
+                            );
+                        }
+
+                        storage_card_col = storage_card_col
+                            .push(
                                 column![
-                                    typo::caption(
-                                        "AI 生成的图片、PPT、Markdown、Word、Excel、PDF 等资产默认下载到此文件夹",
-                                        p,
-                                    ),
+                                    typo::field_label("数据与配置目录", p),
+                                    container(
+                                        text_input(&data_placeholder, &app.data_dir_draft)
+                                            .id(iced::widget::Id::new("settings-data-dir-input"))
+                                            .on_input(Message::SettingsDataDirChanged)
+                                            .size(11.5)
+                                            .font(mono_font())
+                                            .padding([6, 9])
+                                            .style(borderless_input(p)),
+                                    )
+                                    .width(Length::Fill)
+                                    .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                                    data_actions,
+                                    text(format!("生效中：{active_data_disp}"))
+                                        .size(10.6)
+                                        .font(mono_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink3),
+                                ]
+                                .spacing(6),
+                            )
+                            .push(
+                                column![
+                                    typo::field_label("默认下载目录", p),
                                     row![
                                         container(
                                             text_input(&dl_placeholder, &app.download_dir)
@@ -744,52 +776,128 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                                 .style(borderless_input(p)),
                                         )
                                         .width(Length::Fill)
-                                        .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
+                                        .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
                                         dl_actions,
                                     ]
                                     .spacing(8)
                                     .align_y(Alignment::Center),
-                                    row![
-                                        ui_icon(UiIcon::Download, 13.0, brand_deep),
-                                        text(format!("当前生效：{effective_dl}"))
-                                            .size(11.0)
-                                            .font(mono_font())
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink3),
-                                    ]
-                                    .spacing(6)
-                                    .align_y(Alignment::Center),
-                                ]
-                                .spacing(8),
-                            )
-                            .padding(Padding::from([4, 0]))
-                            .width(Length::Fill)
-                            .style(move |_| settings_card(p, 14.0)),
-                        ]
-                        .spacing(8),
-                        // Workspace Block
-                        column![
-                            typo::field_label("当前工作区", p),
-                            container(
-                                row![
-                                    ui_icon(UiIcon::Folder, 15.0, brand_deep),
-                                    text(ws_display)
-                                        .size(11.5)
+                                    text(format!("生效中：{effective_dl}"))
+                                        .size(10.6)
                                         .font(mono_font())
-                                        .color(ink1),
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink3),
                                 ]
-                                .spacing(8)
-                                .align_y(Alignment::Center),
+                                .spacing(6),
                             )
-                            .padding(Padding::from([4, 0]))
-                            .width(Length::Fill)
-                            .style(move |_| settings_card(p, 14.0)),
+                            .push(
+                                row![
+                                    ui_icon(UiIcon::Folder, 13.5, brand_deep),
+                                    text(format!("当前工作区：{ws_display}"))
+                                        .size(11.0)
+                                        .font(mono_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink2),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            );
+
+                        if let Some(pending_target) = &app.pending_data_dir_restart {
+                            storage_card_col = storage_card_col.push(
+                                container(
+                                    row![
+                                        text(format!("已切换至 {pending_target}（重启应用后生效）"))
+                                            .size(11.2)
+                                            .font(semibold_font())
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(rgba(p.ochre))
+                                            .width(Length::Fill),
+                                        button(
+                                            text("立即重启")
+                                                .size(11.0)
+                                                .font(semibold_font())
+                                                .shaping(text::Shaping::Advanced)
+                                                .color(p.brand_ink),
+                                        )
+                                        .padding([5, 12])
+                                        .style(flat_button(
+                                            rgba(p.brand),
+                                            rgba(p.brand_deep),
+                                            p.brand_ink,
+                                            capsule_cut_radius(),
+                                        ))
+                                        .on_press(Message::RelaunchApp),
+                                    ]
+                                    .spacing(8)
+                                    .align_y(Alignment::Center),
+                                )
+                                .padding([8, 10])
+                                .width(Length::Fill)
+                                .style(move |_| flat_surface(p.ochre_soft, 10.0.into())),
+                            );
+                        }
+                    }
+
+                    let storage_card = container(storage_card_col)
+                        .padding(Padding::from([11, 14]))
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_tint_panel, 13.0.into()));
+
+                    let general_col = column![
+                        typo::title("通用设置", TitleLevel::H2, p),
+                        // Appearance Block: 3-way Paper Tone Swatch Cards (PureWhite / WarmCotton / FlatInk)
+                        column![
+                            typo::field_label("纸面主题", p),
+                            row![
+                                paper_swatch_card(
+                                    "纯白纸",
+                                    Color::from_rgb8(255, 255, 255),
+                                    Color::from_rgb8(242, 246, 244),
+                                    PaperTone::PureWhite,
+                                    app.tone,
+                                    p,
+                                ),
+                                paper_swatch_card(
+                                    "暖棉纸",
+                                    Color::from_rgb8(250, 248, 243),
+                                    Color::from_rgb8(240, 236, 228),
+                                    PaperTone::WarmCotton,
+                                    app.tone,
+                                    p,
+                                ),
+                                paper_swatch_card(
+                                    "墨松夜",
+                                    Color::from_rgb8(18, 23, 22),
+                                    Color::from_rgb8(28, 37, 34),
+                                    PaperTone::FlatInk,
+                                    app.tone,
+                                    p,
+                                ),
+                            ]
+                            .spacing(12)
+                            .padding(Padding::from([4, 4])),
                         ]
                         .spacing(8),
+                        super::settings_update::view_update_section(app, p),
+                        render_and_watermark_card(app, p),
+                        shell_card,
+                        storage_card,
                     ]
-                    .spacing(22);
+                    .spacing(12);
 
-                    paper_scroll(general_col, p).height(Length::Fill).into()
+                    paper_scroll(
+                        container(general_col)
+                            .padding(Padding {
+                                top: 2.0,
+                                right: 12.0,
+                                bottom: 16.0,
+                                left: 2.0,
+                            })
+                            .width(Length::Fill),
+                        p,
+                    )
+                    .height(Length::Fill)
+                    .into()
                 }
                 // G05 (T19) · Editable Models & Providers (fixed official vendors + relay decoupling)
                 SettingsTab::Models => {
@@ -986,7 +1094,6 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
 
 fn paper_swatch_card<'a>(
     label: &'static str,
-    hex: &'static str,
     paper_c: Color,
     tint_c: Color,
     target: PaperTone,
@@ -995,7 +1102,6 @@ fn paper_swatch_card<'a>(
 ) -> Element<'a, Message> {
     let active = target == current;
     let ink1 = rgba(p.ink_1);
-    let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
 
     // Visual miniature paper preview chip (zero border, tonal contrast)
@@ -1039,13 +1145,9 @@ fn paper_swatch_card<'a>(
     }
 
     button(
-        column![
-            preview,
-            title_row,
-            text(hex).size(10.5).font(mono_font()).color(ink3),
-        ]
-        .spacing(6)
-        .width(Length::Fill),
+        column![preview, title_row]
+            .spacing(7)
+            .width(Length::Fill),
     )
     .width(Length::Fill)
     .padding(10)

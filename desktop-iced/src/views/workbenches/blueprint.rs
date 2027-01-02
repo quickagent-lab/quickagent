@@ -256,7 +256,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     {
         let mut mcol = column![
             row![
-                typo::eyebrow("可执行 JS 模块", p),
+                typo::eyebrow("可复用过程库 (JS)", p),
                 space::horizontal(),
                 container(
                     text(modules_count.to_string())
@@ -279,7 +279,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         if let Some(kg) = &app.blueprint.kg {
             if kg.modules.is_empty() {
                 mcol = mcol.push(
-                    text("暂无 JS 类模块（点击 + 新建）")
+                    text("暂无过程模块（点击 + 新建）")
                         .size(11.0)
                         .shaping(text::Shaping::Advanced)
                         .color(ink3),
@@ -335,7 +335,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             container(
                 row![
                     dock_icon(DockIcon::Workbench, 16.0, brand),
-                    text("通用知识图谱")
+                    text("蓝图与过程库")
                         .size(14.0)
                         .font(bold_font())
                         .shaping(text::Shaping::Advanced)
@@ -384,8 +384,8 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
 
     let mode_switch = container(
         row![
-            seg_btn(BlueprintTab::Canvas, "知识图谱"),
-            seg_btn(BlueprintTab::Modules, "JS 模块"),
+            seg_btn(BlueprintTab::Canvas, "关系图谱"),
+            seg_btn(BlueprintTab::Modules, "JS 过程库"),
         ]
         .spacing(2),
     )
@@ -625,28 +625,28 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                             .align_y(Alignment::Center)
                             .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
                         text(if app.blueprint.loading {
-                            "正在加载知识图谱…"
+                            "正在加载项目蓝图…"
                         } else {
-                            "当前知识空间暂无知识图谱"
+                            "当前空间暂无蓝图与过程模块"
                         })
                         .size(17.5)
                         .font(bold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(ink1),
-                        text("在同一张图中连接代码实体、文档、数据、决策、流程与运营事实。")
+                        text("集中沉淀项目结构、业务规则与可跨轮复用的 JS 过程方法，AI 后续可直接调用无需重写。")
                             .size(12.5)
                             .shaping(text::Shaping::Advanced)
                             .color(ink3),
                         row![
                             leaf_primary_btn(
-                                "启动全项目蓝图分析 ↗",
+                                "一键生成项目蓝图 ↗",
                                 p,
                                 Message::BlueprintAgentSend(Some(
-                                    "梳理当前知识空间中的代码、文档、数据和决策，并补全带来源的知识关系。".into()
+                                    "梳理当前知识空间中的代码、文档、数据和决策，并沉淀带来源的知识关系与可复用 JS 过程方法。".into()
                                 )),
                             ),
                             button(
-                                text("新建 JS 类模块")
+                                text("新建过程模块")
                                     .size(12.0)
                                     .font(semibold_font())
                                     .shaping(text::Shaping::Advanced)
@@ -701,18 +701,67 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 )
             };
 
+            let unlocked = app.blueprint.module_edit_unlocked;
+            let ns_trim = app.blueprint.module_ns.trim();
+            let ns_nodes: Vec<&crate::kernel::KgNode> = app
+                .blueprint
+                .kg
+                .as_ref()
+                .map(|k| {
+                    k.kg.nodes
+                        .iter()
+                        .filter(|n| !ns_trim.is_empty() && n.namespace == ns_trim)
+                        .collect()
+                })
+                .unwrap_or_default();
+
             let mut header_bar = row![
                 column![
-                    typo::title("可执行 JS 类蓝图模块", TitleLevel::H3, p),
+                    row![
+                        typo::title("可复用 JS 过程模块", TitleLevel::H3, p),
+                        container(
+                            text(if unlocked { "手动编辑中" } else { "只读预览" })
+                                .size(10.2)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(if unlocked { brand_deep } else { ink3 }),
+                        )
+                        .padding([2, 8])
+                        .style(move |_| {
+                            flat_surface(
+                                if unlocked { p.brand_soft } else { p.bg_tint_solid },
+                                999.0.into(),
+                            )
+                        }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                     text(rel_preview)
-                        .size(12.0)
+                        .size(11.5)
                         .font(mono_font())
                         .color(ink3),
                 ]
                 .spacing(3),
                 space::horizontal(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if !unlocked && !ns_trim.is_empty() {
+                let ask_ai_prompt = format!(
+                    "请检查过程模块 `BP.{ns_trim}`（位于 .quickagent/blueprint/modules/{}.js），用中文简述它的功能与参数，并等我告诉你如何调整。",
+                    ns_trim.replace('.', "/")
+                );
+                header_bar = header_bar.push(leaf_primary_btn(
+                    "让 AI 调整此模块 ↗",
+                    p,
+                    Message::BlueprintAgentSend(Some(ask_ai_prompt)),
+                ));
+            }
+
+            header_bar = header_bar.push(
                 button(
-                    text("新建模块")
+                    text(if unlocked { "返回只读" } else { "解锁手动编辑" })
                         .size(11.5)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
@@ -720,23 +769,21 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 )
                 .padding([6, 12])
                 .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
-                .on_press(Message::BlueprintOpenModule(None)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
+                .on_press(Message::BlueprintToggleModuleEdit),
+            );
 
             if let Some(existing_ns) = app.blueprint.selected_module_ns.clone() {
                 header_bar = header_bar.push(
                     button(
-                        text("删除模块")
+                        text("删除")
                             .size(11.5)
                             .shaping(text::Shaping::Advanced)
                             .color(coral),
                     )
-                    .padding([6, 12])
+                    .padding([6, 11])
                     .style(flat_button(Color::TRANSPARENT, p.coral_soft, coral, capsule_cut_radius()))
                     .on_press(Message::RequestConfirm(ConfirmDialogState {
-                        title: format!("删除 JS 蓝图模块「{existing_ns}」？"),
+                        title: format!("删除过程模块「{existing_ns}」？"),
                         body: "删除后将移除 .quickagent/blueprint/modules 下对应的 JS 文件并重建知识图谱。".into(),
                         confirm_label: "确认删除".into(),
                         action: ConfirmAction::DeleteBlueprintModule(existing_ns),
@@ -744,20 +791,159 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 );
             }
 
-            header_bar = header_bar.push(leaf_primary_btn(
-                if app.blueprint.module_saving {
-                    "校验保存中…"
-                } else {
-                    "SWC 校验并保存"
-                },
-                p,
-                Message::BlueprintSaveModule,
-            ));
+            if unlocked {
+                header_bar = header_bar.push(leaf_primary_btn(
+                    if app.blueprint.module_saving {
+                        "校验保存中…"
+                    } else {
+                        "校验并保存"
+                    },
+                    p,
+                    Message::BlueprintSaveModule,
+                ));
+            }
 
+            if !unlocked {
+                // Default human-friendly read-only view: Chinese capability summary cards + read-only source reference.
+                let mut ro_col = column![header_bar].spacing(12).width(Length::Fill);
+
+                if ns_nodes.is_empty() {
+                    ro_col = ro_col.push(
+                        container(
+                            text("该模块由 AI 在运行时自动沉淀和维护，无需手动编写代码；如需修改功能，点击右上角「让 AI 调整此模块」即可。")
+                                .size(12.2)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink2),
+                        )
+                        .padding([12, 14])
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_tint_panel, 12.0.into())),
+                    );
+                } else {
+                    for node in &ns_nodes {
+                        let headline = if !node.summary.trim().is_empty() {
+                            node.summary.clone()
+                        } else {
+                            node.name.clone()
+                        };
+                        let mut ccol = column![
+                            row![
+                                text(headline)
+                                    .size(13.5)
+                                    .font(bold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1)
+                                    .width(Length::Fill),
+                                container(
+                                    text(format!("BP.{ns_trim}.{}", node.name))
+                                        .size(10.2)
+                                        .font(mono_font())
+                                        .color(brand_deep),
+                                )
+                                .padding([2, 8])
+                                .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        ]
+                        .spacing(8);
+
+                        if !node.ports.is_empty() {
+                            let mut mlist = column![].spacing(5);
+                            for pt in &node.ports {
+                                let sig = if !pt.signature.is_empty() {
+                                    pt.signature.clone()
+                                } else {
+                                    format!("{}()", pt.name)
+                                };
+                                let run_prompt = format!(
+                                    "请直接调用已加载的过程方法 `new BP.{ns_trim}.{}().{sig}` 完成对应操作，如缺少必要入参请先向我确认。",
+                                    node.name
+                                );
+                                mlist = mlist.push(
+                                    container(
+                                        row![
+                                            text(format!("fn {sig}"))
+                                                .size(11.2)
+                                                .font(mono_font())
+                                                .color(ink1)
+                                                .width(Length::Fill),
+                                            button(
+                                                text("让 AI 运行 ↗")
+                                                    .size(10.8)
+                                                    .font(semibold_font())
+                                                    .shaping(text::Shaping::Advanced)
+                                                    .color(brand_deep),
+                                            )
+                                            .padding([3, 9])
+                                            .style(flat_button(
+                                                p.brand_soft,
+                                                p.bg_tint_hover,
+                                                brand_deep,
+                                                capsule_cut_radius(),
+                                            ))
+                                            .on_press(Message::BlueprintAgentSend(Some(run_prompt))),
+                                        ]
+                                        .spacing(8)
+                                        .align_y(Alignment::Center),
+                                    )
+                                    .padding([6, 10])
+                                    .width(Length::Fill)
+                                    .style(move |_| flat_surface(p.bg_paper, 8.0.into())),
+                                );
+                            }
+                            ccol = ccol.push(mlist);
+                        }
+
+                        if !node.rules.is_empty() {
+                            let mut rcol = column![].spacing(3);
+                            for rule in &node.rules {
+                                rcol = rcol.push(
+                                    text(format!("· 约束：{rule}"))
+                                        .size(11.2)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink2),
+                                );
+                            }
+                            ccol = ccol.push(rcol);
+                        }
+
+                        ro_col = ro_col.push(
+                            container(ccol)
+                                .padding([12, 14])
+                                .width(Length::Fill)
+                                .style(move |_| flat_surface(p.bg_tint_panel, 13.0.into())),
+                        );
+                    }
+                }
+
+                let src_text = if app.blueprint.module_code.trim().is_empty() {
+                    "// 暂无源码内容".to_owned()
+                } else {
+                    app.blueprint.module_code.clone()
+                };
+                ro_col = ro_col.push(
+                    column![
+                        typo::eyebrow("模块源码（只读）", p),
+                        container(
+                            text(src_text)
+                                .size(11.8)
+                                .font(mono_font())
+                                .color(ink2),
+                        )
+                        .padding(14)
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+                    ]
+                    .spacing(6),
+                );
+
+                paper_scroll(ro_col, p).height(Length::Fill).into()
+            } else {
             let mut meta_row = row![
                 typo::field_label("命名空间", p),
                 container(
-                    text_input("例如 plugin.blueprint 或 core.auth", &app.blueprint.module_ns)
+                    text_input("例如 ops.deploy 或 user.desktop", &app.blueprint.module_ns)
                         .on_input(|v| Message::BlueprintFieldChanged(BlueprintField::ModuleNamespace, v))
                         .size(13.0)
                         .font(mono_font())
@@ -799,7 +985,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             if !app.blueprint.module_error.is_empty() {
                 mod_col = mod_col.push(
                     container(
-                        text(format!("SWC 语法校验失败：{}", app.blueprint.module_error))
+                        text(format!("语法校验失败：{}", app.blueprint.module_error))
                             .size(11.5)
                             .font(mono_font())
                             .shaping(text::Shaping::Advanced)
@@ -825,9 +1011,8 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             .height(Length::Fill);
 
             // Right-side parsed class outline for the active namespace
-            let ns_trim = app.blueprint.module_ns.trim();
             let mut outline_col = column![
-                text("SWC 解析大纲")
+                text("类与方法大纲")
                     .size(12.0)
                     .font(bold_font())
                     .shaping(text::Shaping::Advanced)
@@ -835,21 +1020,9 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             ]
             .spacing(8);
 
-            let ns_nodes: Vec<&crate::kernel::KgNode> = app
-                .blueprint
-                .kg
-                .as_ref()
-                .map(|k| {
-                    k.kg.nodes
-                        .iter()
-                        .filter(|n| !ns_trim.is_empty() && n.namespace == ns_trim)
-                        .collect()
-                })
-                .unwrap_or_default();
-
             if ns_nodes.is_empty() {
                 outline_col = outline_col.push(
-                    text("保存模块后将自动解析类继承、属性组合、方法签名、代码锚点与红线约束，并挂载为 BP.<namespace>.<Class>。")
+                    text("保存后自动解析类关系、方法签名、源码锚点与业务红线，并自动挂载为 BP.<namespace>.<Class> 供后续会话直接调用。")
                         .size(11.3)
                         .shaping(text::Shaping::Advanced)
                         .color(ink3),
@@ -961,6 +1134,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             );
 
             mod_col.into()
+            }
         }
     };
 

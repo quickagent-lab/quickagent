@@ -144,10 +144,7 @@ pub(super) fn view_models_tab(app: &AppRuntime, p: Palette) -> Element<'_, Messa
         row![
             column![
                 typo::title("模型与提供商", TitleLevel::H2, p),
-                typo::secondary(
-                    "选择官方厂商即可自动对齐上下文、思考等级与参考单价；接口地址可自由改为中转站 URL。",
-                    p,
-                ),
+                typo::secondary("支持官方厂商与中转站；新增或编辑会自动置顶。", p),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -242,7 +239,9 @@ pub(super) fn view_models_tab(app: &AppRuntime, p: Palette) -> Element<'_, Messa
             .width(Length::Fill)
             .style(move |_| super::modal_settings::settings_card(p, 14.0)),
         );
-        if let Some(bp) = &fs.bundled_provider {
+        if app.settings_draft.editing_provider_idx.is_none()
+            && let Some(bp) = &fs.bundled_provider
+        {
             let mut meta_parts = vec![bp.model.clone()];
             if bp.context_window > 0 {
                 meta_parts.push(format!("上下文 {}", format_ctx_short(bp.context_window)));
@@ -283,16 +282,44 @@ pub(super) fn view_models_tab(app: &AppRuntime, p: Palette) -> Element<'_, Messa
             mcol = mcol.push(official_vendors_grid(app, fs, p));
         }
 
-        // 3. Configured providers list
-        if !app.settings_draft.providers.is_empty() && app.settings_draft.editing_provider_idx.is_none() {
-            mcol = mcol.push(typo::eyebrow(
-                format!("已配置的提供商（{}）", app.settings_draft.providers.len()),
-                p,
+        // 3. Configured providers list: always pin the actively edited provider to the very top
+        // so adding or clicking any provider opens its editor immediately without scrolling.
+        let editing_idx = app
+            .settings_draft
+            .editing_provider_idx
+            .filter(|&i| i < app.settings_draft.providers.len());
+        if let Some(edit_idx) = editing_idx {
+            let pr = &app.settings_draft.providers[edit_idx];
+            mcol = mcol.push(provider_card(
+                app, fs, edit_idx, pr, p, ink1, ink2, ink3, brand, brand_deep, coral,
             ));
-        }
-
-        for (idx, pr) in app.settings_draft.providers.iter().enumerate() {
-            mcol = mcol.push(provider_card(app, fs, idx, pr, p, ink1, ink2, ink3, brand, brand_deep, coral));
+            let remaining = app.settings_draft.providers.len().saturating_sub(1);
+            if remaining > 0 {
+                mcol = mcol.push(typo::eyebrow(
+                    format!("其他已配置的提供商（{remaining}）"),
+                    p,
+                ));
+                for (idx, pr) in app.settings_draft.providers.iter().enumerate() {
+                    if idx == edit_idx {
+                        continue;
+                    }
+                    mcol = mcol.push(provider_card(
+                        app, fs, idx, pr, p, ink1, ink2, ink3, brand, brand_deep, coral,
+                    ));
+                }
+            }
+        } else {
+            if !app.settings_draft.providers.is_empty() {
+                mcol = mcol.push(typo::eyebrow(
+                    format!("已配置的提供商（{}）", app.settings_draft.providers.len()),
+                    p,
+                ));
+            }
+            for (idx, pr) in app.settings_draft.providers.iter().enumerate() {
+                mcol = mcol.push(provider_card(
+                    app, fs, idx, pr, p, ink1, ink2, ink3, brand, brand_deep, coral,
+                ));
+            }
         }
     } else {
         mcol = mcol.push(

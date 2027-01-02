@@ -93,9 +93,18 @@ fn decode_bundle(bundle: &str) -> Result<(Manifest, Vec<&str>)> {
     Ok((manifest, sources))
 }
 
+const RELOAD_RESET: &str = r#"if (typeof BP !== 'object' || BP === null || typeof __qa_blueprint_namespace !== 'function') {
+  throw new Error('Blueprint VM not initialized');
+}
+for (const __qa_bp_k of Object.keys(BP)) {
+  delete BP[__qa_bp_k];
+}
+"#;
+
 #[derive(Default)]
 pub struct PreloadReport {
     pub loaded: usize,
+    pub namespaces: Vec<String>,
     pub diagnostics: Vec<String>,
 }
 
@@ -116,29 +125,15 @@ fn run_segment(repl: &mut Runtime, libs: &Libraries, source: &str) -> Result<()>
     }
 }
 
-pub fn preload(repl: &mut Runtime, libs: &Libraries, bundle: &str) -> PreloadReport {
-    let (manifest, sources) = match decode_bundle(bundle) {
-        Ok(decoded) => decoded,
-        Err(error) => {
-            return PreloadReport {
-                loaded: 0,
-                diagnostics: vec![format!("{error:#}")],
-            };
-        }
-    };
-    let mut diagnostics = manifest.diagnostics;
-    let mut boot = repl.clone();
-    if let Err(error) = run_segment(&mut boot, libs, BOOTSTRAP) {
-        diagnostics.push(format!("Blueprint VM bootstrap: {error:#}"));
-        return PreloadReport {
-            loaded: 0,
-            diagnostics,
-        };
-    }
-    *repl = boot;
-
+fn load_segments(
+    repl: &mut Runtime,
+    libs: &Libraries,
+    modules: Vec<ModuleEntry>,
+    sources: Vec<&str>,
+    mut diagnostics: Vec<String>,
+) -> PreloadReport {
     let mut loaded = BTreeSet::new();
-    for (module, source) in manifest.modules.into_iter().zip(sources) {
+    for (module, source) in modules.into_iter().zip(sources) {
         let missing = module
             .dependencies
             .iter()
@@ -158,8 +153,129 @@ pub fn preload(repl: &mut Runtime, libs: &Libraries, bundle: &str) -> PreloadRep
             Err(error) => diagnostics.push(format!("{}: {error:#}", module.namespace)),
         }
     }
+    let namespaces: Vec<String> = loaded.into_iter().collect();
     PreloadReport {
-        loaded: loaded.len(),
+        loaded: namespaces.len(),
+        namespaces,
         diagnostics,
+    }
+}
+
+pub fn preload(repl: &mut Runtime, libs: &Libraries, bundle: &str) -> PreloadReport {
+    let (manifest, sources) = match decode_bundle(bundle) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            return PreloadReport {
+                loaded: 0,
+                namespaces: Vec::new(),
+                diagnostics: vec![format!("{error:#}")],
+            };
+        }
+    };
+    let mut diagnostics = manifest.diagnostics;
+    let mut boot = repl.clone();
+    if let Err(error) = run_segment(&mut boot, libs, BOOTSTRAP) {
+        diagnostics.push(format!("Blueprint VM bootstrap: {error:#}"));
+        return PreloadReport {
+            loaded: 0,
+            namespaces: Vec::new(),
+            diagnostics,
+        };
+    }
+    *repl = boot;
+    load_segments(repl, libs, manifest.modules, sources, diagnostics)
+}
+
+/// Hot-reload `BP.*` modules into an already-running turn REPL without disturbing
+/// any existing top-level variables or handles. If `BP` was not bootstrapped yet
+/// (e.g., workspace created its first module mid-turn), bootstraps it cleanly.
+pub fn reload(repl: &mut Runtime, libs: &Libraries, bundle: &str) -> PreloadReport {
+    let (manifest, sources) = match decode_bundle(bundle) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            return PreloadReport {
+                loaded: 0,
+                namespaces: Vec::new(),
+                diagnostics: vec![format!("{error:#}")],
+            };
+        }
+    };
+    let mut diagnostics = manifest.diagnostics;
+    let mut reset = repl.clone();
+    if run_segment(&mut reset, libs, RELOAD_RESET).is_ok() {
+        *repl = reset;
+    } else {
+        let mut boot = repl.clone();
+        if let Err(error) = run_segment(&mut boot, libs, BOOTSTRAP) {
+            diagnostics.push(format!("Blueprint VM bootstrap: {error:#}"));
+            return PreloadReport {
+                loaded: 0,
+                namespaces: Vec::new(),
+                diagnostics,
+            };
+        }
+        *repl = boot;
+    }
+    load_segments(repl, libs, manifest.modules, sources, diagnostics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libraries::Libraries;
+
+    fn make_bundle(ns: &str, body: &str) -> String {
+        let src = format!(
+            "(() => {{\n  const __ns = __qa_blueprint_namespace({ns:?});\n  {body}\n}})();\n"
+        );
+        encode_bundle(
+            vec![ModuleSegment {
+                namespace: ns.to_owned(),
+                dependencies: Vec::new(),
+                source: src,
+            }],
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn reload_hot_swaps_bp_modules_while_preserving_live_repl_bindings() {
+        let libs = Libraries::default();
+        let mut repl = Runtime::new_repl(libs.clone()).unwrap();
+
+        // User already defined a top-level variable before any Blueprint module existed.
+        repl.prepare_segment("const keepMe = 41;", libs.clone(), false).unwrap();
+        assert!(matches!(repl.next(), State::Returned(_)));
+
+        // Mid-turn reload bootstraps BP even if preload never ran.
+        let v1 = make_bundle(
+            "ops.check",
+            "class Runner { ping(n) { return n + 1; } } __ns.Runner = Runner;",
+        );
+        let r1 = reload(&mut repl, &libs, &v1);
+        assert_eq!(r1.loaded, 1);
+        assert_eq!(r1.namespaces, vec!["ops.check"]);
+
+        repl.prepare_segment("return new BP.ops.check.Runner().ping(keepMe);", libs.clone(), false).unwrap();
+        match repl.next() {
+            State::Returned(v) => assert_eq!(v, serde_json::json!(42)),
+            other => panic!("expected Returned(42), got {other:?}"),
+        }
+
+        // Second mid-turn reload replaces method logic and still preserves `keepMe`.
+        let v2 = make_bundle(
+            "ops.check",
+            "class Runner { ping(n) { return n + 100; } } __ns.Runner = Runner;",
+        );
+        let r2 = reload(&mut repl, &libs, &v2);
+        assert_eq!(r2.loaded, 1);
+        assert!(r2.diagnostics.is_empty());
+
+        repl.prepare_segment("return new BP.ops.check.Runner().ping(keepMe);", libs.clone(), false).unwrap();
+        match repl.next() {
+            State::Returned(v) => assert_eq!(v, serde_json::json!(141)),
+            other => panic!("expected Returned(141), got {other:?}"),
+        }
     }
 }

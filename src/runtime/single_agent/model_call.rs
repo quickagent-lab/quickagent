@@ -660,7 +660,11 @@ pub(super) fn workspace_blueprint_tail(s: &Session<'_>, libs: &Libraries) -> Opt
         return None;
     }
     let root = task_blueprint_root(s, libs)?;
-    crate::server::builtin_plugins::blueprint::workspace_blueprint_tail(&root)
+    let personal = crate::context::session_browser::chat_assets_dir(s.state.workspace.root()).ok();
+    crate::server::builtin_plugins::blueprint::workspace_blueprint_tail_with_personal(
+        &root,
+        personal.as_deref(),
+    )
 }
 
 pub(super) fn chat_assets_hint(s: &Session<'_>) -> Option<String> {

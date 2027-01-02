@@ -88,7 +88,24 @@ fn blueprint_preload_status(report: &blueprint_vm::PreloadReport) -> String {
 
     const MAX_DISPLAYED: usize = 8;
     const MAX_CHARS: usize = 240;
-    let mut status = format!("[Blueprint VM] {} module(s) loaded into `BP` this turn.", report.loaded);
+    let ns_list = if report.namespaces.is_empty() {
+        String::new()
+    } else {
+        let preview: Vec<&str> = report.namespaces.iter().take(10).map(String::as_str).collect();
+        let more = if report.namespaces.len() > 10 {
+            format!(" +{} more", report.namespaces.len() - 10)
+        } else {
+            String::new()
+        };
+        format!(
+            " ({}{more}). Prefer calling loaded `new BP.<namespace>.<Class>().<method>()` procedures over rewriting JS from scratch.",
+            preview.join(", ")
+        )
+    };
+    let mut status = format!(
+        "[Blueprint VM] {} module(s) loaded into `BP` this turn{ns_list}",
+        report.loaded
+    );
     if report.diagnostics.is_empty() {
         return status;
     }
@@ -389,10 +406,11 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         // A new turn always starts from a fresh VM. Only completed Blueprint modules
         // are committed to it; no preload action is dispatched to the host.
         let mut repl = Runtime::new_repl(libs.clone())?;
-        use crate::server::builtin_plugins::blueprint::{portrait_pack, turn_vm_bundle};
+        use crate::server::builtin_plugins::blueprint::{portrait_pack, turn_vm_bundle_with_personal};
         let portrait = libs.contains_key("design") && portrait_pack::requested(s.plugin.as_deref(), &prompt);
         let bp_root = model_call::task_blueprint_root(s, &libs);
-        let preload = turn_vm_bundle(bp_root.as_deref(), portrait)
+        let personal_bp_root = crate::context::session_browser::chat_assets_dir(s.state.workspace.root()).ok();
+        let preload = turn_vm_bundle_with_personal(bp_root.as_deref(), personal_bp_root.as_deref(), portrait)
             .map(|bundle| blueprint_vm::preload(&mut repl, &libs, &bundle));
         w.program = Some(repl);
         w.next_ref_id = 1;

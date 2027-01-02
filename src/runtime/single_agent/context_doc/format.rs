@@ -65,6 +65,7 @@ pub struct SegmentContextHints {
     pub buf_receipt: Option<String>,
     pub timing_footer: Option<String>,
     pub visual_previews: Vec<InlineVisualPreview>,
+    pub blueprint_mutated: bool,
 }
 
 /// Fast deterministic FNV-1a 64-bit hash used for content deduplication & handle matching.

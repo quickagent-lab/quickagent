@@ -44,6 +44,7 @@ pub struct BlueprintUiState {
     pub module_editor: text_editor::Content,
     pub module_error: String,
     pub module_saving: bool,
+    pub module_edit_unlocked: bool,
     pub agent: BlueprintAgentState,
     pub loading: bool,
     pub status_banner: String,
@@ -55,6 +56,7 @@ pub struct GitUiState {
     pub workspace: String,
     pub snapshot: Option<GitSnapshot>,
     pub repo_files: Vec<String>,
+    pub expanded_dirs: std::collections::BTreeSet<String>,
     pub filter: String,
     pub commit_message: String,
     pub selected_commit: Option<GitCommitDetail>,
@@ -206,6 +208,22 @@ pub enum SpecialPickerSlot {
     HermitCrabTeacherModel,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeneralSection {
+    Render,
+    Shell,
+    UpdateAdvanced,
+    Storage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeneralInfoTip {
+    Render,
+    Shell,
+    Update,
+    Storage,
+}
+
 #[derive(Default)]
 pub struct SettingsDraftState {
     pub dirty: bool,
@@ -236,6 +254,11 @@ pub struct SettingsDraftState {
     pub providers: Vec<EditableProvider>,
     pub editing_provider_idx: Option<usize>,
     pub model_request_id: u64,
+    pub general_render_open: bool,
+    pub general_shell_open: bool,
+    pub general_update_advanced_open: bool,
+    pub general_storage_open: bool,
+    pub general_info_tip: Option<GeneralInfoTip>,
 }
 
 impl SettingsDraftState {

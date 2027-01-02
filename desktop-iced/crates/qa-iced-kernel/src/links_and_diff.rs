@@ -1005,9 +1005,76 @@ pub fn preview_catalog_entry(depth: usize, name: &str, directory: bool) -> bool 
     !(depth == 1 && matches_name(&["agent.db", "agent.db-wal", "agent.db-shm", "agent.db-journal"]))
 }
 
+fn normalize_cmp_path(raw: &str) -> String {
+    let stripped = raw
+        .trim()
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!("//{rest}"))
+        .unwrap_or_else(|| raw.trim().strip_prefix(r"\\?\").unwrap_or(raw.trim()).to_owned());
+    let posix = stripped.replace('\\', "/");
+    let trimmed = posix.trim_end_matches('/');
+    if cfg!(windows) || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':') {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn path_is_same_or_inside(candidate: &str, base: &str) -> bool {
+    if candidate.is_empty() || base.is_empty() {
+        return false;
+    }
+    candidate == base
+        || (candidate.len() > base.len()
+            && candidate.starts_with(base)
+            && candidate.as_bytes()[base.len()] == b'/')
+}
+
+/// Returns `true` when `workspace` points to QuickAgent's own internal data, config,
+/// chat-assets, or runtime toolchain folder (where Git scanning/operations are forbidden).
+pub fn is_internal_agent_workspace(workspace: &str) -> bool {
+    let trimmed = workspace.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let clean_ws = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    let canon = std::fs::canonicalize(clean_ws)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| clean_ws.to_owned());
+    let norm = normalize_cmp_path(&canon);
+
+    for internal in [
+        crate::storage_root::desktop_data_dir(),
+        crate::storage_root::desktop_config_dir(),
+    ] {
+        let base_str = std::fs::canonicalize(&internal)
+            .unwrap_or(internal)
+            .to_string_lossy()
+            .into_owned();
+        let base = normalize_cmp_path(&base_str);
+        if path_is_same_or_inside(&norm, &base) {
+            return true;
+        }
+    }
+
+    let root = PathBuf::from(clean_ws);
+    if !root.join(".git").exists()
+        && (root.join(".build-tools").is_dir()
+            || root.join(".codex-workspace-mcp").join("workflow-drafts").is_dir()
+            || norm.ends_with("/chat-assets")
+            || norm.contains("/.codex-workspace-mcp/"))
+    {
+        return true;
+    }
+    false
+}
+
 /// Cross-platform workspace file walker for the Git Repository File Tree (normalizes to POSIX `/`).
 /// Uses `git ls-files` first for fast 20k-file enumeration respecting `.gitignore`, with filesystem fallback.
 pub fn list_repo_files(workspace: &str, limit: usize) -> Vec<String> {
+    if is_internal_agent_workspace(workspace) {
+        return Vec::new();
+    }
     let clean_ws = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
     let root = PathBuf::from(clean_ws);
     if !root.is_dir() {
@@ -1043,7 +1110,20 @@ pub fn list_repo_files(workspace: &str, limit: usize) -> Vec<String> {
             let name_str = name.to_string_lossy();
             if matches!(
                 name_str.as_ref(),
-                ".git" | "node_modules" | "target" | "dist" | ".next" | ".quickagent"
+                ".git"
+                    | "node_modules"
+                    | "target"
+                    | "target_nes_train"
+                    | "dist"
+                    | ".next"
+                    | ".quickagent"
+                    | ".build-tools"
+                    | ".codex-workspace-mcp"
+                    | "msys64"
+                    | "__pycache__"
+                    | ".venv"
+                    | "venv"
+                    | ".cache"
             ) {
                 continue;
             }
@@ -1354,4 +1434,33 @@ pub fn parse_unified_diff_lines(raw: &str) -> Vec<DiffRenderLine> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod internal_workspace_guard_tests {
+    use super::*;
+
+    #[test]
+    fn internal_agent_workspace_blocks_data_dir_and_toolchain_but_allows_git_repos() {
+        let data_dir = crate::storage_root::desktop_data_dir();
+        assert!(is_internal_agent_workspace(&data_dir.to_string_lossy()));
+        let nested = data_dir.join("chat-assets");
+        assert!(is_internal_agent_workspace(&nested.to_string_lossy()));
+        assert!(path_is_same_or_inside(
+            &normalize_cmp_path(r"\\?\C:\Users\Admin\AppData\Roaming\QuickAgent\chat-assets"),
+            &normalize_cmp_path(r"c:/users/admin/appdata/roaming/quickagent"),
+        ));
+
+        let tmp = std::env::temp_dir().join(format!("qa-git-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let toolchain_dir = tmp.join("agent-runtime");
+        std::fs::create_dir_all(toolchain_dir.join(".build-tools/msys2")).unwrap();
+        assert!(is_internal_agent_workspace(&toolchain_dir.to_string_lossy()));
+
+        let real_repo = tmp.join("my-project");
+        std::fs::create_dir_all(real_repo.join(".git")).unwrap();
+        assert!(!is_internal_agent_workspace(&real_repo.to_string_lossy()));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

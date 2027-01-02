@@ -454,11 +454,52 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
 
         match final_state {
             State::Returned(_) => {
-                let note = (runtime.segment_returned_explicitly() && external_tool_calls > 0).then(|| {
-                    format!(
+                let _ = append_event(
+                    s,
+                    "program/end",
+                    json!({
+                        "actor": "agent",
+                        "turn": s.turn,
+                        "step": step,
+                        "status": "returned",
+                        "external_tool_calls": external_tool_calls,
+                    }),
+                    false,
+                )
+                .await;
+                let mut note_parts = Vec::new();
+                if hints.blueprint_mutated {
+                    let bp_root = super::model_call::task_blueprint_root(s, libs);
+                    let personal_bp_root =
+                        crate::context::session_browser::chat_assets_dir(s.state.workspace.root())
+                            .ok();
+                    if let Some(bundle) = crate::server::builtin_plugins::blueprint::turn_vm_bundle_with_personal(
+                        bp_root.as_deref(),
+                        personal_bp_root.as_deref(),
+                        false,
+                    ) {
+                        let report = crate::runtime::agent_program::runtime::blueprint::reload(
+                            &mut runtime,
+                            libs,
+                            &bundle,
+                        );
+                        let ns_preview = if report.namespaces.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", report.namespaces.join(", "))
+                        };
+                        note_parts.push(format!(
+                            "// [Blueprint VM] Hot-reloaded {} module(s) into `BP`{ns_preview}; updated `BP.*` methods are callable immediately in this turn.",
+                            report.loaded
+                        ));
+                    }
+                }
+                if runtime.segment_returned_explicitly() && external_tool_calls > 0 {
+                    note_parts.push(format!(
                         "// [Host note: executed your JS above ({external_tool_calls} host/virtual call(s)); inspect the real output below before returning your final answer.]"
-                    )
-                });
+                    ));
+                }
+                let note = (!note_parts.is_empty()).then(|| note_parts.join("\n"));
                 w.context_doc.record_completed_segment(
                     source,
                     &runtime,

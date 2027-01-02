@@ -26,22 +26,36 @@ fn accepts_workspace_write(name: &str) -> bool {
         )
 }
 
-pub(super) fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
+pub(super) fn execute(workspace: &Path, name: &str, mut args: Value) -> Result<Value> {
     let writable = accepts_workspace_write(name);
+    let scope_user = args
+        .get("scope")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("user"));
+    if let Some(obj) = args.as_object_mut() {
+        obj.remove("scope");
+    }
     ensure!(
         !writable || args.get("workspace_root").is_none(),
         "blueprint writes are limited to the current workspace"
     );
-    let selected = args["workspace_root"]
-        .as_str()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(Path::new)
-        .unwrap_or(workspace);
-    let root = if selected.is_absolute() {
-        selected.to_owned()
+    let root = if scope_user {
+        std::env::var_os("GROW_CHAT_ASSETS_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| workspace.to_path_buf())
     } else {
-        workspace.join(selected)
+        let selected = args["workspace_root"]
+            .as_str()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(Path::new)
+            .unwrap_or(workspace);
+        if selected.is_absolute() {
+            selected.to_owned()
+        } else {
+            workspace.join(selected)
+        }
     };
     let store = Store::open(&root)?;
     Ok(match name {

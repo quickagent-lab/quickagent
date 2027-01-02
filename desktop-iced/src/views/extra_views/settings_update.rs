@@ -5,7 +5,7 @@ use crate::kernel::{
     CURRENT_APP_VERSION, DEFAULT_GITHUB_REPO, UpdateDownloadPhase, UpdateDownloadProgress,
     current_platform_key,
 };
-use crate::state::{AppRuntime, Message, UpdateStatus};
+use crate::state::{AppRuntime, GeneralInfoTip, GeneralSection, Message, UpdateStatus};
 use crate::theme::{
     Palette, borderless_input, capsule_cut_radius, flat_button, flat_surface, leaf_stamp_radius,
     rgba,
@@ -166,51 +166,45 @@ pub(super) fn view_update_section(app: &AppRuntime, p: Palette) -> Element<'_, M
         .as_ref()
         .is_none_or(|t| t.can_self_replace);
 
+    let advanced_open = app.settings_draft.general_update_advanced_open
+        || !upd.source_url.trim().is_empty();
+    let tip_open = app.settings_draft.general_info_tip == Some(GeneralInfoTip::Update);
+
     let mut card = column![
         row![
-            column![
-                row![
-                    typo::title("应用更新", TitleLevel::H5, p),
-                    typo::inline_code(format!("v{CURRENT_APP_VERSION}"), p),
-                    typo::inline_code(current_platform_key(), p),
-                    typo::status_pill(
-                        if can_replace {
-                            "支持自动替换重启"
-                        } else {
-                            "开发/只读目录"
-                        },
-                        if can_replace {
-                            TextTone::Success
-                        } else {
-                            TextTone::Secondary
-                        },
-                        p,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-                typo::caption(
-                    format!(
-                        "从 GitHub Releases（{DEFAULT_GITHUB_REPO}）或自定义内网地址拉取发布包，自动校验 SHA-256 并安全重启更新，用户数据与配置不受影响。"
-                    ),
-                    p,
-                ),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
+            typo::title("应用更新", TitleLevel::H5, p),
+            typo::inline_code(format!("v{CURRENT_APP_VERSION}"), p),
+            typo::status_pill(
+                if can_replace { "自动更新" } else { "开发/只读目录" },
+                if can_replace {
+                    TextTone::Success
+                } else {
+                    TextTone::Secondary
+                },
+                p,
+            ),
+            super::modal_settings::info_tip_button(tip_open, GeneralInfoTip::Update, p),
+            space::horizontal(),
+            super::modal_settings::disclosure_button(
+                advanced_open,
+                "更新源 ▾",
+                "收起 ▴",
+                GeneralSection::UpdateAdvanced,
+                p,
+            ),
             button(
                 text(match upd.status {
                     UpdateStatus::Checking => "检查中…",
                     UpdateStatus::Installing { .. } => "更新中…",
                     _ => "检查更新",
                 })
-                .size(11.5)
+                .size(11.2)
                 .font(semibold_font())
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced)
                 .color(if busy { ink3 } else { brand_deep }),
             )
-            .padding([6, 12])
+            .padding([5, 11])
             .style(flat_button(
                 p.brand_soft,
                 p.bg_tint_hover,
@@ -219,10 +213,20 @@ pub(super) fn view_update_section(app: &AppRuntime, p: Palette) -> Element<'_, M
             ))
             .on_press_maybe((!busy).then_some(Message::CheckForUpdates { silent: false })),
         ]
-        .spacing(10)
+        .spacing(7)
         .align_y(Alignment::Center),
     ]
     .spacing(9);
+
+    if tip_open {
+        card = card.push(super::modal_settings::info_tip_banner(
+            format!(
+                "平台：{} · 默认从 GitHub Releases（{DEFAULT_GITHUB_REPO}）或自定义内网源拉取发布包，自动校验 SHA-256 并安全重启更新，用户数据与配置不受影响。",
+                current_platform_key()
+            ),
+            p,
+        ));
+    }
 
     match &upd.status {
         UpdateStatus::Idle => {}
@@ -433,90 +437,88 @@ pub(super) fn view_update_section(app: &AppRuntime, p: Palette) -> Element<'_, M
         }
     }
 
-    // Source URL & silent auto-check toggle
-    let mut source_row = row![
-        container(
-            text_input(
-                "留空默认 GitHub（quickagent-lab/quickagent），或填内网 latest.json URL",
-                &upd.source_url,
-            )
-            .on_input(Message::SettingsUpdateSourceChanged)
-            .size(11.5)
-            .font(mono_font())
-            .padding([6, 9])
-            .style(borderless_input(p)),
-        )
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    if !upd.source_url.trim().is_empty() {
-        source_row = source_row.push(
-            button(
-                text("恢复默认")
-                    .size(11.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink2),
-            )
-            .padding([5, 10])
-            .style(flat_button(
-                p.bg_tint_solid,
-                p.bg_tint_hover,
-                ink1,
-                capsule_cut_radius(),
-            ))
-            .on_press(Message::SettingsResetUpdateSource),
-        );
-    }
-
-    card = card
-        .push(
-            column![
-                typo::field_label("更新源地址（可选：GitHub 仓库或内网 latest.json）", p),
-                source_row,
-            ]
-            .spacing(4),
-        )
-        .push(
-            row![
-                button(
-                    text(if upd.auto_check {
-                        "✓ 启动时静默检查更新"
-                    } else {
-                        "启动时静默检查更新（已关闭）"
-                    })
-                    .size(11.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(if upd.auto_check { brand_deep } else { ink3 }),
+    if advanced_open {
+        // Source URL & silent auto-check toggle
+        let mut source_row = row![
+            container(
+                text_input(
+                    "留空默认 GitHub（quickagent-lab/quickagent），或填内网 latest.json URL",
+                    &upd.source_url,
                 )
-                .padding([5, 11])
+                .on_input(Message::SettingsUpdateSourceChanged)
+                .size(11.5)
+                .font(mono_font())
+                .padding([6, 9])
+                .style(borderless_input(p)),
+            )
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if !upd.source_url.trim().is_empty() {
+            source_row = source_row.push(
+                button(
+                    text("恢复默认")
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                )
+                .padding([5, 10])
                 .style(flat_button(
-                    if upd.auto_check {
-                        p.brand_soft
-                    } else {
-                        p.bg_tint_solid
-                    },
+                    p.bg_paper,
                     p.bg_tint_hover,
                     ink1,
                     capsule_cut_radius(),
                 ))
-                .on_press(Message::SettingsToggleAutoCheckUpdates),
-                space::horizontal(),
-            ]
-            .align_y(Alignment::Center),
-        );
+                .on_press(Message::SettingsResetUpdateSource),
+            );
+        }
 
-    column![
-        typo::field_label("应用更新", p),
-        container(card)
-            .padding(Padding::from([4, 0]))
-            .width(Length::Fill)
-            .style(move |_| super::modal_settings::settings_card(p, 14.0)),
-    ]
-    .spacing(8)
-    .into()
+        card = card
+            .push(
+                column![
+                    typo::field_label("自定义更新源", p),
+                    source_row,
+                ]
+                .spacing(4),
+            )
+            .push(
+                row![
+                    button(
+                        text(if upd.auto_check {
+                            "✓ 启动时静默检查更新"
+                        } else {
+                            "启动时静默检查更新（已关闭）"
+                        })
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(if upd.auto_check { brand_deep } else { ink3 }),
+                    )
+                    .padding([5, 11])
+                    .style(flat_button(
+                        if upd.auto_check {
+                            p.brand_soft
+                        } else {
+                            p.bg_paper
+                        },
+                        p.bg_tint_hover,
+                        ink1,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::SettingsToggleAutoCheckUpdates),
+                    space::horizontal(),
+                ]
+                .align_y(Alignment::Center),
+            );
+    }
+
+    container(card)
+        .padding(Padding::from([11, 14]))
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_panel, 13.0.into()))
+        .into()
 }

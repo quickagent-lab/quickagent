@@ -25,10 +25,10 @@ use std::{
 };
 use store::Store;
 
-static TAIL_CACHE: LazyLock<Mutex<BTreeMap<PathBuf, (u128, Option<String>)>>> =
+static TAIL_CACHE: LazyLock<Mutex<BTreeMap<(PathBuf, Option<PathBuf>), (u128, Option<String>)>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-static VM_BUNDLE_CACHE: LazyLock<Mutex<BTreeMap<(PathBuf, bool), (u128, Option<String>)>>> =
+static VM_BUNDLE_CACHE: LazyLock<Mutex<BTreeMap<(Option<PathBuf>, Option<PathBuf>, bool), (u128, Option<String>)>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 pub(crate) fn workspace_has_blueprint(root: &Path) -> bool {
@@ -101,14 +101,80 @@ pub(crate) fn workspace_blueprint_vm_bundle(root: &Path) -> Option<String> {
     turn_vm_bundle(Some(root), false)
 }
 
+fn same_clean_root(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        crate::tools::file_edit::strip_verbatim_prefix(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+fn load_personal_modules_into(
+    personal_root: &Path,
+    modules: &mut Vec<js_modules::ParsedJsModule>,
+    errors: &mut Vec<String>,
+) {
+    let Ok(pstore) = Store::open(personal_root) else {
+        return;
+    };
+    let (pmods, perrs) = knowledge_graph::load_parsed_modules(&pstore);
+    errors.extend(perrs);
+    let existing: BTreeSet<String> = modules.iter().map(|m| m.namespace.clone()).collect();
+    for mut pm in pmods {
+        if !pm.namespace.starts_with("user.") && pm.namespace != "user" {
+            let old_ns = pm.namespace.clone();
+            let new_ns = format!("user.{old_ns}");
+            pm.namespace = new_ns.clone();
+            for cls in &mut pm.classes {
+                cls.namespace = new_ns.clone();
+                cls.id = format!("js:{new_ns}.{}", cls.name);
+            }
+        }
+        if !existing.contains(&pm.namespace) {
+            modules.push(pm);
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn turn_vm_bundle(root: Option<&Path>, portrait: bool) -> Option<String> {
+    turn_vm_bundle_with_personal(root, None, portrait)
+}
+
+/// Build the executable JS class SDK bootstrap script (`const BP = ...`) for `run_js`
+/// combining workspace `.quickagent/blueprint/modules/**/*.js` and optional personal global
+/// `BP.user.*` modules from `personal_root` (workspace modules win on namespace collisions).
+pub(crate) fn turn_vm_bundle_with_personal(
+    root: Option<&Path>,
+    personal_root: Option<&Path>,
+    portrait: bool,
+) -> Option<String> {
     let fallback = || if portrait { portrait_pack::standalone() } else { None };
-    let Some(root) = root else { return fallback() };
-    let modules_dir = root.join(".quickagent/blueprint/modules");
+    let effective_personal = personal_root.filter(|pr| {
+        root.is_none_or(|r| !same_clean_root(r, pr))
+    });
+    if root.is_none() && effective_personal.is_none() {
+        return fallback();
+    }
     let mut stamp: u128 = 17;
     let mut js_count: usize = 0;
-    modules_tree_stamp(&modules_dir, &modules_dir, &mut stamp, &mut js_count);
-    let cache_key = (crate::tools::file_edit::strip_verbatim_prefix(root), portrait);
+    if let Some(r) = root {
+        let modules_dir = r.join(".quickagent/blueprint/modules");
+        modules_tree_stamp(&modules_dir, &modules_dir, &mut stamp, &mut js_count);
+    }
+    if let Some(pr) = effective_personal {
+        stamp = stamp.wrapping_mul(131).wrapping_add(0x5553_4552);
+        let pdir = pr.join(".quickagent/blueprint/modules");
+        modules_tree_stamp(&pdir, &pdir, &mut stamp, &mut js_count);
+    }
+    let cache_key = (
+        root.map(crate::tools::file_edit::strip_verbatim_prefix),
+        effective_personal.map(crate::tools::file_edit::strip_verbatim_prefix),
+        portrait,
+    );
     if js_count == 0 {
         if let Ok(mut cache) = VM_BUNDLE_CACHE.lock() {
             cache.remove(&cache_key);
@@ -123,8 +189,18 @@ pub(crate) fn turn_vm_bundle(root: Option<&Path>, portrait: bool) -> Option<Stri
     }
 
     let computed = (|| -> Option<String> {
-        let store = Store::open(root).ok()?;
-        let (mut modules, mut errors) = knowledge_graph::load_parsed_modules(&store);
+        let mut modules = Vec::new();
+        let mut errors = Vec::new();
+        if let Some(r) = root
+            && let Ok(store) = Store::open(r)
+        {
+            let (m, e) = knowledge_graph::load_parsed_modules(&store);
+            modules.extend(m);
+            errors.extend(e);
+        }
+        if let Some(pr) = effective_personal {
+            load_personal_modules_into(pr, &mut modules, &mut errors);
+        }
         if portrait {
             portrait_pack::extend(&mut modules, &mut errors);
         }
@@ -214,13 +290,35 @@ fn clip_tail_item(raw: &str, max_chars: usize) -> String {
 /// tail injection so long multi-step runs do not lose critical constraints.
 /// Cached by `.quickagent/blueprint` file timestamps so repeated calls inside
 /// token-estimation folding loops never contend on locks or re-read JSON.
+#[allow(dead_code)]
 pub(crate) fn workspace_blueprint_tail(root: &Path) -> Option<String> {
-    if !workspace_has_blueprint(root) {
+    workspace_blueprint_tail_with_personal(root, None)
+}
+
+pub(crate) fn workspace_blueprint_tail_with_personal(
+    root: &Path,
+    personal_root: Option<&Path>,
+) -> Option<String> {
+    let effective_personal = personal_root.filter(|pr| !same_clean_root(root, pr));
+    let has_ws = workspace_has_blueprint(root);
+    let has_personal = effective_personal.is_some_and(workspace_has_blueprint);
+    if !has_ws && !has_personal {
         return None;
     }
-    let bp_dir = root.join(".quickagent/blueprint");
-    let stamp = dir_stamp(&bp_dir);
-    let cache_key = crate::tools::file_edit::strip_verbatim_prefix(root);
+    let mut stamp = if has_ws {
+        dir_stamp(&root.join(".quickagent/blueprint"))
+    } else {
+        0
+    };
+    if let Some(pr) = effective_personal.filter(|_| has_personal) {
+        stamp = stamp
+            .wrapping_mul(131)
+            .wrapping_add(dir_stamp(&pr.join(".quickagent/blueprint")));
+    }
+    let cache_key = (
+        crate::tools::file_edit::strip_verbatim_prefix(root),
+        effective_personal.map(crate::tools::file_edit::strip_verbatim_prefix),
+    );
     if let Ok(cache) = TAIL_CACHE.lock()
         && let Some((cached_stamp, cached_val)) = cache.get(&cache_key)
         && *cached_stamp == stamp
@@ -228,7 +326,7 @@ pub(crate) fn workspace_blueprint_tail(root: &Path) -> Option<String> {
         return cached_val.clone();
     }
 
-    let computed = compute_blueprint_tail(root);
+    let computed = compute_blueprint_tail(root, effective_personal);
     if let Ok(mut cache) = TAIL_CACHE.lock() {
         if cache.len() > 64 {
             cache.clear();
@@ -238,10 +336,18 @@ pub(crate) fn workspace_blueprint_tail(root: &Path) -> Option<String> {
     computed
 }
 
-fn compute_blueprint_tail(root: &Path) -> Option<String> {
-    let store = Store::open(root).ok()?;
-    let (js_mods, _) = knowledge_graph::load_parsed_modules(&store);
-    let relations = store.relations().ok().unwrap_or_default().relations;
+fn compute_blueprint_tail(root: &Path, personal_root: Option<&Path>) -> Option<String> {
+    let mut js_mods = Vec::new();
+    let mut relations = Vec::new();
+    if let Ok(store) = Store::open(root) {
+        let (m, _) = knowledge_graph::load_parsed_modules(&store);
+        js_mods.extend(m);
+        relations.extend(store.relations().ok().unwrap_or_default().relations);
+    }
+    if let Some(pr) = personal_root {
+        let mut ignored_errors = Vec::new();
+        load_personal_modules_into(pr, &mut js_mods, &mut ignored_errors);
+    }
 
     const MAX_TAIL_CHARS: usize = 1_800;
     let mut lines: Vec<String> = Vec::new();
@@ -256,31 +362,38 @@ fn compute_blueprint_tail(root: &Path) -> Option<String> {
         true
     };
 
-    // Surface executable JS Blueprint SDK classes first (aggregate/entry classes first, with full parameter signatures).
+    // Surface executable JS Blueprint SDK classes first (callable procedure classes & aggregate
+    // entry classes first, with full parameter signatures so turns reuse instead of rewriting JS).
     if !js_mods.is_empty() {
-        let _ = push_line("• Static JS Blueprint candidates (use `BP` for modules reported loaded this turn):".into());
-        let mut ranked_classes: Vec<(&str, &js_modules::ParsedJsClass, bool, bool)> = Vec::new();
+        let _ = push_line("• Reusable JS Blueprint procedures in `BP` (call directly or patch via `blueprint.upsert_class_method`):".into());
+        let mut ranked_classes: Vec<(&str, &js_modules::ParsedJsClass, bool, bool, bool)> = Vec::new();
         for m in &js_mods {
             for cls in &m.classes {
                 let is_exported = m.exported_names.iter().any(|n| n == &cls.name);
+                let has_methods = !cls.methods.is_empty();
                 let is_entry = cls
                     .properties
                     .iter()
                     .any(|p| p.kind == PropertyKind::ClassRef);
-                ranked_classes.push((m.namespace.as_str(), cls, is_entry, is_exported));
+                ranked_classes.push((m.namespace.as_str(), cls, has_methods, is_entry, is_exported));
             }
         }
-        // Sort: exported aggregate `[entry]` classes first, then other exported classes, then non-exported helpers last.
-        ranked_classes.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
+        // Sort: callable procedure classes (with executable methods) & exported aggregate `[entry]`
+        // classes first, then static metadata-only classes last.
+        ranked_classes.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| b.4.cmp(&a.4))
+        });
 
-        for (ns, cls, is_entry, is_exported) in ranked_classes {
+        for (ns, cls, _has_methods, is_entry, is_exported) in ranked_classes {
             if !is_exported {
                 continue;
             }
             let methods: Vec<String> = cls
                 .methods
                 .iter()
-                .take(4)
+                .take(6)
                 .map(|mt| {
                     let sig = format!("{}({})", mt.name, mt.params.join(", "));
                     if mt.summary.is_empty() {

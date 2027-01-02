@@ -36,6 +36,11 @@
         },
         "workspace_root": {
           "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["project", "user"],
+          "description": "Use 'user' to search the personal cross-session BP.user.* tool library"
         }
       },
       "additionalProperties": false
@@ -81,6 +86,11 @@
         },
         "workspace_root": {
           "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["project", "user"],
+          "description": "Use 'user' to read from the personal cross-session BP.user.* tool library"
         }
       },
       "required": [
@@ -91,17 +101,22 @@
   },
   {
     "name": "blueprint__upsert_module",
-    "description": "Validate with SWC and save a pure-JS executable blueprint class module under .quickagent/blueprint/modules/<namespace>.js. Available as BP.<namespace>.<Class> when that module loads successfully.",
+    "description": "Validate with SWC and save a pure-JS executable blueprint class module under .quickagent/blueprint/modules/<namespace>.js. Available as BP.<namespace>.<Class> when that module loads successfully (or BP.user.<namespace>.<Class> when scope='user').",
     "inputSchema": {
       "type": "object",
       "properties": {
         "namespace": {
           "type": "string",
-          "description": "Dot or slash namespace (e.g. 'xiaomi.ev', 'base.vehicle', 'app.rag_go')"
+          "description": "Dot or slash namespace (e.g. 'ops.deploy', 'user.desktop', 'app.rag_go')"
         },
         "code": {
           "type": "string",
           "description": "Valid ES6+ JavaScript source containing exported classes, extends, composition properties, static anchors (strings or { file, symbol } objects), static rules, and runnable methods"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["project", "user"],
+          "description": "Optional: 'project' (default workspace) or 'user' (personal global BP.user.* tool library shared across all chats and projects)"
         }
       },
       "required": [
@@ -156,7 +171,8 @@
         "body": { "type": "string" },
         "is_async": { "type": "boolean", "default": false },
         "is_static": { "type": "boolean", "default": false },
-        "summary": { "type": "string", "description": "Optional one-line method comment" }
+        "summary": { "type": "string", "description": "Optional one-line method comment" },
+        "scope": { "type": "string", "enum": ["project", "user"] }
       },
       "required": ["namespace", "class_name", "expected_code_hash", "method_name", "body"],
       "additionalProperties": false

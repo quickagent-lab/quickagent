@@ -32,6 +32,8 @@ pub(crate) struct TurnEvidenceCard {
     pub change_summary: Vec<String>,
     #[serde(default)]
     pub touched_resources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub procedures: Vec<String>,
     pub worth_archiving: bool,
     pub archivist_status: String,
     pub touched_blueprint: Vec<String>,
@@ -52,6 +54,7 @@ struct EventEvidence {
     commands: HashMap<String, &'static str>,
     errors: Vec<String>,
     resources: BTreeSet<String>,
+    procedures: Vec<String>,
     summary: String,
     end_seq: i64,
 }
@@ -84,7 +87,7 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<()> {
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );"
     )?;
-    for column in ["change_summary_json", "verification_json"] {
+    for column in ["change_summary_json", "verification_json", "procedures_json"] {
         crate::context::database::add_column(conn, "blueprint_turn_evidence", column, "TEXT NOT NULL DEFAULT '[]'")?;
     }
     let has_resources: bool = conn.query_row(
@@ -117,7 +120,7 @@ pub(crate) fn extract_turn_evidence(
     let start_seq = start_seq.context("turn has no recorded user message")?;
     let mut stmt = conn.prepare(
         "SELECT seq,kind,data FROM agent_task_events WHERE task_id=?1 AND seq>=?2 AND (?3 IS NULL OR seq<?3)
-         AND kind IN ('user/message','assistant/message','tool/call','tool/result','workspace/changes','program/error','turn/end') ORDER BY seq"
+         AND kind IN ('user/message','assistant/message','tool/call','tool/result','workspace/changes','program/start','program/error','turn/end') ORDER BY seq"
     )?;
     let rows = stmt.query_map(params![task_id, start_seq, next_start], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
@@ -142,6 +145,7 @@ pub(crate) fn extract_turn_evidence(
         key_errors: dedupe(evidence.errors).into_iter().take(12).collect(),
         assistant_summary: ends(evidence.summary.trim(), 6000),
         touched_resources: evidence.resources.into_iter().take(40).collect(),
+        procedures: dedupe(evidence.procedures).into_iter().take(4).collect(),
         worth_archiving: false,
         archivist_status: "pending".into(),
         touched_blueprint: Vec::new(),
@@ -161,7 +165,7 @@ pub(crate) fn extract_turn_evidence(
 pub(crate) fn read_or_extract(conn: &Connection, workspace: &Path, task_id: &str, turn: usize) -> Result<TurnEvidenceCard> {
     ensure_schema(conn)?;
     let cached = conn.query_row(
-        "SELECT workspace,start_seq,end_seq,user_intent,read_files_json,edited_files_json,touched_symbols_json,key_errors_json,assistant_summary,worth_archiving,archivist_status,touched_blueprint_json,undo_id,touched_resources_json,change_summary_json,verification_json FROM blueprint_turn_evidence WHERE task_id=?1 AND turn=?2",
+        "SELECT workspace,start_seq,end_seq,user_intent,read_files_json,edited_files_json,touched_symbols_json,key_errors_json,assistant_summary,worth_archiving,archivist_status,touched_blueprint_json,undo_id,touched_resources_json,change_summary_json,verification_json,procedures_json FROM blueprint_turn_evidence WHERE task_id=?1 AND turn=?2",
         params![task_id, turn as i64],
         |row| Ok(TurnEvidenceCard {
             task_id: task_id.to_owned(), turn, workspace: row.get(0)?, start_seq: row.get(1)?, end_seq: row.get(2)?,
@@ -175,6 +179,7 @@ pub(crate) fn read_or_extract(conn: &Connection, workspace: &Path, task_id: &str
             verification: serde_json::from_str(&row.get::<_, String>(15)?).unwrap_or_default(),
             change_summary: serde_json::from_str(&row.get::<_, String>(14)?).unwrap_or_default(),
             touched_resources: serde_json::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
+            procedures: serde_json::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
         })
     ).optional()?;
     match cached { Some(card) => Ok(card), None => extract_turn_evidence(conn, workspace, task_id, turn) }
@@ -265,6 +270,14 @@ fn parse_events(events: &[(i64, String, String)], workspace: &Path, turn: usize)
                 }
                 record_write(&name, &args, &payload, workspace, &mut evidence);
                 record_check(&name, &args, &payload, &mut evidence);
+            }
+            "program/start" => {
+                if data["actor"].as_str() != Some("host")
+                    && let Some(source) = data["source"].as_str()
+                    && let Some(snippet) = extract_reusable_procedure_snippet(source)
+                {
+                    evidence.procedures.push(snippet);
+                }
             }
             "program/error" => {
                 let summary = text_value(&data);
@@ -452,8 +465,38 @@ pub(super) fn is_source_path(path: &str) -> bool {
 }
 
 
+/// Retain non-trivial multi-step JS procedures executed during a turn so the background
+/// Blueprint Archivist can distill or abstract them into reusable `BP.*` methods.
+fn extract_reusable_procedure_snippet(source: &str) -> Option<String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let non_empty_lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let has_structure = trimmed.contains("function ")
+        || trimmed.contains("class ")
+        || trimmed.contains("Promise.all")
+        || trimmed.contains("for (")
+        || trimmed.contains("for(");
+    if non_empty_lines.len() < 4 && !has_structure {
+        return None;
+    }
+    let joined = non_empty_lines.join("\n");
+    let clipped: String = joined.chars().take(1_200).collect();
+    if joined.chars().count() > 1_200 {
+        Some(format!("{clipped}\n// …"))
+    } else {
+        Some(clipped)
+    }
+}
+
 pub(super) fn is_worth_archiving(card: &TurnEvidenceCard) -> bool {
     if !card.edited_files.is_empty() || card.read_files.len() >= 2 { return true; }
+    if !card.procedures.is_empty() && card.assistant_summary.chars().count() >= 20 { return true; }
     if !card.touched_resources.is_empty() && card.assistant_summary.chars().count() >= 80 { return true; }
     let summary = card.assistant_summary.to_lowercase();
     summary.chars().count() >= 220 && ["结论","决定","确定","方案","规则","规范","流程","定义","边界","约束","口径","指标","根因","原因是","排障","对比","架构","数据流","协议","decision","policy","rule","workflow","spec","conclusion","root cause","definition","architecture"]
@@ -467,12 +510,13 @@ fn persist(conn: &Connection, card: &TurnEvidenceCard) -> Result<()> {
     let errors = serde_json::to_string(&card.key_errors)?;
     let touched = serde_json::to_string(&card.touched_blueprint)?;
     let resources = serde_json::to_string(&card.touched_resources)?;
+    let procedures = serde_json::to_string(&card.procedures)?;
     conn.execute(
-        "INSERT INTO blueprint_turn_evidence(task_id,turn,workspace,start_seq,end_seq,user_intent,read_files_json,edited_files_json,touched_symbols_json,key_errors_json,assistant_summary,worth_archiving,archivist_status,touched_blueprint_json,undo_id,updated_at,touched_resources_json,verification_json,change_summary_json)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,CURRENT_TIMESTAMP,?16,?17,?18)
+        "INSERT INTO blueprint_turn_evidence(task_id,turn,workspace,start_seq,end_seq,user_intent,read_files_json,edited_files_json,touched_symbols_json,key_errors_json,assistant_summary,worth_archiving,archivist_status,touched_blueprint_json,undo_id,updated_at,touched_resources_json,verification_json,change_summary_json,procedures_json)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,CURRENT_TIMESTAMP,?16,?17,?18,?19)
          ON CONFLICT(task_id,turn) DO UPDATE SET workspace=excluded.workspace,start_seq=excluded.start_seq,end_seq=excluded.end_seq,user_intent=excluded.user_intent,read_files_json=excluded.read_files_json,edited_files_json=excluded.edited_files_json,touched_symbols_json=excluded.touched_symbols_json,key_errors_json=excluded.key_errors_json,assistant_summary=excluded.assistant_summary,worth_archiving=excluded.worth_archiving,archivist_status=excluded.archivist_status,touched_resources_json=excluded.touched_resources_json,
-           verification_json=excluded.verification_json,change_summary_json=excluded.change_summary_json,updated_at=CURRENT_TIMESTAMP",
-        params![card.task_id, card.turn as i64, card.workspace, card.start_seq, card.end_seq, card.user_intent, read, edited, symbols, errors, card.assistant_summary, card.worth_archiving, card.archivist_status, touched, card.undo_id, resources, serde_json::to_string(&card.verification)?, serde_json::to_string(&card.change_summary)?],
+           verification_json=excluded.verification_json,change_summary_json=excluded.change_summary_json,procedures_json=excluded.procedures_json,updated_at=CURRENT_TIMESTAMP",
+        params![card.task_id, card.turn as i64, card.workspace, card.start_seq, card.end_seq, card.user_intent, read, edited, symbols, errors, card.assistant_summary, card.worth_archiving, card.archivist_status, touched, card.undo_id, resources, serde_json::to_string(&card.verification)?, serde_json::to_string(&card.change_summary)?, procedures],
     )?;
     Ok(())
 }
@@ -524,7 +568,7 @@ fn fit_card(card: &mut TurnEvidenceCard) {
     let limit = if card.edited_files.is_empty() { CARD_LIMIT / 2 } else { CARD_LIMIT };
     let mut excess = serde_json::to_vec(card).unwrap_or_default().len().saturating_sub(limit);
     // Charge the serialized size (including escaping); do not serialize the entire card per pop.
-    for group in [&mut card.read_files, &mut card.touched_resources, &mut card.key_errors,
+    for group in [&mut card.read_files, &mut card.touched_resources, &mut card.procedures, &mut card.key_errors,
         &mut card.change_summary, &mut card.touched_symbols, &mut card.verification, &mut card.edited_files] {
         while excess > 0 {
             let Some(item) = group.pop() else { break };
@@ -715,6 +759,7 @@ mod tests {
             change_summary: Vec::new(),
             touched_symbols: (0..40).map(|i| format!("sym_{i}")).collect(),
             touched_resources: Vec::new(),
+            procedures: Vec::new(),
             key_errors: Vec::new(),
             assistant_summary: "理清了两条链路：动作总线与界面热同步。".repeat(300),
             touched_blueprint: Vec::new(),
@@ -724,5 +769,30 @@ mod tests {
         };
         fit_card(&mut card);
         assert!(serde_json::to_vec(&card).unwrap().len() <= CARD_LIMIT);
+    }
+
+    #[test]
+    fn captures_reusable_js_procedures_for_archivist_and_roundtrips_sqlite() {
+        let (conn, root) = fixture();
+        insert(&conn, 1, "user/message", json!({"turn":1,"message":{"content":"检查远程服务器日志并汇总报错"}}));
+        // Trivial 1-liner should be skipped
+        insert(&conn, 2, "program/start", json!({"turn":1,"actor":"agent","source":"ssh.list_servers();"}));
+        // Multi-step reusable procedure should be captured
+        insert(&conn, 3, "program/start", json!({
+            "turn": 1,
+            "actor": "agent",
+            "source": "function checkErrors(serverId, lines) {\n  const out = ssh.tail_log({ server_id: serverId, path: '/var/log/app.log', lines });\n  return out.lines.filter(l => l.includes('ERROR'));\n}\ncheckErrors('prod-1', 200);"
+        }));
+        insert(&conn, 4, "assistant/message", json!({"turn":1,"message":{"content":"已排查 prod-1 远程应用日志并定位 3 条 ERROR 记录，后续可直接复用该日志巡检脚本进行日常排障。"}}));
+
+        let card = extract_turn_evidence(&conn, Path::new(r"C:\repo"), "task", 1).unwrap();
+        assert_eq!(card.procedures.len(), 1);
+        assert!(card.procedures[0].contains("function checkErrors"));
+        assert!(card.worth_archiving);
+
+        let reloaded = read_or_extract(&conn, Path::new(r"C:\repo"), "task", 1).unwrap();
+        assert_eq!(reloaded.procedures, card.procedures);
+        drop(conn);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

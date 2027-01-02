@@ -56,8 +56,8 @@ pub fn view_workbench_shell<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
 
     let tabs = container(
         row![
-            mode_btn("历史编排与技能", WorkbenchMode::Flows),
-            mode_btn("通用知识图谱与最短路径", WorkbenchMode::Blueprint),
+            mode_btn("历史过程代码", WorkbenchMode::Flows),
+            mode_btn("蓝图与过程库", WorkbenchMode::Blueprint),
         ]
         .spacing(2),
     )
@@ -65,8 +65,8 @@ pub fn view_workbench_shell<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
     .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into()));
 
     let hint = match mode {
-        WorkbenchMode::Flows => "查看历史会话编排代码，或沉淀为带来源的知识图谱决策",
-        WorkbenchMode::Blueprint => "跨领域知识图谱 · 代码、文档、数据、决策与运营关系",
+        WorkbenchMode::Flows => "复用历史会话跑通的 JS 过程脚本，一键参数化沉淀为 BP.* 可调用模块",
+        WorkbenchMode::Blueprint => "项目知识图谱与可复用 JS 过程库（BP.*）",
     };
 
     let top_bar = container(
@@ -436,7 +436,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                             .color(ink3),
                         row![
                             leaf_primary_btn(
-                                "",
+                                "沉淀到蓝图与过程库",
                                 p,
                                 Message::SkillWbDistillToBlueprint(task_id.clone()),
                             ),
@@ -619,7 +619,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             );
             action_row = action_row.push(
                 button(
-                    text("提炼到蓝图")
+                    text("沉淀为 BP 过程模块")
                         .size(11.5)
                         .font(semibold_font())
                         .wrapping(text::Wrapping::None)

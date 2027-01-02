@@ -776,3 +776,56 @@ fn class_ast_patches_are_immediately_visible_to_graph_and_vm() {
     let state = vm.append_segment("return new BP.app.entry.Child().prove();", libs, true).unwrap();
     assert!(matches!(state, State::Returned(value) if value == json!(42)));
 }
+
+#[test]
+fn personal_bp_user_library_loads_into_project_turns_without_colliding() {
+    use crate::runtime::agent_program::{Runtime, State, libraries, runtime::blueprint as runtime_blueprint};
+    let project = tempfile::TempDir::new().unwrap();
+    let personal = tempfile::TempDir::new().unwrap();
+    let p_store = Store::open(project.path()).unwrap();
+    let u_store = Store::open(personal.path()).unwrap();
+
+    p_store
+        .upsert_js_module(
+            "ops.build",
+            "export class Build { static summary = '项目构建'; check() { return 10; } }\n",
+        )
+        .unwrap();
+    u_store
+        .upsert_js_module(
+            "desktop.organizer",
+            "export class Organizer { static summary = '桌面整理小工具'; count(n) { return n + 32; } }\n",
+        )
+        .unwrap();
+
+    let bundle = super::turn_vm_bundle_with_personal(
+        Some(project.path()),
+        Some(personal.path()),
+        false,
+    )
+    .expect("merged bundle");
+    let libs = libraries::builtin();
+    let mut vm = Runtime::new_repl(libs.clone()).unwrap();
+    let report = runtime_blueprint::preload(&mut vm, &libs, &bundle);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.loaded, 2);
+    assert!(report.namespaces.contains(&"ops.build".to_owned()));
+    assert!(report.namespaces.contains(&"user.desktop.organizer".to_owned()));
+
+    let state = vm
+        .append_segment(
+            "const a = new BP.ops.build.Build().check(); return new BP.user.desktop.organizer.Organizer().count(a);",
+            libs,
+            true,
+        )
+        .unwrap();
+    assert!(matches!(state, State::Returned(value) if value == json!(42)));
+
+    let tail = super::workspace_blueprint_tail_with_personal(
+        project.path(),
+        Some(personal.path()),
+    )
+    .expect("merged tail");
+    assert!(tail.contains("BP.ops.build.Build"));
+    assert!(tail.contains("BP.user.desktop.organizer.Organizer"));
+}

@@ -227,6 +227,7 @@ fn build_prompt(root: &Path, card: &TurnEvidenceCard) -> Result<String> {
 - 先查 blueprint.search({query:"实体名或锚点"})。按主题分到 code/domain/docs/data/ops/decision；只新增必要的独立实体，标注 kind、tags、summary、rules 和 anchors。无新增稳定事实或已核实的纠错则不写，回答“本轮无需更新知识图谱”。
 - edited_files 才是变更，change_summary 的 +/~/- 是新增/修改/删除，? 是待核实线索。用 io.read_lines({path,start_line,end_line}) 核对本轮已修改源码快照（1–60 行，6000 字节）。下方锚点摘录是归档开始时的只读辅助证据，只反映当前实现而非历史修改。禁止读实时工作区、其他轮次、执行命令或联网。
 - verification 是执行历史。不要把 PID、具体时刻、临时目录、轮次、模型调用统计、单次测试数量及其反例写进规则、摘要或关系。保留可复用验证方法，区分实际行为与提议。不要给旧知识追加免责声明：查实冲突时在同一次 patch 内逐字移除原规则并替换，重写失效摘要，同步更新关联边；未查实的值不猜测。
+- 过程代码复用（把过程代码视为项目）：当本轮包含可跨轮复用的多步检查、数据提取、运维或构建流程时，优先将其抽象为带参数的可执行 JS 类方法（`blueprint.upsert_class_method` / `blueprint.upsert_module`），或多类共享基类（`blueprint.set_class_relation`），避免只写空壳元数据；不硬编码一次性路径或临时 ID。
 - 调用模板（替换变量，不得原样执行示例）：const m = blueprint.read_module({namespace:ns}); blueprint.patch_class_metadata({namespace:ns,class_name:cls,expected_code_hash:m.code_hash,remove_rules:[oldRule],add_rules:[newRule],add_anchors:[path],summary:stableSummary})。无关字段省略。不要传 anchors、note、workspace_root；来源由宿主填入。每次写后重新读模块拿新 hash，核对规则、锚点。upsert_module 只创建不存在的新模块。
 - 关系用 blueprint.upsert_relations({relations:[{id:existingId,source_entity:sourceId,target_entity:targetId,relation:kind,label:stableFact}]})；只用查到的真实 ID（如 js:命名空间.类名），新增才省略 id，禁止编造或测试写入。先查 search 确认实体与关系。失效引用先用 prune_stale({dry_run:true}) 预览，确认后最小修复。结束前重新核对节点与关系，不为覆盖率虚构知识。"#;
     Ok(format!("{POLICY}\n\n既有锚点源码摘录（仅本轮已读文件）：\n{}\n\n本轮证据卡：\n{}\n\n已有相关蓝图（仅查证线索）：\n{}",

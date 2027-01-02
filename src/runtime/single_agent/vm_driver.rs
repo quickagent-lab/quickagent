@@ -84,6 +84,22 @@ fn preserve_edit_failure(runtime: &mut Runtime, tool: &str, step: usize, args: V
     }
 }
 
+fn is_blueprint_write_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "blueprint__upsert_module"
+            | "blueprint__upsert_class_method"
+            | "blueprint__set_class_relation"
+            | "blueprint__patch_class_metadata"
+            | "blueprint__prune_stale"
+            | "blueprint.upsert_module"
+            | "blueprint.upsert_class_method"
+            | "blueprint.set_class_relation"
+            | "blueprint.patch_class_metadata"
+            | "blueprint.prune_stale"
+    )
+}
+
 fn record_completed_writes(tool: &str, result: &Value, completed: &mut Vec<String>) {
     let mut push_unique = |path: &str| {
         if !path.is_empty() && !completed.iter().any(|existing| existing == path) {
@@ -381,6 +397,9 @@ pub(super) async fn drive_vm_segment(
                                 preserve_edit_failure(runtime, &name, step, args, &mut result, is_error);
                             }
                             if !is_error {
+                                if is_blueprint_write_tool(&name) {
+                                    hints.blueprint_mutated = true;
+                                }
                                 record_completed_writes(&name, &result, &mut completed_writes);
                                 collect_inline_visual_preview(
                                     &name,

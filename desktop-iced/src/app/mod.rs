@@ -536,6 +536,7 @@ impl QuickAgentApp {
                 | Message::BlueprintAddEdge
                 | Message::BlueprintDeleteRelation(..)
                 | Message::BlueprintOpenModule(..)
+                | Message::BlueprintToggleModuleEdit
                 | Message::BlueprintModuleEditorAction(..)
                 | Message::BlueprintSaveModule
                 | Message::BlueprintModuleSaved(..)
@@ -575,6 +576,7 @@ impl QuickAgentApp {
                 | Message::GitResizeChanges(..)
                 | Message::GitDiffLoaded(..)
                 | Message::GitSelectRepoFile(..)
+                | Message::GitToggleDir(..)
                 | Message::GitRepoFileLoaded(..)
                 | Message::GitEditorAction(..)
                 | Message::GitSaveActiveFile
@@ -761,6 +763,8 @@ impl QuickAgentApp {
                 | Message::SettingsSpecialPickerFilter(..)
                 | Message::SettingsSetWebSearch(..)
                 | Message::SettingsShellPathChanged(..)
+                | Message::SettingsToggleGeneralSection(..)
+                | Message::SettingsToggleGeneralInfo(..)
                 | Message::SettingsDiscard
                 | Message::SettingsSave
                 | Message::SettingsSaved(..)

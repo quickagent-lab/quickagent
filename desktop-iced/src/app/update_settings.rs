@@ -729,7 +729,7 @@ impl QuickAgentApp {
                 self.state.active_dock = ActiveDock::Home;
                 self.state.hero_mode = false;
                 let prompt = format!(
-                    "请复盘历史会话 `{task_id}` 的证据，提炼可复用的代码、文档、数据、规则或决策知识，写入对应知识空间并保留来源。"
+                    "请把历史会话 `{task_id}` 中跑通的 JS 过程代码项目化并沉淀到当前空间的 `BP.*` 过程库：\n1. 先调用 `blueprint.inspect_session({{ task_id: \"{task_id}\" }})` 与 `blueprint.search` 查看该会话的脚本与已有模块；\n2. 将一次性路径、ID、参数抽象为方法入参，优先通过 `blueprint.upsert_class_method` / `blueprint.set_class_relation` 合并或抽取共享基类，无匹配类再新建模块（`blueprint.upsert_module`）；\n3. 写入后会自动热重载到当前轮 `BP.*`，请就地做一次无破坏调用验证或语法核对并汇报可复用的调用签名。"
                 );
                 self.update(Message::SendStarterPrompt(prompt))
             }
@@ -753,19 +753,36 @@ impl QuickAgentApp {
             }
             Message::SettingsAddProvider => {
                 let n = self.state.settings_draft.providers.len() + 1;
-                self.state.settings_draft.providers.push(EditableProvider {
-                    id: format!("custom-{n}"),
-                    display_name: format!("自定义提供商 {n}"),
-                    url: "https://api.openai.com/v1".into(),
-                    api_type: "openai-completions".into(),
-                    api_key_input: String::new(),
-                    has_api_key: false,
-                    preset_vendor: "custom".into(),
-                    ..EditableProvider::default()
-                });
-                self.state.settings_draft.editing_provider_idx =
-                    Some(self.state.settings_draft.providers.len() - 1);
+                self.state.settings_draft.providers.insert(
+                    0,
+                    EditableProvider {
+                        id: format!("custom-{n}"),
+                        display_name: format!("自定义提供商 {n}"),
+                        url: "https://api.openai.com/v1".into(),
+                        api_type: "openai-completions".into(),
+                        api_key_input: String::new(),
+                        has_api_key: false,
+                        preset_vendor: "custom".into(),
+                        ..EditableProvider::default()
+                    },
+                );
+                self.state.settings_draft.editing_provider_idx = Some(0);
                 self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsToggleGeneralSection(section) => {
+                let d = &mut self.state.settings_draft;
+                match section {
+                    GeneralSection::Render => d.general_render_open = !d.general_render_open,
+                    GeneralSection::Shell => d.general_shell_open = !d.general_shell_open,
+                    GeneralSection::UpdateAdvanced => d.general_update_advanced_open = !d.general_update_advanced_open,
+                    GeneralSection::Storage => d.general_storage_open = !d.general_storage_open,
+                }
+                Task::none()
+            }
+            Message::SettingsToggleGeneralInfo(tip) => {
+                let slot = &mut self.state.settings_draft.general_info_tip;
+                *slot = if *slot == Some(tip) { None } else { Some(tip) };
                 Task::none()
             }
             Message::SettingsActivateVendor(vendor_id) => {
@@ -802,20 +819,22 @@ impl QuickAgentApp {
                     candidate_id = format!("{target_vid}-{suffix}");
                     suffix += 1;
                 }
-                self.state.settings_draft.providers.push(EditableProvider {
-                    id: candidate_id,
-                    display_name,
-                    url: default_url,
-                    api_type: default_api_type,
-                    api_key_input: String::new(),
-                    has_api_key: false,
-                    preset_vendor: target_vid,
-                    cost_multiplier_input: String::new(),
-                    models: Vec::new(),
-                    ..EditableProvider::default()
-                });
-                self.state.settings_draft.editing_provider_idx =
-                    Some(self.state.settings_draft.providers.len() - 1);
+                self.state.settings_draft.providers.insert(
+                    0,
+                    EditableProvider {
+                        id: candidate_id,
+                        display_name,
+                        url: default_url,
+                        api_type: default_api_type,
+                        api_key_input: String::new(),
+                        has_api_key: false,
+                        preset_vendor: target_vid,
+                        cost_multiplier_input: String::new(),
+                        models: Vec::new(),
+                        ..EditableProvider::default()
+                    },
+                );
+                self.state.settings_draft.editing_provider_idx = Some(0);
                 self.state.settings_draft.dirty = true;
                 Task::none()
             }
@@ -1772,25 +1791,30 @@ mod vendor_protocol_tests {
     fn vendor_selection_auto_aligns_protocols_while_preserving_relay_url() {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
 
-        // Activating DeepSeek defaults to Anthropic Messages + /anthropic.
+        // Activating DeepSeek inserts at index 0 and defaults to Anthropic Messages + /anthropic.
         let _ = app.update(Message::SettingsActivateVendor("deepseek".into()));
+        assert_eq!(app.state.settings_draft.editing_provider_idx, Some(0));
+        assert_eq!(app.state.settings_draft.providers[0].id, "deepseek");
         assert_eq!(app.state.settings_draft.providers[0].api_type, "anthropic-messages");
         assert_eq!(
             app.state.settings_draft.providers[0].url,
             "https://api.deepseek.com/anthropic"
         );
 
-        // Activating Google Gemini defaults to native google-gemini + /v1beta.
+        // Activating Google Gemini inserts at index 0 (ahead of existing providers) with native google-gemini + /v1beta.
         let _ = app.update(Message::SettingsActivateVendor("google".into()));
-        assert_eq!(app.state.settings_draft.providers[1].api_type, "google-gemini");
+        assert_eq!(app.state.settings_draft.editing_provider_idx, Some(0));
+        assert_eq!(app.state.settings_draft.providers[0].id, "google");
+        assert_eq!(app.state.settings_draft.providers[0].api_type, "google-gemini");
         assert_eq!(
-            app.state.settings_draft.providers[1].url,
+            app.state.settings_draft.providers[0].url,
             "https://generativelanguage.googleapis.com/v1beta"
         );
 
-        // Custom relay keeps its relay URL while auto-aligning protocol on vendor switch.
+        // Custom relay also inserts at index 0 and keeps its relay URL while auto-aligning protocol on vendor switch.
         let _ = app.update(Message::SettingsAddProvider);
-        let idx = app.state.settings_draft.providers.len() - 1;
+        assert_eq!(app.state.settings_draft.editing_provider_idx, Some(0));
+        let idx = 0;
         let _ = app.update(Message::SettingsProviderField(
             idx,
             ProviderField::Url,
@@ -1918,5 +1942,24 @@ mod vendor_protocol_tests {
         // Resetting URL back to official default also clears selected models.
         let _ = app.update(Message::SettingsResetVendorUrl(0));
         assert!(app.state.settings_draft.providers[0].models.is_empty());
+    }
+
+    #[test]
+    fn general_settings_sections_and_info_tips_toggle_cleanly() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        assert!(!app.state.settings_draft.general_render_open);
+        assert_eq!(app.state.settings_draft.general_info_tip, None);
+
+        let _ = app.update(Message::SettingsToggleGeneralSection(GeneralSection::Render));
+        assert!(app.state.settings_draft.general_render_open);
+        let _ = app.update(Message::SettingsToggleGeneralSection(GeneralSection::Render));
+        assert!(!app.state.settings_draft.general_render_open);
+
+        let _ = app.update(Message::SettingsToggleGeneralInfo(GeneralInfoTip::Shell));
+        assert_eq!(app.state.settings_draft.general_info_tip, Some(GeneralInfoTip::Shell));
+        let _ = app.update(Message::SettingsToggleGeneralInfo(GeneralInfoTip::Update));
+        assert_eq!(app.state.settings_draft.general_info_tip, Some(GeneralInfoTip::Update));
+        let _ = app.update(Message::SettingsToggleGeneralInfo(GeneralInfoTip::Update));
+        assert_eq!(app.state.settings_draft.general_info_tip, None);
     }
 }

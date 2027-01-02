@@ -578,6 +578,7 @@ impl QuickAgentApp {
                 self.state.blueprint.module_error.clear();
                 match opt_ns {
                     Some(ns) => {
+                        self.state.blueprint.module_edit_unlocked = false;
                         let existing = self
                             .state
                             .blueprint
@@ -603,6 +604,7 @@ impl QuickAgentApp {
                         }
                     }
                     None => {
+                        self.state.blueprint.module_edit_unlocked = true;
                         let starter = "/**\n * 可执行 JS 类蓝图（自动挂载为 BP.<namespace>.<Class>）\n */\nexport class ExampleService {\n  static anchors = ['src/main.rs:1'];\n  static rules = ['在此声明业务红线'];\n\n  execute() {\n    return { ok: true };\n  }\n}\n";
                         self.state.blueprint.selected_module_ns = None;
                         self.state.blueprint.module_ns = "core.example".into();
@@ -611,6 +613,11 @@ impl QuickAgentApp {
                             iced::widget::text_editor::Content::with_text(starter);
                     }
                 }
+                Task::none()
+            }
+            Message::BlueprintToggleModuleEdit => {
+                self.state.blueprint.module_edit_unlocked =
+                    !self.state.blueprint.module_edit_unlocked;
                 Task::none()
             }
             Message::BlueprintModuleEditorAction(action) => {

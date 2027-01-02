@@ -6,7 +6,7 @@
 use super::daily_report::daily_editor_style;
 use crate::icons::{DockIcon, UiIcon, dock_icon, material_file_icon, ui_icon};
 use crate::kernel::{
-    layout_git_graph, workspace_basename,
+    is_internal_agent_workspace, layout_git_graph, workspace_basename,
 };
 use crate::state::*;
 use crate::theme::*;
@@ -116,6 +116,46 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let tab = app.git.tab.unwrap_or(GitTab::ChangesAndCommits);
 
     let ws = app.active_workspace();
+    if is_internal_agent_workspace(&ws) {
+        return container(
+            container(
+                column![
+                    container(dock_icon(DockIcon::Git, 28.0, ink3))
+                        .width(Length::Fixed(54.0))
+                        .height(Length::Fixed(54.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| flat_surface(p.bg_tint_solid, leaf_stamp_radius())),
+                    text("当前为 Agent 内部工作目录，已禁用 Git")
+                        .size(16.5)
+                        .font(bold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    text("内部运行目录存放工具链与缓存文件，不支持 Git 版本控制。请切换到你的代码项目目录后再使用 Git 工作台。")
+                        .size(12.2)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                    leaf_primary_btn(
+                        "切换项目工作区",
+                        p,
+                        Message::OpenModal(ModalKind::Workspace),
+                    ),
+                ]
+                .spacing(12)
+                .align_x(Alignment::Center)
+                .max_width(440.0),
+            )
+            .padding(28)
+            .style(move |_| flat_surface(p.bg_tint_panel, 18.0.into())),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
+        .into();
+    }
+
     let repo_name = if ws.trim().is_empty() {
         "Git 仓库".to_string()
     } else {
@@ -137,7 +177,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         })
         .unwrap_or(("—", 0, 0, 0, 0));
 
-    // 1. Persistent Left Repository FileTree (`FileTree.tsx` parity)
+    // 1. Persistent Left Repository Collapsible Folder Tree
     let changed_map: std::collections::HashMap<&str, &str> = app
         .git
         .snapshot
@@ -150,70 +190,206 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         })
         .unwrap_or_default();
 
-    let mut tree_col = column![].spacing(2);
-    for f in app
-        .git
-        .repo_files
-        .iter()
-        .filter(|f| {
-            !f.starts_with("target/")
-                && !f.contains("/target/")
-                && !f.starts_with("node_modules/")
-                && !f.contains("/node_modules/")
-        })
-        .take(180)
-    {
-        let active = tab == GitTab::Files && app.git.active_file_path == *f;
-        let code_opt = changed_map.get(f.as_str()).copied();
-        let mut r = row![
-            material_file_icon(f, 15.5),
-            container(
-                text(f.clone())
-                    .size(11.5)
-                    .font(if active { semibold_font() } else { mono_font() })
-                    .wrapping(text::Wrapping::None)
-                    .color(if active { ink1 } else { ink2 }),
-            )
-            .width(Length::Fill)
-            .clip(true),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
+    #[derive(Default)]
+    struct GitTreeNode {
+        dirs: std::collections::BTreeMap<String, GitTreeNode>,
+        files: Vec<(String, String)>, // (basename, full_path)
+        total_files: usize,
+        has_changes: bool,
+    }
 
-        if let Some(code) = code_opt {
-            let c = if code.contains('D') {
-                coral
-            } else if code.contains('?') || code.contains('A') {
-                brand_deep
+    fn insert_tree_file(node: &mut GitTreeNode, rel: &str, full: &str, changed: bool) {
+        node.total_files += 1;
+        if changed {
+            node.has_changes = true;
+        }
+        if let Some((dir, rest)) = rel.split_once('/') {
+            let child = node.dirs.entry(dir.to_owned()).or_default();
+            insert_tree_file(child, rest, full, changed);
+        } else {
+            node.files.push((rel.to_owned(), full.to_owned()));
+        }
+    }
+
+    let mut root_tree = GitTreeNode::default();
+    let mut visible_file_count = 0usize;
+    for f in app.git.repo_files.iter().filter(|f| {
+        !f.starts_with("target/")
+            && !f.contains("/target/")
+            && !f.starts_with("node_modules/")
+            && !f.contains("/node_modules/")
+            && !f.starts_with(".build-tools/")
+            && !f.contains("/.build-tools/")
+            && !f.starts_with(".codex-workspace-mcp/")
+    }) {
+        visible_file_count += 1;
+        let is_changed = changed_map.contains_key(f.as_str());
+        insert_tree_file(&mut root_tree, f, f, is_changed);
+    }
+
+    let mut tree_rows: Vec<Element<'a, Message>> = Vec::new();
+    #[allow(clippy::too_many_arguments)]
+    fn collect_tree_rows<'a>(
+        node: &GitTreeNode,
+        prefix: &str,
+        depth: usize,
+        expanded: &std::collections::BTreeSet<String>,
+        active_file: &str,
+        tab: GitTab,
+        changed_map: &std::collections::HashMap<&str, &str>,
+        p: Palette,
+        out: &mut Vec<Element<'a, Message>>,
+    ) {
+        let ink1 = rgba(p.ink_1);
+        let ink2 = rgba(p.ink_2);
+        let ink3 = rgba(p.ink_3);
+        let brand = rgba(p.brand);
+        let brand_deep = rgba(p.brand_deep);
+        let coral = rgba(p.coral);
+        let ochre = rgba(p.ochre);
+        let indent = (depth as f32 * 13.0).min(78.0);
+
+        for (dir_name, child) in &node.dirs {
+            if out.len() >= 260 {
+                return;
+            }
+            let dir_path = if prefix.is_empty() {
+                dir_name.clone()
             } else {
-                ochre
+                format!("{prefix}/{dir_name}")
             };
-            r = r.push(
+            let is_open = expanded.contains(&dir_path);
+            let mut r = row![
+                space().width(Length::Fixed(indent)),
+                text(if is_open { "▾" } else { "▸" })
+                    .size(10.5)
+                    .color(ink3),
+                ui_icon(UiIcon::Folder, 13.5, if is_open { brand } else { ink3 }),
                 container(
-                    text(code.trim().to_string())
-                        .size(9.5)
-                        .font(mono_font())
-                        .color(c),
+                    text(dir_name.clone())
+                        .size(11.5)
+                        .font(semibold_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
                 )
-                .padding([1, 4])
-                .style(move |_| flat_surface(p.bg_tint_solid, 4.0.into())),
+                .width(Length::Fill)
+                .clip(true),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+
+            if child.has_changes {
+                r = r.push(leaf_dot(5.0, ochre));
+            }
+            r = r.push(
+                text(child.total_files.to_string())
+                    .size(9.8)
+                    .font(mono_font())
+                    .color(ink3),
             );
+
+            out.push(
+                button(r)
+                    .width(Length::Fill)
+                    .padding([4, 7])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink1,
+                        7.0.into(),
+                    ))
+                    .on_press(Message::GitToggleDir(dir_path.clone()))
+                    .into(),
+            );
+
+            if is_open {
+                collect_tree_rows(
+                    child,
+                    &dir_path,
+                    depth + 1,
+                    expanded,
+                    active_file,
+                    tab,
+                    changed_map,
+                    p,
+                    out,
+                );
+            }
         }
 
-        tree_col = tree_col.push(
-            button(r)
+        for (base_name, full_path) in &node.files {
+            if out.len() >= 260 {
+                return;
+            }
+            let active = tab == GitTab::Files && active_file == full_path;
+            let code_opt = changed_map.get(full_path.as_str()).copied();
+            let mut r = row![
+                space().width(Length::Fixed(indent + 12.0)),
+                material_file_icon(full_path, 14.5),
+                container(
+                    text(base_name.clone())
+                        .size(11.4)
+                        .font(if active { semibold_font() } else { mono_font() })
+                        .wrapping(text::Wrapping::None)
+                        .color(if active { ink1 } else { ink2 }),
+                )
                 .width(Length::Fill)
-                .padding([5, 8])
-                .style(flat_button(
-                    if active { p.brand_soft } else { Color::TRANSPARENT },
-                    p.bg_tint_hover,
-                    ink1,
-                    8.0.into(),
-                ))
-                .on_press(Message::GitSelectRepoFile(f.clone())),
-        );
+                .clip(true),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+
+            if let Some(code) = code_opt {
+                let c = if code.contains('D') {
+                    coral
+                } else if code.contains('?') || code.contains('A') {
+                    brand_deep
+                } else {
+                    ochre
+                };
+                r = r.push(
+                    container(
+                        text(code.trim().to_string())
+                            .size(9.5)
+                            .font(mono_font())
+                            .color(c),
+                    )
+                    .padding([1, 4])
+                    .style(move |_| flat_surface(p.bg_tint_solid, 4.0.into())),
+                );
+            }
+
+            out.push(
+                button(r)
+                    .width(Length::Fill)
+                    .padding([4, 7])
+                    .style(flat_button(
+                        if active { p.brand_soft } else { Color::TRANSPARENT },
+                        p.bg_tint_hover,
+                        ink1,
+                        7.0.into(),
+                    ))
+                    .on_press(Message::GitSelectRepoFile(full_path.clone()))
+                    .into(),
+            );
+        }
     }
+
+    collect_tree_rows(
+        &root_tree,
+        "",
+        0,
+        &app.git.expanded_dirs,
+        &app.git.active_file_path,
+        tab,
+        &changed_map,
+        p,
+        &mut tree_rows,
+    );
+    let tree_col = column(tree_rows).spacing(2);
 
     let left_tree = container(
         column![
@@ -224,7 +400,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .wrapping(text::Wrapping::None),
                     space::horizontal(),
                     container(
-                        text(app.git.repo_files.len().to_string())
+                        text(visible_file_count.to_string())
                             .size(11.0)
                             .font(mono_font())
                             .color(ink3),

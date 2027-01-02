@@ -536,35 +536,36 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     "write_file" => "修改目录",
                     _ => item.summary.as_str(),
                 };
-                let mut hrow = row![
+                let (badge_label, badge_bg, badge_fg, on_click) = if let Some(tid) = item.task_id.clone() {
+                    ("查看对话 ↗", p.brand_soft, brand_deep, Message::SelectTask(tid))
+                } else {
+                    let target_tab = match item.action.as_str() {
+                        "upload" | "download" | "read_file" | "write_file" => SshTab::Sftp,
+                        _ => SshTab::Terminal,
+                    };
+                    ("手动", p.bg_paper, ink3, Message::SelectSshTab(target_tab))
+                };
+                let hrow = row![
                     text(act_zh)
                         .size(11.0)
+                        .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(ink2),
                     space::horizontal(),
+                    container(
+                        text(badge_label)
+                            .size(9.8)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(badge_fg),
+                    )
+                    .padding([1, 5])
+                    .style(move |_| flat_surface(badge_bg, 5.0.into())),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center);
-                if let Some(tid) = item.task_id.clone() {
-                    hrow = hrow.push(
-                        button(
-                            text("会话↗")
-                                .size(10.0)
-                                .shaping(text::Shaping::Advanced)
-                                .color(brand_deep),
-                        )
-                        .padding([1, 5])
-                        .style(flat_button(
-                            p.brand_soft,
-                            p.bg_tint_hover,
-                            brand_deep,
-                            5.0.into(),
-                        ))
-                        .on_press(Message::SelectTask(tid)),
-                    );
-                }
                 hcol = hcol.push(
-                    container(
+                    button(
                         column![
                             hrow,
                             text(
@@ -577,11 +578,13 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             .wrapping(text::Wrapping::None)
                             .color(ink3),
                         ]
-                        .spacing(1),
+                        .spacing(2)
+                        .width(Length::Fill),
                     )
-                    .padding([4, 6])
+                    .padding([5, 7])
                     .width(Length::Fill)
-                    .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
+                    .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 6.0.into()))
+                    .on_press(on_click),
                 );
             }
             left_body = left_body.push(hcol);

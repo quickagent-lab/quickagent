@@ -100,20 +100,17 @@ pub fn configure_allocator() {
 }
 
 /// Collect the calling thread's free mimalloc pages and eligible shared arena pages.
+///
+/// Note: On Windows we intentionally rely on `mi_collect(true)` (with `PURGE_DECOMMITS = 1`)
+/// to return genuinely free mimalloc segments without calling `K32EmptyWorkingSet`. Emptying
+/// the entire process working set during interactive turns or session switches evicts live
+/// DX12/wgpu, font, and UI pages to standby and triggers 1–3s page-fault stutters.
 pub fn reclaim_memory() {
     collect(true);
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim is thread safe and only releases unused glibc pages.
     unsafe {
         libc::malloc_trim(0);
-    }
-    #[cfg(windows)]
-    // SAFETY: K32EmptyWorkingSet on the current process trims unused working-set
-    // pages back to the OS standby list without invalidating live allocations.
-    unsafe {
-        use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-        use windows_sys::Win32::System::Threading::GetCurrentProcess;
-        let _ = K32EmptyWorkingSet(GetCurrentProcess());
     }
 }
 

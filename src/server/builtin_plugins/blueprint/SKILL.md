@@ -17,6 +17,13 @@ Blueprint stores a cross-domain knowledge graph, not only code architecture. Use
 2. Read the namespace with `blueprint.read_module({ namespace })`. When the turn reports the module is available, call its relevant method with `new BP.<namespace>.<Class>().<method>()`. A module may be unavailable at runtime even when static search can find it. Do not call host tools at module top level; put live probes inside methods.
 3. Verify relevant anchors in live source before editing. Prefer stable `path#symbol` anchors over line numbers.
 
+## Reuse procedural JS as a living library
+
+Treat `.quickagent/blueprint/modules/**/*.js` (`BP.*`) as the workspace's reusable procedural JS codebase—not just static documentation:
+- **Reuse first**: before writing a new multi-step JS script (build/test, log/data extraction, SSH/DB ops, release verification), check loaded `BP.*` classes and call `new BP.<ns>.<Class>().<method>(...)`.
+- **Patch instead of rewriting**: when an existing procedure almost fits, adjust it with `blueprint.upsert_class_method` rather than duplicating logic in ad-hoc turn scripts.
+- **Abstract shared skeletons**: when multiple procedures share setup, parsing, or verification steps, extract a shared helper/base class and link it with `blueprint.set_class_relation`.
+
 ## Build and update
 
 - Use `blueprint.upsert_module({ namespace, code })` to create an executable JS module. Keep classes coarse-grained and use `static anchors`, `static rules`, and `static summary` for durable facts.

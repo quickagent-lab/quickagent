@@ -616,7 +616,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                     .shaping(text::Shaping::Advanced)
                     .color(ink1),
                 space::horizontal(),
-                text("9 模式")
+                text("6 模式")
                     .size(10.0)
                     .font(mono_font())
                     .color(ink3),
