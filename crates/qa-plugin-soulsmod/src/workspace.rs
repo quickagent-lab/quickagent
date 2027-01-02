@@ -1402,6 +1402,247 @@ impl SoulsModWorkspace {
                 }
                 Ok(serde_json::to_value(rep)?)
             }
+            "msb_place_asset" => {
+                let model_name = payload["model_name"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow!("请提供 model_name（例如 AEG099_901 或 AEG003_050）"))?
+                    .trim()
+                    .to_owned();
+                let part_name = payload["part_name"].as_str().filter(|s| !s.trim().is_empty());
+                let update_existing = payload["update_part_name"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty());
+                let entity_id = payload["entity_id"].as_u64().unwrap_or(0) as u32;
+
+                let parse_vec3 = |v: &Value, def: [f32; 3]| -> [f32; 3] {
+                    v.as_array()
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| {
+                            [
+                                a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+                                a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+                                a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+                            ]
+                        })
+                        .unwrap_or(def)
+                };
+
+                let (map_id, pos, rot, scale) = if let Some(sp) = payload["sidecar_path"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let sc = crate::msb_writer::load_map_sidecar(Path::new(sp))?;
+                    let s_pos = parse_vec3(&payload["studio3d_position"], [0.0, 0.0, 0.0]);
+                    let s_rot = parse_vec3(&payload["studio3d_rotation"], [0.0, 0.0, 0.0]);
+                    let s_scale = parse_vec3(&payload["studio3d_scale"], [1.0, 1.0, 1.0]);
+                    let rel_scale = payload["scale_relative_to_map"].as_bool().unwrap_or(false);
+                    let r = crate::msb_writer::studio3d_to_elden_ring_coords(
+                        &sc, s_pos, s_rot, s_scale, rel_scale,
+                    );
+                    (r.target_map_id, r.tile_local_position, r.rotation_deg, r.world_scale)
+                } else {
+                    let mid = payload["map_id"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| anyhow!("请提供 map_id 或 sidecar_path"))?
+                        .trim()
+                        .to_owned();
+                    (
+                        mid,
+                        parse_vec3(&payload["position"], [0.0, 0.0, 0.0]),
+                        parse_vec3(&payload["rotation"], [0.0, 0.0, 0.0]),
+                        parse_vec3(&payload["scale"], [1.0, 1.0, 1.0]),
+                    )
+                };
+
+                let (out_dir, tc) = {
+                    let g = self.inner.read().unwrap();
+                    let od = payload["output_dir"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| g.config.output_dir.as_deref().map(PathBuf::from))
+                        .ok_or_else(|| anyhow!("请先配置 output_dir 以写回修改后的 .msb.dcx"))?;
+                    (od, g.config.toolchain.clone())
+                };
+                let vfs = self.get_or_mount_vfs(
+                    payload["vanilla_dir"].as_str(),
+                    payload["mod_a_dir"].as_str(),
+                    Some(&clean_path_display(&out_dir)),
+                )?;
+                let rep = crate::msb_writer::place_asset_in_map_vfs(
+                    &vfs,
+                    &out_dir,
+                    &map_id,
+                    &model_name,
+                    part_name,
+                    update_existing,
+                    pos,
+                    rot,
+                    scale,
+                    entity_id,
+                    &tc,
+                )?;
+                {
+                    let mut g = self.inner.write().unwrap();
+                    g.log_activity(format!(
+                        "已向地图 {} {}资产 {}（{} @ [{:.1}, {:.1}, {:.1}]）→ {}",
+                        rep.map_id,
+                        if rep.mode == "updated" { "更新" } else { "放置" },
+                        rep.model_name,
+                        rep.part_name,
+                        rep.position[0],
+                        rep.position[1],
+                        rep.position[2],
+                        rep.written_msb_path
+                    ));
+                    g.revision += 1;
+                }
+                Ok(serde_json::to_value(rep)?)
+            }
+            "inject_custom_model" => {
+                let model_path_str = payload["model_path"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow!("请提供自定义模型路径 model_path（.glb 或 .obj）"))?;
+                let model_path = PathBuf::from(model_path_str);
+                let part_name = payload["part_name"].as_str().filter(|s| !s.trim().is_empty());
+                let entity_id = payload["entity_id"].as_u64().unwrap_or(0) as u32;
+                let attach_coll = payload["collision_template"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty());
+                let update_reg = payload["update_regulation"].as_bool().unwrap_or(true);
+                let bake_scale = payload["bake_scale_into_flver"].as_bool().unwrap_or(true);
+
+                let parse_vec3 = |v: &Value, def: [f32; 3]| -> [f32; 3] {
+                    v.as_array()
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| {
+                            [
+                                a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+                                a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+                                a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+                            ]
+                        })
+                        .unwrap_or(def)
+                };
+
+                let (map_id, pos, rot, scale) = if let Some(sp) = payload["sidecar_path"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let sc = crate::msb_writer::load_map_sidecar(Path::new(sp))?;
+                    let s_pos = parse_vec3(&payload["studio3d_position"], [0.0, 0.0, 0.0]);
+                    let s_rot = parse_vec3(&payload["studio3d_rotation"], [0.0, 0.0, 0.0]);
+                    let s_scale = parse_vec3(&payload["studio3d_scale"], [1.0, 1.0, 1.0]);
+                    let rel_scale = payload["scale_relative_to_map"].as_bool().unwrap_or(true);
+                    let r = crate::msb_writer::studio3d_to_elden_ring_coords(
+                        &sc, s_pos, s_rot, s_scale, rel_scale,
+                    );
+                    (r.target_map_id, r.tile_local_position, r.rotation_deg, r.world_scale)
+                } else {
+                    let mid = payload["map_id"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| anyhow!("请提供 map_id 或 sidecar_path"))?
+                        .trim()
+                        .to_owned();
+                    (
+                        mid,
+                        parse_vec3(&payload["position"], [0.0, 0.0, 0.0]),
+                        parse_vec3(&payload["rotation"], [0.0, 0.0, 0.0]),
+                        parse_vec3(&payload["scale"], [1.0, 1.0, 1.0]),
+                    )
+                };
+
+                let (out_dir, mod_a_opt, vanilla_opt, tc) = {
+                    let g = self.inner.read().unwrap();
+                    let od = payload["output_dir"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| g.config.output_dir.as_deref().map(PathBuf::from))
+                        .ok_or_else(|| anyhow!("请先配置 output_dir 以输出编译后的资产包与地图"))?;
+                    (
+                        od,
+                        g.config.mod_a_dir.clone(),
+                        g.config.vanilla_dir.clone(),
+                        g.config.toolchain.clone(),
+                    )
+                };
+
+                // Auto-pick a fresh free custom AEG099_9xx slot if asset_id wasn't explicitly specified
+                let asset_id = if let Some(aid) = payload["asset_id"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    aid.trim().to_owned()
+                } else {
+                    let aeg_dir = if out_dir.ends_with("mod") {
+                        out_dir.join("asset").join("aeg").join("aeg099")
+                    } else {
+                        out_dir.join("mod").join("asset").join("aeg").join("aeg099")
+                    };
+                    let mut chosen = "AEG099_901".to_owned();
+                    for n in 901u32..=999 {
+                        let cand = aeg_dir.join(format!("aeg099_{n:03}.geombnd.dcx"));
+                        if !cand.is_file() {
+                            chosen = format!("AEG099_{n:03}");
+                            break;
+                        }
+                    }
+                    chosen
+                };
+
+                let vfs = self.get_or_mount_vfs(
+                    payload["vanilla_dir"].as_str(),
+                    payload["mod_a_dir"].as_str(),
+                    Some(&clean_path_display(&out_dir)),
+                )?;
+                let mut fb_owned: Vec<PathBuf> = Vec::new();
+                if let Some(ma) = mod_a_opt {
+                    fb_owned.push(PathBuf::from(ma));
+                }
+                if let Some(vd) = vanilla_opt {
+                    fb_owned.push(PathBuf::from(vd));
+                }
+                let fb_refs: Vec<&Path> = fb_owned.iter().map(|p| p.as_path()).collect();
+
+                let rep = crate::flver_writer::inject_custom_model_into_map(
+                    &vfs,
+                    &model_path,
+                    &out_dir,
+                    &fb_refs,
+                    &map_id,
+                    &asset_id,
+                    part_name,
+                    pos,
+                    rot,
+                    scale,
+                    bake_scale,
+                    entity_id,
+                    attach_coll,
+                    update_reg,
+                    &tc,
+                )?;
+                {
+                    let mut g = self.inner.write().unwrap();
+                    g.log_activity(format!(
+                        "自定义模型已编译灌入法环 {}：{}（{} 面 · {} 贴图 · row {} · @ [{:.1}, {:.1}, {:.1}]）",
+                        rep.map_id,
+                        rep.asset_id,
+                        rep.triangle_count,
+                        rep.texture_count,
+                        rep.asset_param_row_id,
+                        rep.position[0],
+                        rep.position[1],
+                        rep.position[2],
+                    ));
+                    g.revision += 1;
+                }
+                Ok(serde_json::to_value(rep)?)
+            }
             other => Err(anyhow!("Unknown soulsmod action: {other}")),
         }
     }

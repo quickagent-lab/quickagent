@@ -973,6 +973,8 @@ pub struct MapStudio3dExportReport {
     pub companion_tile_merged: Option<String>,
     #[serde(default)]
     pub tiles_merged: Vec<String>,
+    #[serde(default)]
+    pub sidecar_path: Option<String>,
     pub scale_applied: f32,
     pub world_center_offset: [f32; 3],
     pub bbox_min: [f32; 3],
@@ -2179,6 +2181,26 @@ pub fn export_map_region_for_studio3d(
         out_max = [0.0; 3];
     }
 
+    // Save sidecar coordinate manifest beside the exported .glb/.obj for exact Studio3D -> Elden Ring write-back!
+    let tile_offsets: Vec<crate::msb_writer::MapTileOffset> = tiles_merged
+        .iter()
+        .zip(tile_centers_xz.iter())
+        .map(|(tid, &off)| crate::msb_writer::MapTileOffset {
+            map_id: tid.clone(),
+            offset_xz: off,
+        })
+        .collect();
+    let sidecar = crate::msb_writer::MapStudio3dSidecar {
+        center_map_id: map_id.to_owned(),
+        tiles: tile_offsets,
+        scale_applied,
+        world_center_offset,
+        fit_extent,
+    };
+    let sidecar_path = crate::msb_writer::save_map_sidecar(out_path, &sidecar)
+        .ok()
+        .map(|p| clean_path_display(&p));
+
     Ok(MapStudio3dExportReport {
         map_id: map_id.to_owned(),
         obj_path: clean_path_display(out_path),
@@ -2194,6 +2216,7 @@ pub fn export_map_region_for_studio3d(
         materials_count,
         companion_tile_merged,
         tiles_merged,
+        sidecar_path,
         scale_applied,
         world_center_offset,
         bbox_min: out_min,

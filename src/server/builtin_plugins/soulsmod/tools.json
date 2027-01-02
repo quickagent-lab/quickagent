@@ -236,6 +236,56 @@
     }
   },
   {
+    "name": "soulsmod__msb_place_asset",
+    "description": "Place a new vanilla/Convergence AEG asset into any Elden Ring .msb.dcx map (losslessly appending Model + Part with zero index drift) OR move/rotate/scale an existing part in-place. Supports direct 1:1 world coordinates (map_id + position) OR reverse-mapped Studio3D viewport coordinates (sidecar_path + studio3d_position).",
+    "inputSchema": {
+      "type": "object",
+      "required": ["model_name"],
+      "properties": {
+        "model_name": { "type": "string", "description": "AEG model ID such as AEG003_050 or AEG099_901" },
+        "map_id": { "type": "string", "description": "Target map ID such as m60_43_31_00 (optional if sidecar_path is supplied)" },
+        "part_name": { "type": "string", "description": "Optional unique part name (auto-generated if omitted)" },
+        "update_part_name": { "type": "string", "description": "If set, updates this existing part's transform in-place instead of appending a new part" },
+        "position": { "type": "array", "items": { "type": "number" } },
+        "rotation": { "type": "array", "items": { "type": "number" } },
+        "scale": { "type": "array", "items": { "type": "number" } },
+        "sidecar_path": { "type": "string", "description": "Optional .soulsmod_map.json sidecar from a Studio3D map export for automatic Studio3D -> Elden Ring coordinate conversion" },
+        "studio3d_position": { "type": "array", "items": { "type": "number" } },
+        "studio3d_rotation": { "type": "array", "items": { "type": "number" } },
+        "studio3d_scale": { "type": "array", "items": { "type": "number" } },
+        "scale_relative_to_map": { "type": "boolean" },
+        "entity_id": { "type": "integer" },
+        "output_dir": { "type": "string" }
+      }
+    }
+  },
+  {
+    "name": "soulsmod__inject_model_into_map",
+    "description": "One-click pure-Rust Custom 3D Model -> Elden Ring Native Asset compiler & map injector! Compiles any Studio3D .glb/.obj model + PBR texture into FLVER2 (v0x2001A) + TPF (DXT1 DDS) + BND4(Ext=4) .geombnd.dcx, registers its AssetEnvironmentGeometryParam row in regulation.bin, optionally attaches a static collision .geomhkxbnd.dcx template, and injects it into the target .msb.dcx at exact world or reverse-mapped Studio3D coordinates.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["model_path"],
+      "properties": {
+        "model_path": { "type": "string", "description": "Path to Studio3D exported .glb or .obj file" },
+        "asset_id": { "type": "string", "description": "Optional custom AEG ID like AEG099_901 (auto-assigns next free AEG099_9xx if omitted)" },
+        "map_id": { "type": "string", "description": "Target map ID such as m60_43_31_00 (optional if sidecar_path is supplied)" },
+        "part_name": { "type": "string" },
+        "position": { "type": "array", "items": { "type": "number" } },
+        "rotation": { "type": "array", "items": { "type": "number" } },
+        "scale": { "type": "array", "items": { "type": "number" } },
+        "sidecar_path": { "type": "string", "description": "Optional .soulsmod_map.json sidecar for automatic Studio3D -> Elden Ring coordinate & scale conversion" },
+        "studio3d_position": { "type": "array", "items": { "type": "number" } },
+        "studio3d_rotation": { "type": "array", "items": { "type": "number" } },
+        "studio3d_scale": { "type": "array", "items": { "type": "number" } },
+        "bake_scale_into_flver": { "type": "boolean", "description": "Bake world scale directly into FLVER2 vertices for exact frustum culling bbox (default true)" },
+        "collision_template": { "type": "string", "description": "Optional vanilla AEG ID (e.g. aeg099_001) whose static .geomhkxbnd.dcx collision template to attach" },
+        "update_regulation": { "type": "boolean", "description": "Auto-register row in AssetEnvironmentGeometryParam of output regulation.bin (default true)" },
+        "entity_id": { "type": "integer" },
+        "output_dir": { "type": "string" }
+      }
+    }
+  },
+  {
     "name": "soulsmod__load_map_into_studio3d",
     "description": "Stream an Elden Ring map (.msb.dcx + MapPiece FLVER2 meshes + GPU-instanced AEG buildings/trees + real PBR textures + HorseRideOverride cubes) directly from Zero-Unpack BHD5/BDT + Mod overlay into QuickAgent Studio3D without UXM unpacking. Set stitch_3x3=true (or neighbor_radius=1) on any overworld _00 tile (e.g. m60_43_31_00 Castle Morne) to seamlessly stitch the surrounding 3x3 region (768m x 768m) plus overlapping _01 parent tiles.",
     "inputSchema": {

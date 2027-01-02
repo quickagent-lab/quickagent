@@ -36,6 +36,8 @@ fn is_mutating_tool(name: &str) -> bool {
             | "soulsmod__generate_weapon_list_lua"
             | "soulsmod__build_pack"
             | "soulsmod__msb_batch_edit"
+            | "soulsmod__msb_place_asset"
+            | "soulsmod__inject_model_into_map"
             | "soulsmod__load_map_into_studio3d"
     )
 }
@@ -384,6 +386,34 @@ pub(crate) async fn execute_tool(
             }
             let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
             notify_ui("sync_state", true, json!({ "source": name }));
+            Ok(res)
+        }
+        "soulsmod__msb_place_asset" => {
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("msb_place_asset"));
+                for k in ["vanilla_dir", "mod_a_dir", "output_dir", "sidecar_path"] {
+                    if let Some(p) = resolve_opt(&root, &args, k) {
+                        obj.insert(k.into(), json!(p));
+                    }
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", false, json!({ "source": name }));
+            Ok(res)
+        }
+        "soulsmod__inject_model_into_map" => {
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("inject_custom_model"));
+                for k in ["model_path", "vanilla_dir", "mod_a_dir", "output_dir", "sidecar_path"] {
+                    if let Some(p) = resolve_opt(&root, &args, k) {
+                        obj.insert(k.into(), json!(p));
+                    }
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", false, json!({ "source": name }));
             Ok(res)
         }
         "soulsmod__load_map_into_studio3d" => {

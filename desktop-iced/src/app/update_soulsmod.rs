@@ -958,6 +958,11 @@ impl QuickAgentApp {
                                 },
                             ));
                             self.state.studio3d.scene.show_grid = false;
+                            let sidecar = v["sidecar_path"]
+                                .as_str()
+                                .map(ToOwned::to_owned)
+                                .unwrap_or_else(|| format!("{obj_path}.soulsmod_map.json"));
+                            self.state.studio3d.soulsmod_map_sidecar = Some(sidecar);
                             let state = &mut self.state.studio3d;
                             state.import_asset_request = state.import_asset_request.wrapping_add(1);
                             let request = state.import_asset_request;
@@ -1054,6 +1059,116 @@ impl QuickAgentApp {
             },
             |r| Message::SoulsMod(SoulsModMessage::ParamMutationDone(r)),
         )
+    }
+
+    pub(crate) fn handle_inject_selected_to_elden_ring(&mut self) -> Task<Message> {
+        let Some(sidecar) = self.state.studio3d.soulsmod_map_sidecar.clone() else {
+            let msg = "当前场景未关联法环地图，请先从「魂游 Mod 工坊 → 地图与 VFS」加载任意法环地图".to_owned();
+            self.state.studio3d.error = Some(msg.clone());
+            return self.notify_toast(msg, true);
+        };
+        let Some(sel_id) = self.state.studio3d.scene.selected_id else {
+            let msg = "请先在左侧新建或选中你要灌入法环地图的 3D 模型（如立方体/球体/自定义建模），再用拖拽箭头摆好位置后点击「灌入法环地图」".to_owned();
+            self.state.studio3d.notice = Some(msg.clone());
+            return self.notify_toast(msg, false);
+        };
+        let Some(node) = self.state.studio3d.scene.nodes.iter().find(|n| n.id == sel_id).cloned() else {
+            return Task::none();
+        };
+        let Some(client) = self.state.client.clone() else {
+            return Task::none();
+        };
+
+        // Export ONLY the selected node localized at origin (0,0,0), identity rotation/scale,
+        // so its world transform is accurately mapped via the Elden Ring sidecar!
+        let mut isolated = qa_3d_core::Scene3D::new(&node.name);
+        isolated.textures = self.state.studio3d.scene.textures.clone();
+        let mut local_node = node.clone();
+        local_node.parent_id = None;
+        local_node.instances.clear();
+        local_node.transform = qa_3d_core::Transform3D::default();
+        isolated.nodes.push(local_node);
+
+        let safe_name: String = node
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect();
+        let tmp_glb = std::env::temp_dir().join(format!(
+            "qa_studio3d_inject_{}_{}.glb",
+            if safe_name.is_empty() { "model" } else { &safe_name },
+            sel_id
+        ));
+        if let Err(err) = qa_3d_core::export_scene_glb(&isolated, &tmp_glb) {
+            let msg = format!("导出选中模型失败：{err:#}");
+            self.state.studio3d.error = Some(msg.clone());
+            return self.notify_toast(msg, true);
+        }
+
+        self.state.studio3d.soulsmod_injecting = true;
+        self.state.studio3d.error = None;
+        self.state.studio3d.notice = Some(format!(
+            "正在编译「{}」为法环原生 FLVER2 + TPF + geombnd.dcx 并写入地图…",
+            node.name
+        ));
+
+        let st_sm = &self.state.soulsmod_studio;
+        let payload = json!({
+            "action": "inject_custom_model",
+            "model_path": tmp_glb.to_string_lossy().replace('\\', "/"),
+            "sidecar_path": sidecar,
+            "studio3d_position": node.transform.position,
+            "studio3d_rotation": node.transform.rotation_deg,
+            "studio3d_scale": node.transform.scale,
+            "scale_relative_to_map": true,
+            "bake_scale_into_flver": true,
+            "collision_template": "aeg099_001",
+            "update_regulation": true,
+            "vanilla_dir": st_sm.vanilla_dir,
+            "mod_a_dir": st_sm.mod_a_dir,
+            "output_dir": st_sm.output_dir,
+        });
+
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    client.soulsmod_action(payload).map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            |r| Message::Studio3D(Studio3DMessage::InjectSelectedToEldenRingDone(r)),
+        )
+    }
+
+    pub(crate) fn handle_inject_selected_to_elden_ring_done(
+        &mut self,
+        res: Result<Value, String>,
+    ) -> Task<Message> {
+        self.state.studio3d.soulsmod_injecting = false;
+        match res {
+            Ok(v) => {
+                let aid = v["asset_id"].as_str().unwrap_or("AEG099_901");
+                let mid = v["map_id"].as_str().unwrap_or("");
+                let tris = v["triangle_count"].as_u64().unwrap_or(0);
+                let pos = v["position"].as_array();
+                let px = pos.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let py = pos.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let pz = pos.and_then(|a| a.get(2)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let msg = format!(
+                    "已灌入法环 {mid} ✓（{aid} · {tris} 面 · 世界坐标 [{px:.1}, {py:.1}, {pz:.1}] · 已生成 geombnd.dcx / regulation.bin / msb.dcx）"
+                );
+                self.state.studio3d.error = None;
+                self.state.studio3d.notice = Some(msg.clone());
+                self.state.soulsmod_studio.status_text = msg.clone();
+                self.notify_toast(msg, false)
+            }
+            Err(e) => {
+                let msg = format!("灌入法环地图失败：{e}");
+                self.state.studio3d.error = Some(msg.clone());
+                self.notify_toast(msg, true)
+            }
+        }
     }
 }
 

@@ -14,8 +14,10 @@ use std::path::Path;
 use iced::Task;
 use qa_3d_core::{
     Edit, Transform3D, default_cube_scene, export_scene_glb, export_scene_obj_mtl,
-    import_glb_scene_assets, import_obj_meshes,
+    import_obj_meshes,
 };
+#[cfg(test)]
+use qa_3d_core::import_glb_scene_assets;
 use qa_3d_renderer::{ExportRenderOptions, Offscreen3DRenderer, render_scene_offscreen_rgba};
 
 use crate::QuickAgentApp;
@@ -761,7 +763,12 @@ impl QuickAgentApp {
                                 let aspect = self.state.studio3d.viewport_aspect;
                                 self.state.studio3d.navigation_camera().frame_bounds(imported_bounds, aspect);
                             }
-                            self.state.studio3d.current_file_path = Some(clean.replace('\\', "/"));
+                            let clean_slash = clean.replace('\\', "/");
+                            self.state.studio3d.current_file_path = Some(clean_slash.clone());
+                            let candidate_sidecar = format!("{clean_slash}.soulsmod_map.json");
+                            if std::path::Path::new(&candidate_sidecar).is_file() {
+                                self.state.studio3d.soulsmod_map_sidecar = Some(candidate_sidecar);
+                            }
                             let msg = if anim_kfs > 0 {
                                 format!("成功导入 {count} 个 3D 网格（{tex_count} 张贴图，{anim_kfs} 个动画关键帧）")
                             } else if tex_count > 0 {
@@ -1208,6 +1215,12 @@ impl QuickAgentApp {
                         st.error = Some(format!("拉取建模工厂场景失败：{err}"));
                     }
                 }
+            }
+            Studio3DMessage::InjectSelectedToEldenRing => {
+                return self.handle_inject_selected_to_elden_ring();
+            }
+            Studio3DMessage::InjectSelectedToEldenRingDone(res) => {
+                return self.handle_inject_selected_to_elden_ring_done(res);
             }
             other => {
                 if let Some(p1_task) = self.handle_p1_studio3d(other) {

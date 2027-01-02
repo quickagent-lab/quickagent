@@ -23,6 +23,8 @@
     "soulsmod__vfs_status",
     "soulsmod__msb_inspect",
     "soulsmod__msb_batch_edit",
+    "soulsmod__msb_place_asset",
+    "soulsmod__inject_model_into_map",
     "soulsmod__load_map_into_studio3d"
   ]
 }

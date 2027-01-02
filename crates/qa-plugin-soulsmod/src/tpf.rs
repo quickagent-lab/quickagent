@@ -865,54 +865,94 @@ pub fn fetch_albedo_texture_for_glb(
     max_dim: u32,
     tc: &ExternalToolchain,
 ) -> Option<EncodedGlbTexture> {
-    let (grp, base_file) = extract_aet_group(albedo_stem)?;
-    let candidates = [
-        format!("asset/aet/{grp}/{base_file}_l.tpf.dcx"),
-        format!("asset/aet/{grp}/{base_file}.tpf.dcx"),
-    ];
-
     let mut best_decoded: Option<DecodedTexture> = None;
-    for vp in &candidates {
-        let Ok((raw, _)) = vfs.read_file(vp) else {
-            continue;
-        };
-        let Ok((dec, _)) = (if is_dcx(&raw) {
-            decompress_dcx(&raw, tc)
-        } else {
-            Ok((raw, crate::dcx::DcxCodec::Dflt))
-        }) else {
-            continue;
-        };
-        let Ok(entries) = parse_tpf(&dec) else {
-            continue;
-        };
-        // Pick the exact albedo `_a` / `_a_l` entry (avoid `_n` normal, `_r` roughness, `_1m` mask!)
-        let chosen = entries
-            .iter()
-            .find(|e| {
-                let n = e.name.to_ascii_lowercase();
-                n.ends_with("_a") || n.ends_with("_a_l") || n.contains("_a_")
-            })
-            .or_else(|| {
-                entries.iter().find(|e| {
+    let stem_low = albedo_stem.to_ascii_lowercase();
+
+    // Support custom/local AEG textures packed inside `asset/aeg/{grp}/{aeg}.geombnd.dcx`!
+    if stem_low.starts_with("aeg") {
+        let mut sp = stem_low.split('_');
+        if let (Some(grp), Some(sub)) = (sp.next(), sp.next()) {
+            let aeg = format!("{grp}_{sub}");
+            let geo_vp = format!("asset/aeg/{grp}/{aeg}.geombnd.dcx");
+            if let Ok((raw, _)) = vfs.read_file(&geo_vp) {
+                let dec = if is_dcx(&raw) {
+                    decompress_dcx(&raw, tc).ok().map(|(d, _)| d)
+                } else {
+                    Some(raw)
+                };
+                if let Some(bnd_bytes) = dec {
+                    if let Ok(bnd) = Bnd4Archive::parse(&bnd_bytes) {
+                        for f in &bnd.files {
+                            if f.name.to_ascii_lowercase().ends_with(".tpf") || f.data.starts_with(b"TPF\0") {
+                                if let Ok(entries) = parse_tpf(&f.data) {
+                                    let chosen = entries
+                                        .iter()
+                                        .find(|e| e.name.to_ascii_lowercase() == stem_low)
+                                        .or_else(|| entries.first());
+                                    if let Some(entry) = chosen {
+                                        if let Ok(tex) = decode_dds_to_rgba(&entry.dds_bytes, max_dim) {
+                                            best_decoded = Some(tex);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if best_decoded.is_none() {
+        let (grp, base_file) = extract_aet_group(albedo_stem)?;
+        let candidates = [
+            format!("asset/aet/{grp}/{base_file}_l.tpf.dcx"),
+            format!("asset/aet/{grp}/{base_file}.tpf.dcx"),
+        ];
+
+        for vp in &candidates {
+            let Ok((raw, _)) = vfs.read_file(vp) else {
+                continue;
+            };
+            let Ok((dec, _)) = (if is_dcx(&raw) {
+                decompress_dcx(&raw, tc)
+            } else {
+                Ok((raw, crate::dcx::DcxCodec::Dflt))
+            }) else {
+                continue;
+            };
+            let Ok(entries) = parse_tpf(&dec) else {
+                continue;
+            };
+            // Pick the exact albedo `_a` / `_a_l` entry (avoid `_n` normal, `_r` roughness, `_1m` mask!)
+            let chosen = entries
+                .iter()
+                .find(|e| {
                     let n = e.name.to_ascii_lowercase();
-                    !n.ends_with("_n")
-                        && !n.ends_with("_n_l")
-                        && !n.ends_with("_r")
-                        && !n.ends_with("_r_l")
-                        && !n.contains("_1m")
-                        && !n.contains("_3m")
+                    n.ends_with("_a") || n.ends_with("_a_l") || n.contains("_a_")
                 })
-            })
-            .or_else(|| entries.first());
-        let Some(entry) = chosen else {
-            continue;
-        };
-        if let Ok(tex) = decode_dds_to_rgba(&entry.dds_bytes, max_dim) {
-            let good_res = tex.width >= 32 && tex.height >= 32;
-            best_decoded = Some(tex);
-            if good_res {
-                break;
+                .or_else(|| {
+                    entries.iter().find(|e| {
+                        let n = e.name.to_ascii_lowercase();
+                        !n.ends_with("_n")
+                            && !n.ends_with("_n_l")
+                            && !n.ends_with("_r")
+                            && !n.ends_with("_r_l")
+                            && !n.contains("_1m")
+                            && !n.contains("_3m")
+                    })
+                })
+                .or_else(|| entries.first());
+            let Some(entry) = chosen else {
+                continue;
+            };
+            if let Ok(tex) = decode_dds_to_rgba(&entry.dds_bytes, max_dim) {
+                let good_res = tex.width >= 32 && tex.height >= 32;
+                best_decoded = Some(tex);
+                if good_res {
+                    break;
+                }
             }
         }
     }

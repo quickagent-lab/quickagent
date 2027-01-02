@@ -9,8 +9,10 @@ pub mod bnd4;
 pub mod dcx;
 pub mod diagnose;
 pub mod flver;
+pub mod flver_writer;
 pub mod hks_audit;
 pub mod msb;
+pub mod msb_writer;
 pub mod pipeline;
 pub mod regulation;
 pub mod routes;
@@ -888,5 +890,170 @@ end"#;
             rep.scale_applied
         );
         let _ = std::fs::remove_file(&out_glb);
+    }
+
+    #[test]
+    fn flver2_tpf_compile_and_sidecar_coord_roundtrip_offline() {
+        // 1. Verify Studio3D <-> Elden Ring 3x3 reverse coordinate mapping
+        let sidecar = msb_writer::MapStudio3dSidecar {
+            center_map_id: "m60_43_31_00".into(),
+            tiles: vec![
+                msb_writer::MapTileOffset { map_id: "m60_43_31_00".into(), offset_xz: [0.0, 0.0] },
+                msb_writer::MapTileOffset { map_id: "m60_43_30_00".into(), offset_xz: [0.0, -256.0] },
+                msb_writer::MapTileOffset { map_id: "m60_43_32_00".into(), offset_xz: [0.0, 256.0] },
+            ],
+            scale_applied: 0.03,
+            world_center_offset: [12.0, -40.0, 8.0],
+            fit_extent: 24.0,
+        };
+        let s3d = msb_writer::elden_ring_to_studio3d_coords(&sidecar, "m60_43_32_00", [15.5, 22.0, -30.25]);
+        let resolved = msb_writer::studio3d_to_elden_ring_coords(
+            &sidecar,
+            s3d,
+            [0.0, 45.0, 0.0],
+            [0.06, 0.06, 0.06],
+            true,
+        );
+        assert_eq!(resolved.target_map_id, "m60_43_32_00");
+        assert!((resolved.tile_local_position[0] - 15.5).abs() < 1e-3);
+        assert!((resolved.tile_local_position[1] - 22.0).abs() < 1e-3);
+        assert!((resolved.tile_local_position[2] - (-30.25)).abs() < 1e-3);
+        assert!((resolved.world_scale[0] - 2.0).abs() < 1e-3);
+
+        // 2. Verify pure-Rust FLVER2 (v0x2001A) + DXT1 DDS + TPF\0 compile & parse roundtrip
+        let mut rgba = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64u8 {
+            for x in 0..64u8 {
+                rgba.extend_from_slice(&[235u8.saturating_sub(x / 2), 180u8.saturating_sub(y / 2), 48, 255]);
+            }
+        }
+        let prim = flver_writer::CustomMeshPrimitive {
+            name: "golden_obelisk".into(),
+            positions: vec![
+                [-1.0, 0.0, -1.0],
+                [1.0, 0.0, -1.0],
+                [1.0, 0.0, 1.0],
+                [-1.0, 0.0, 1.0],
+                [0.0, 4.0, 0.0],
+            ],
+            normals: Vec::new(),
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]],
+            triangles: vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [0, 2, 1], [0, 3, 2]],
+            base_color: [0.95, 0.72, 0.22, 1.0],
+            albedo_rgba: Some((64, 64, rgba)),
+        };
+        let (flver_bytes, tpf_bytes, bmin, bmax, vcnt, tcnt) =
+            flver_writer::compile_primitives_to_flver2_and_tpf("aeg099_901", &[prim], [2.5, 2.5, 2.5])
+                .expect("compile FLVER2 + TPF");
+        assert_eq!(vcnt, 5);
+        assert_eq!(tcnt, 6);
+        assert!((bmin[0] - (-2.5)).abs() < 1e-4 && (bmax[1] - 10.0).abs() < 1e-4);
+
+        // Round-trip parse our compiled FLVER2!
+        let parsed = flver::Flver2SceneMesh::parse(&flver_bytes).expect("parse compiled FLVER2");
+        assert_eq!(parsed.version, 0x2001A);
+        assert_eq!(parsed.submeshes.len(), 1);
+        assert_eq!(parsed.submeshes[0].positions.len(), 5);
+        assert_eq!(parsed.submeshes[0].triangles.len(), 6);
+        assert_eq!(parsed.submeshes[0].mtd_path, "C[AMSN].matxml");
+        assert!(parsed.submeshes[0].albedo_tex_hint.as_deref().unwrap_or("").contains("aeg099_901_a"));
+
+        // Round-trip parse our compiled TPF + DXT1 DDS!
+        let tpf_entries = tpf::parse_tpf(&tpf_bytes).expect("parse compiled TPF");
+        assert_eq!(tpf_entries.len(), 1);
+        assert_eq!(tpf_entries[0].name, "aeg099_901_a");
+        let dec = tpf::decode_dds_to_rgba(&tpf_entries[0].dds_bytes, 256).expect("decode compiled DXT1");
+        assert_eq!((dec.width, dec.height), (64, 64));
+        assert!(dec.rgba[0] > 180 && dec.rgba[1] > 120, "expected golden pixel albedo, got {:?}", &dec.rgba[0..4]);
+    }
+
+    #[test]
+    fn end_to_end_inject_custom_model_into_castle_morne_when_present() {
+        let game_dir = std::path::Path::new(r"E:\SteamLibrary\steamapps\common\ELDEN RING\Game");
+        if !game_dir.join("eldenring.exe").is_file() || !game_dir.join("Data0.bhd").is_file() {
+            return;
+        }
+        let mod_a = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER");
+        let vfs = bhd5::EldenVfs::mount(game_dir, mod_a.is_dir().then_some(mod_a), None).unwrap();
+        let tc = dcx::discover_toolchain(&[game_dir.to_path_buf()]);
+
+        let tmp = std::env::temp_dir().join("qa_test_inject_custom_aeg999");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // Create a real custom 3D obelisk .obj (like one built in Studio3D)
+        let obj_path = tmp.join("frenzied_sunflower_statue.obj");
+        std::fs::write(
+            &obj_path,
+            "v -1.5 0.0 -1.5\nv 1.5 0.0 -1.5\nv 1.5 0.0 1.5\nv -1.5 0.0 1.5\nv 0.0 8.0 0.0\n\
+             vt 0.0 0.0\nvt 1.0 0.0\nvt 1.0 1.0\nvt 0.0 1.0\nvt 0.5 0.5\n\
+             f 1/1 2/2 5/5\nf 2/2 3/3 5/5\nf 3/3 4/4 5/5\nf 4/4 1/1 5/5\nf 1/1 3/3 2/2\nf 1/1 4/4 3/3\n",
+        )
+        .unwrap();
+
+        let (orig_bytes, _) = vfs.read_file("map/mapstudio/m60_43_31_00.msb.dcx").unwrap();
+        let orig_doc = msb::MsbeDocument::from_dcx_bytes(&orig_bytes, &tc).unwrap();
+        let orig_parts = orig_doc.parts.len();
+        let orig_models = orig_doc.models.len();
+        let orig_regions = orig_doc.regions.len();
+
+        let fallbacks: Vec<&std::path::Path> = if mod_a.is_dir() { vec![mod_a, game_dir] } else { vec![game_dir] };
+        let rep = flver_writer::inject_custom_model_into_map(
+            &vfs,
+            &obj_path,
+            &tmp,
+            &fallbacks,
+            "m60_43_31_00",
+            "AEG099_901",
+            Some("AEG099_901_Studio3D_001"),
+            [12.5, 48.0, -18.25],
+            [0.0, 35.0, 0.0],
+            [1.0, 1.0, 1.0],
+            true,
+            0,
+            Some("aeg099_001"),
+            true,
+            &tc,
+        )
+        .expect("inject custom Studio3D model into Castle Morne");
+
+        println!(
+            "CUSTOM MODEL INJECTED: asset={} row={} geombnd={} ({}B) reg_updated={} msb={}",
+            rep.asset_id, rep.asset_param_row_id, rep.geombnd_path, rep.geombnd_bytes, rep.regulation_updated, rep.written_msb_path
+        );
+        assert_eq!(rep.asset_id, "AEG099_901");
+        assert_eq!(rep.asset_param_row_id, 99901);
+        assert!(std::path::Path::new(&rep.geombnd_path).is_file());
+        assert!(std::path::Path::new(&rep.written_msb_path).is_file());
+        assert!(rep.regulation_updated, "expected AssetEnvironmentGeometryParam row 99901 added");
+
+        // Re-mount VFS with our output mod dir on top and verify lossless round-trip!
+        let vfs2 = bhd5::EldenVfs::mount(game_dir, mod_a.is_dir().then_some(mod_a), Some(&tmp)).unwrap();
+        let (new_msb_bytes, _) = vfs2.read_file("map/mapstudio/m60_43_31_00.msb.dcx").unwrap();
+        let new_doc = msb::MsbeDocument::from_dcx_bytes(&new_msb_bytes, &tc).unwrap();
+        assert_eq!(new_doc.regions.len(), orig_regions, "all original regions must stay intact");
+        assert_eq!(new_doc.models.len(), orig_models + 1, "1 new AEG099_901 model appended");
+        assert_eq!(new_doc.parts.len(), orig_parts + 1, "1 new AEG099_901 part appended");
+        let added = new_doc.parts.last().unwrap();
+        assert_eq!(added.name, "AEG099_901_Studio3D_001");
+        assert_eq!(added.model_name.as_deref(), Some("AEG099_901"));
+        assert!((added.position[0] - 12.5).abs() < 1e-3);
+        assert!((added.position[1] - 48.0).abs() < 1e-3);
+        assert!((added.position[2] - (-18.25)).abs() < 1e-3);
+
+        // Verify the injected geombnd.dcx streams back out of VFS cleanly!
+        let (geo_bytes, _) = vfs2.read_file("asset/aeg/aeg099/aeg099_901.geombnd.dcx").unwrap();
+        let (bnd_raw, _) = dcx::decompress_dcx(&geo_bytes, &tc).unwrap();
+        let bnd = bnd4::Bnd4Archive::parse(&bnd_raw).unwrap();
+        assert_eq!(bnd.files.len(), 2);
+        let flver_back = flver::Flver2SceneMesh::parse(&bnd.files[0].data).unwrap();
+        assert_eq!(flver_back.submeshes[0].triangles.len(), 6);
+
+        // Verify regulation.bin contains our registered AssetEnvironmentGeometryParam row 99901!
+        let reg_path = std::path::Path::new(rep.regulation_path.as_deref().unwrap());
+        let reg = regulation::RegulationFile::load(reg_path, &tc).unwrap();
+        assert!(reg.tables["AssetEnvironmentGeometryParam"].rows.contains_key(&99901));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

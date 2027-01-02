@@ -194,6 +194,10 @@ pub struct Studio3DState {
     pub timeline_expanded: bool,
     pub action_seq: u64,
     pub action_polling: bool,
+    /// When an Elden Ring map is loaded into Studio3D, stores its `.soulsmod_map.json` sidecar path
+    /// so any newly modeled/placed object can be one-click compiled & injected back into Elden Ring!
+    pub soulsmod_map_sidecar: Option<String>,
+    pub soulsmod_injecting: bool,
 }
 
 impl Default for Studio3DState {
@@ -285,6 +289,8 @@ impl Default for Studio3DState {
             timeline_expanded: false,
             action_seq: 0,
             action_polling: false,
+            soulsmod_map_sidecar: None,
+            soulsmod_injecting: false,
         };
         st.project.clean = Some(st.clean_stamp());
         st
@@ -821,6 +827,10 @@ pub enum Studio3DMessage {
         expected_edit_revision: u64,
         result: Result<serde_json::Value, String>,
     },
+    /// Compile the currently selected Studio3D node(s) into Elden Ring FLVER2+TPF+geombnd.dcx
+    /// and inject them into the active Elden Ring map `.msb.dcx` at exact reverse-mapped coordinates!
+    InjectSelectedToEldenRing,
+    InjectSelectedToEldenRingDone(Result<serde_json::Value, String>),
 }
 
 #[cfg(test)]
