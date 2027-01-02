@@ -1179,7 +1179,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "mime_guess",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1)",
  "qa-agent-vm",
  "qa-code-index",
  "qa-hermitcrab",
@@ -6229,23 +6229,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "qa-3d-core"
+version = "0.1.0"
+source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1#0656ca8e0a5085960652f934ac33d227a58f4860"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "draco-core",
+ "glam",
+ "half",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "qa-3d-iced"
 version = "0.2.0"
-source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.0#1d1727c7e7e38246a74d9ead5de5775f8252b542"
+source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1#0656ca8e0a5085960652f934ac33d227a58f4860"
 dependencies = [
  "iced",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1)",
 ]
 
 [[package]]
 name = "qa-3d-renderer"
 version = "0.1.0"
-source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.0#1d1727c7e7e38246a74d9ead5de5775f8252b542"
+source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1#0656ca8e0a5085960652f934ac33d227a58f4860"
 dependencies = [
  "anyhow",
  "bytemuck",
  "glam",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1)",
  "wgpu",
 ]
 
@@ -6397,7 +6412,7 @@ dependencies = [
  "iced",
  "iced_highlighter",
  "iced_runtime",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1)",
  "qa-3d-iced",
  "qa-3d-renderer",
  "qa-iced-core",
@@ -6423,7 +6438,7 @@ dependencies = [
  "iced",
  "image",
  "png 0.17.16",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1)",
  "qa-editor-core",
  "qa-iced-core",
  "qa-iced-kernel",
@@ -6488,7 +6503,7 @@ dependencies = [
  "dicom-object",
  "dicom-pixeldata",
  "image",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.0)",
  "rayon",
  "serde",
  "serde_json",
@@ -6706,7 +6721,7 @@ dependencies = [
  "libloading",
  "mimalloc",
  "png 0.17.16",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1)",
  "qa-3d-renderer",
  "qa-editor-core",
  "qa-iced-core",

@@ -1078,6 +1078,61 @@ fn transform_normal(n: [f32; 3], rot_deg: [f32; 3]) -> [f32; 3] {
     }
 }
 
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// Convert FromSoftware Y -> Z -> X Euler degrees to unit glTF quaternion `[x, y, z, w]`.
+pub(crate) fn fromsoft_euler_to_quat(rot_deg: [f32; 3]) -> [f32; 4] {
+    let (hx, hy, hz) = (
+        rot_deg[0].to_radians() * 0.5,
+        rot_deg[1].to_radians() * 0.5,
+        rot_deg[2].to_radians() * 0.5,
+    );
+    let qx = [hx.sin(), 0.0, 0.0, hx.cos()];
+    let qz = [0.0, 0.0, hz.sin(), hz.cos()];
+    let qy = [0.0, hy.sin(), 0.0, hy.cos()];
+    let q = quat_mul(quat_mul(qy, qz), qx);
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if len > 1e-6 && len.is_finite() {
+        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+#[derive(Clone, Debug)]
+struct InstancedSubmesh {
+    mat_key: String,
+    mat_name: String,
+    shader: String,
+    albedo_stem: Option<String>,
+    base_color: [f32; 4],
+    metallic: f32,
+    roughness: f32,
+    alpha_masked: bool,
+    double_sided: bool,
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+struct InstancedModel {
+    model_name: String,
+    submeshes: Vec<InstancedSubmesh>,
+    /// Local bounding box of this model (used for fast world AABB estimation across all instances).
+    local_min: [f32; 3],
+    local_max: [f32; 3],
+    /// `(pos, rot_deg, scale)` in map world space.
+    placements: Vec<([f32; 3], [f32; 3], [f32; 3])>,
+}
+
 #[derive(Default)]
 struct MaterialBucket {
     name: String,
@@ -1256,9 +1311,16 @@ pub fn export_map_scene_for_studio3d(
         .par_iter()
         .filter_map(|mname| {
             let vpath = asset_vfs_path(mname)?;
-            // Use LOD2 (fallback LOD1 -> LOD0) on AEG architecture so 1,000+ castle walls, cliffs,
-            // courtyards & trees load together without hitting triangle caps!
-            let lod = if is_vegetation_aeg(mname) { 0 } else { 2 };
+            // With GPU Hardware Instancing, each unique model is uploaded ONCE to VRAM!
+            // Use LOD1 for landmarks (<= 4 copies) and LOD2 for heavily repeated rocks/walls/props.
+            let cnt = asset_model_counts.get(mname).copied().unwrap_or(1);
+            let lod = if is_vegetation_aeg(mname) {
+                0
+            } else if cnt <= 4 {
+                1
+            } else {
+                2
+            };
             let mesh = load_flver_scene_from_vfs(vfs, &vpath, lod, tc)?;
             let diag = mesh.bbox_diagonal();
             Some((mname.clone(), (mesh, diag)))
@@ -1491,9 +1553,10 @@ pub fn export_map_scene_for_studio3d(
     }
 
     // Group 2: Architectural AEG + SpeedTree Trees (primary tile + parent _01 fortress companion!)
+    // For `.glb`: emit via Khronos `EXT_mesh_gpu_instancing` (100% ZERO-DROP full map objects —
+    // every single wall, watchtower, cliff boulder, arch, prop & tree rendered in 1 hardware draw call per unique model!).
     let mut asset_instances_loaded = 0usize;
-    let max_arch_tris = 1_050_000usize;
-    let max_veg_tris = 180_000usize;
+    let mut instanced_models: Vec<InstancedModel> = Vec::new();
 
     if max_assets > 0 {
         // Deduplicate companion _01 parts that already exist at the same position in primary _00
@@ -1513,95 +1576,163 @@ pub fn export_map_scene_for_studio3d(
             })
             .collect();
 
-        let mut arch_ranked: Vec<(&MsbePart, f32)> = Vec::new();
-        let mut veg_ranked: Vec<(&MsbePart, f32)> = Vec::new();
-
-        for p in primary_aegs.into_iter().chain(dedup_companion.into_iter()) {
-            let Some(mn) = p.model_name.as_ref() else {
-                continue;
-            };
-            // Skip distant skybox/vfx/placeholder dummy placements far outside map vertical bounds
-            if p.position[1].abs() > 350.0 || p.position[0].abs() > 450.0 || p.position[2].abs() > 450.0 {
-                continue;
-            }
-            let Some((mesh, diag)) = asset_meshes.get(mn) else {
-                continue;
-            };
-            if *diag <= 0.15 || !diag.is_finite() || *diag > 350.0 {
-                continue;
-            }
-            let max_s = p.scale[0]
-                .abs()
-                .max(p.scale[1].abs())
-                .max(p.scale[2].abs())
-                .clamp(0.1, 15.0);
-            let world_diag = *diag * max_s;
-            if world_diag > 380.0 {
-                continue;
-            }
-            if is_vegetation_aeg(mn) {
-                veg_ranked.push((p, world_diag));
-            } else {
-                // Rank by visual footprint efficiency so all walls/cliffs/towers/arches load
-                // before any single ultra-dense 50k-tri prop burns the budget!
-                let tris = mesh.total_triangles().max(100) as f32;
-                let eff_score = world_diag / (tris / 2000.0).max(1.0).powf(0.35);
-                arch_ranked.push((p, eff_score));
-            }
-        }
-        arch_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        veg_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-        // Dedicated budget 1: Castle architecture, cliffs, walls, towers, bridges
-        let veg_reserve = (max_assets / 6).clamp(40, 120).min(veg_ranked.len());
-        let arch_limit = max_assets.saturating_sub(veg_reserve);
-        let mut arch_loaded = 0usize;
-        let mut arch_tris = 0usize;
-        let mut per_heavy_model_count: HashMap<String, usize> = HashMap::new();
-        for (part, _score) in arch_ranked {
-            if arch_loaded >= arch_limit {
-                break;
-            }
-            let Some(ref mn) = part.model_name else { continue };
-            let Some((mesh, _)) = asset_meshes.get(mn) else { continue };
-            let mtris = mesh.total_triangles();
-            // Prevent one ultra-dense non-LOD model (>15k tris) from consuming 400k+ tris across dozens of copies
-            if mtris > 15_000 {
-                let c = per_heavy_model_count.entry(mn.clone()).or_insert(0);
-                if *c >= 12 {
+        if is_glb {
+            // Group ALL valid placements by unique AEG model name — ZERO triangle cap dropping!
+            let mut by_model: BTreeMap<String, Vec<([f32; 3], [f32; 3], [f32; 3])>> = BTreeMap::new();
+            let mut accepted = 0usize;
+            for p in primary_aegs.into_iter().chain(dedup_companion.into_iter()) {
+                if accepted >= max_assets {
+                    break;
+                }
+                let Some(mn) = p.model_name.as_ref() else { continue };
+                if p.position[1].abs() > 350.0 || p.position[0].abs() > 450.0 || p.position[2].abs() > 450.0 {
                     continue;
                 }
-                *c += 1;
+                let Some((_, diag)) = asset_meshes.get(mn) else { continue };
+                if *diag <= 0.12 || !diag.is_finite() || *diag > 350.0 {
+                    continue;
+                }
+                let max_s = p.scale[0]
+                    .abs()
+                    .max(p.scale[1].abs())
+                    .max(p.scale[2].abs())
+                    .clamp(0.05, 15.0);
+                if *diag * max_s > 380.0 {
+                    continue;
+                }
+                by_model
+                    .entry(mn.clone())
+                    .or_default()
+                    .push((p.position, p.rotation, p.scale));
+                accepted += 1;
             }
-            if arch_tris + mtris > max_arch_tris && arch_loaded >= 80 {
-                continue;
-            }
-            append_flver_instance(mesh, part, mn, false);
-            arch_tris += mtris;
-            arch_loaded += 1;
-            asset_instances_loaded += 1;
-        }
 
-        // Dedicated budget 2: SpeedTree trees, cypresses, bushes & foliage (guaranteed!)
-        let mut veg_loaded = 0usize;
-        let mut veg_tris = 0usize;
-        for (part, _score) in veg_ranked {
-            if veg_loaded >= veg_reserve && asset_instances_loaded >= max_assets {
-                break;
+            for (mn, placements) in by_model {
+                let Some((mesh, _)) = asset_meshes.get(&mn) else { continue };
+                let is_veg = is_vegetation_aeg(&mn);
+                let mut local_min = [f32::INFINITY; 3];
+                let mut local_max = [f32::NEG_INFINITY; 3];
+                let mut sms = Vec::new();
+                for sm in &mesh.submeshes {
+                    let mat_stem = if !sm.mtd_path.trim().is_empty() {
+                        normalize_material_stem(&sm.mtd_path)
+                    } else {
+                        normalize_material_stem(&sm.material_name)
+                    };
+                    let mb = matbin_lib.and_then(|lib| {
+                        lib.lookup(&sm.mtd_path)
+                            .or_else(|| lib.lookup(&sm.material_name))
+                    });
+                    let albedo_stem = sm
+                        .albedo_tex_hint
+                        .as_deref()
+                        .map(normalize_material_stem)
+                        .filter(|s| !s.is_empty() && !s.contains("systex") && !s.contains("dummy"))
+                        .or_else(|| mb.and_then(|m| m.albedo_tex_stem.clone()));
+                    let uv_scale = mb.map(|m| m.uv_scale).unwrap_or([1.0, 1.0]);
+                    let shader = mb.map(|m| m.shader_name.as_str()).unwrap_or("");
+                    let mat_low = mat_stem.to_ascii_lowercase();
+                    let veg_sub = sm.is_speedtree || is_veg;
+                    let alpha_masked = mb.map(|m| m.alpha_masked).unwrap_or(false)
+                        || (veg_sub
+                            && (mat_low.contains("leaf")
+                                || mat_low.contains("foliage")
+                                || mat_low.contains("branch")
+                                || mat_low.contains("bush")
+                                || mat_low.contains("grass")
+                                || mat_low.contains("ivy")
+                                || mat_low.contains("frond")
+                                || mat_low.contains("[a]")));
+                    let (fallback_rgba, met, rough, heur_ds) =
+                        heuristic_pbr_for_material(&format!("{mat_stem} {mn}"), shader);
+                    let double_sided = !sm.cull_backfaces
+                        || veg_sub
+                        || alpha_masked
+                        || heur_ds
+                        || mb.map(|m| m.double_sided).unwrap_or(false);
+                    let base_color = if veg_sub && albedo_stem.is_some() {
+                        [0.92, 1.0, 0.84, 1.0]
+                    } else if albedo_stem.is_some() {
+                        [1.0, 1.0, 1.0, 1.0]
+                    } else {
+                        fallback_rgba
+                    };
+                    let mat_key = if let Some(ref ast) = albedo_stem {
+                        format!(
+                            "tex_{}_{}_{}",
+                            ast,
+                            if veg_sub { "veg" } else { "std" },
+                            if alpha_masked { "mask" } else { "op" }
+                        )
+                    } else {
+                        format!("mat_{}", if mat_stem.is_empty() { "default" } else { &mat_stem })
+                    };
+
+                    for &[a, b_i, c] in &sm.triangles {
+                        for idx in [a as usize, b_i as usize, c as usize] {
+                            let v = sm.positions[idx];
+                            for k in 0..3 {
+                                local_min[k] = local_min[k].min(v[k]);
+                                local_max[k] = local_max[k].max(v[k]);
+                            }
+                        }
+                    }
+                    let scaled_uvs: Vec<[f32; 2]> = sm
+                        .uvs
+                        .iter()
+                        .map(|&[u, v]| [u * uv_scale[0], v * uv_scale[1]])
+                        .collect();
+
+                    sms.push(InstancedSubmesh {
+                        mat_key,
+                        mat_name: if mat_stem.is_empty() { mn.clone() } else { mat_stem },
+                        shader: shader.to_owned(),
+                        albedo_stem,
+                        base_color,
+                        metallic: if mb.is_some() { 0.03 } else { met },
+                        roughness: if mb.is_some() { 0.87 } else { rough },
+                        alpha_masked,
+                        double_sided,
+                        positions: sm.positions.clone(),
+                        normals: sm.normals.clone(),
+                        uvs: scaled_uvs,
+                        triangles: sm.triangles.clone(),
+                    });
+                }
+                if !sms.is_empty() && local_min[0].is_finite() {
+                    asset_instances_loaded += placements.len();
+                    instanced_models.push(InstancedModel {
+                        model_name: mn,
+                        submeshes: sms,
+                        local_min,
+                        local_max,
+                        placements,
+                    });
+                }
             }
-            if veg_loaded >= 120 {
-                break;
+        } else {
+            // Legacy baked OBJ path
+            let mut ranked: Vec<(&MsbePart, f32)> = primary_aegs
+                .into_iter()
+                .chain(dedup_companion.into_iter())
+                .filter_map(|p| {
+                    let mn = p.model_name.as_ref()?;
+                    let (_, diag) = asset_meshes.get(mn)?;
+                    Some((p, *diag))
+                })
+                .collect();
+            ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let mut obj_tris = 0usize;
+            for (part, _) in ranked.into_iter().take(max_assets.min(260)) {
+                let Some(ref mn) = part.model_name else { continue };
+                let Some((mesh, _)) = asset_meshes.get(mn) else { continue };
+                if obj_tris + mesh.total_triangles() > 260_000 && asset_instances_loaded >= 40 {
+                    continue;
+                }
+                append_flver_instance(mesh, part, mn, is_vegetation_aeg(mn));
+                obj_tris += mesh.total_triangles();
+                asset_instances_loaded += 1;
             }
-            let Some(ref mn) = part.model_name else { continue };
-            let Some((mesh, _)) = asset_meshes.get(mn) else { continue };
-            let mtris = mesh.total_triangles();
-            if veg_tris + mtris > max_veg_tris && veg_loaded >= 35 {
-                continue;
-            }
-            append_flver_instance(mesh, part, mn, true);
-            veg_tris += mtris;
-            veg_loaded += 1;
-            asset_instances_loaded += 1;
         }
     }
 
@@ -1666,13 +1797,36 @@ pub fn export_map_scene_for_studio3d(
         }
     }
 
-    // Compute robust outlier-proof world bounding box from real map geometry
+    // Compute robust outlier-proof world bounding box from MapPieces + all GPU-instanced AEG placements
     let mut raw_min = [f32::INFINITY; 3];
     let mut raw_max = [f32::NEG_INFINITY; 3];
     for b in buckets.values().filter(|b| !b.is_marker) {
         for &[i0, i1, i2] in &b.triangles {
             for idx in [i0 as usize, i1 as usize, i2 as usize] {
                 let v = b.positions[idx];
+                if v[0].is_finite()
+                    && v[1].is_finite()
+                    && v[2].is_finite()
+                    && v[0].abs() < 10_000.0
+                    && v[1].abs() < 10_000.0
+                    && v[2].abs() < 10_000.0
+                {
+                    for k in 0..3 {
+                        raw_min[k] = raw_min[k].min(v[k]);
+                        raw_max[k] = raw_max[k].max(v[k]);
+                    }
+                }
+            }
+        }
+    }
+    for im in &instanced_models {
+        let corners = [
+            [im.local_min[0], im.local_min[1], im.local_min[2]],
+            [im.local_max[0], im.local_max[1], im.local_max[2]],
+        ];
+        for &(pos, rot, sc) in &im.placements {
+            for c in corners {
+                let v = transform_point(c, pos, rot, sc);
                 if v[0].is_finite()
                     && v[1].is_finite()
                     && v[2].is_finite()
@@ -1729,11 +1883,10 @@ pub fn export_map_scene_for_studio3d(
     let mut out_min = [f32::INFINITY; 3];
     let mut out_max = [f32::NEG_INFINITY; 3];
     let mut textures_embedded = 0usize;
-    let materials_count = buckets.values().filter(|b| !b.triangles.is_empty()).count();
+    let mut materials_count = buckets.values().filter(|b| !b.triangles.is_empty()).count();
 
     if is_glb {
         // Stream & decode all unique Elden Ring AET DDS albedo textures in parallel via rayon!
-        let mut tex_jobs: Vec<(String, bool)> = Vec::new();
         let mut seen_stems: HashMap<String, bool> = HashMap::new();
         for b in buckets.values().filter(|b| !b.triangles.is_empty()) {
             if let Some(ref stem) = b.albedo_stem {
@@ -1743,9 +1896,17 @@ pub fn export_map_scene_for_studio3d(
                 }
             }
         }
-        for (stem, need_alpha) in seen_stems {
-            tex_jobs.push((stem, need_alpha));
+        for im in &instanced_models {
+            for sm in &im.submeshes {
+                if let Some(ref stem) = sm.albedo_stem {
+                    let entry = seen_stems.entry(stem.clone()).or_insert(false);
+                    if sm.alpha_masked {
+                        *entry = true;
+                    }
+                }
+            }
         }
+        let tex_jobs: Vec<(String, bool)> = seen_stems.into_iter().collect();
 
         let decoded_textures: HashMap<String, EncodedGlbTexture> = tex_jobs
             .par_iter()
@@ -1755,8 +1916,9 @@ pub fn export_map_scene_for_studio3d(
             })
             .collect();
 
-        let (v_cnt, t_cnt, tex_cnt, mn, mx) = write_buckets_as_glb(
+        let (v_cnt, t_cnt, mat_cnt, tex_cnt, mn, mx) = write_buckets_as_glb(
             &buckets,
+            &instanced_models,
             &decoded_textures,
             map_id,
             world_center_offset,
@@ -1766,6 +1928,7 @@ pub fn export_map_scene_for_studio3d(
         )?;
         total_verts = v_cnt;
         total_tris = t_cnt;
+        materials_count = mat_cnt;
         textures_embedded = tex_cnt;
         out_min = mn;
         out_max = mx;
@@ -1846,13 +2009,14 @@ fn srgb_to_linear(v: f32) -> f32 {
 
 fn write_buckets_as_glb(
     buckets: &BTreeMap<String, MaterialBucket>,
+    instanced_models: &[InstancedModel],
     decoded_textures: &HashMap<String, EncodedGlbTexture>,
     map_id: &str,
     center: [f32; 3],
     scale: f32,
     apply_fit: bool,
     out_glb: &Path,
-) -> Result<(usize, usize, usize, [f32; 3], [f32; 3])> {
+) -> Result<(usize, usize, usize, usize, [f32; 3], [f32; 3])> {
     use serde_json::{Value, json};
 
     let mut bin: Vec<u8> = Vec::with_capacity(8 * 1024 * 1024);
@@ -1865,6 +2029,7 @@ fn write_buckets_as_glb(
     let mut images: Vec<Value> = Vec::new();
     let mut textures: Vec<Value> = Vec::new();
     let mut embedded_tex_index: HashMap<String, (usize, bool)> = HashMap::new();
+    let mut shared_mat_index: HashMap<String, usize> = HashMap::new();
 
     let push_bytes = |bin: &mut Vec<u8>, bytes: &[u8]| -> (usize, usize) {
         while bin.len() % 4 != 0 {
@@ -1875,16 +2040,105 @@ fn write_buckets_as_glb(
         (off, bytes.len())
     };
 
+    #[allow(clippy::too_many_arguments)]
+    let mut get_or_create_material = |mat_key: &str,
+                                      mat_name: &str,
+                                      shader: &str,
+                                      albedo_stem: Option<&str>,
+                                      base_color: [f32; 4],
+                                      metallic: f32,
+                                      roughness: f32,
+                                      alpha_blend: bool,
+                                      double_sided: bool,
+                                      is_marker: bool,
+                                      bin: &mut Vec<u8>,
+                                      buffer_views: &mut Vec<Value>,
+                                      images: &mut Vec<Value>,
+                                      textures: &mut Vec<Value>,
+                                      materials: &mut Vec<Value>|
+     -> usize {
+        if let Some(&idx) = shared_mat_index.get(mat_key) {
+            return idx;
+        }
+        let mut tex_slot: Option<(usize, bool)> = None;
+        if let Some(stem) = albedo_stem {
+            if let Some(&existing) = embedded_tex_index.get(stem) {
+                tex_slot = Some(existing);
+            } else if let Some(enc) = decoded_textures.get(stem) {
+                let (img_off, img_len) = push_bytes(bin, &enc.bytes);
+                let img_bv = buffer_views.len();
+                buffer_views.push(json!({ "buffer": 0, "byteOffset": img_off, "byteLength": img_len }));
+                let img_idx = images.len();
+                images.push(json!({
+                    "bufferView": img_bv,
+                    "mimeType": enc.mime_type,
+                    "name": stem,
+                }));
+                let t_idx = textures.len();
+                textures.push(json!({ "source": img_idx }));
+                embedded_tex_index.insert(stem.to_owned(), (t_idx, enc.has_alpha_cutout));
+                tex_slot = Some((t_idx, enc.has_alpha_cutout));
+            }
+        }
+        let (base_lin, has_tex_alpha) = if let Some((_, has_a)) = tex_slot {
+            let c = base_color;
+            (
+                [
+                    srgb_to_linear(c[0].clamp(0.0, 1.0)),
+                    srgb_to_linear(c[1].clamp(0.0, 1.0)),
+                    srgb_to_linear(c[2].clamp(0.0, 1.0)),
+                    c[3].clamp(0.0, 1.0),
+                ],
+                has_a,
+            )
+        } else {
+            let (fallback, _, _, _) = heuristic_pbr_for_material(mat_name, shader);
+            let c = if is_marker { base_color } else { fallback };
+            (
+                [
+                    srgb_to_linear(c[0].clamp(0.0, 1.0)),
+                    srgb_to_linear(c[1].clamp(0.0, 1.0)),
+                    srgb_to_linear(c[2].clamp(0.0, 1.0)),
+                    c[3].clamp(0.0, 1.0),
+                ],
+                false,
+            )
+        };
+        let mat_idx = materials.len();
+        let mut pbr = json!({
+            "baseColorFactor": base_lin,
+            "metallicFactor": metallic.clamp(0.0, 1.0),
+            "roughnessFactor": roughness.clamp(0.05, 1.0),
+        });
+        if let Some((t_idx, _)) = tex_slot {
+            pbr["baseColorTexture"] = json!({ "index": t_idx });
+        }
+        let mut mat = json!({
+            "name": mat_name,
+            "pbrMetallicRoughness": pbr,
+            "doubleSided": double_sided || has_tex_alpha,
+        });
+        if alpha_blend || base_lin[3] < 0.99 {
+            mat["alphaMode"] = json!("BLEND");
+        } else if has_tex_alpha {
+            mat["alphaMode"] = json!("MASK");
+            mat["alphaCutoff"] = json!(0.42);
+        }
+        materials.push(mat);
+        shared_mat_index.insert(mat_key.to_owned(), mat_idx);
+        mat_idx
+    };
+
     let mut total_verts = 0usize;
     let mut total_tris = 0usize;
     let mut out_min = [f32::INFINITY; 3];
     let mut out_max = [f32::NEG_INFINITY; 3];
 
-    for b in buckets.values() {
+    // 1. Emit baked terrain MapPieces & region/enemy marker buckets
+    for (bkey, b) in buckets {
         if b.triangles.is_empty() || b.positions.is_empty() {
             continue;
         }
-        // Compact referenced vertices only (drops unreferenced LOD1/2 VB vertices & tightens GLB bbox!)
         let mut remap: Vec<u32> = vec![u32::MAX; b.positions.len()];
         let mut compact_indices: Vec<u32> = Vec::with_capacity(b.triangles.len() * 3);
         let mut compact_orig: Vec<usize> = Vec::new();
@@ -1997,75 +2251,23 @@ fn write_buckets_as_glb(
             "type": "SCALAR",
         }));
 
-        // Resolve optional embedded Elden Ring DDS -> JPEG/PNG texture
-        let mut tex_slot: Option<(usize, bool)> = None;
-        if let Some(ref stem) = b.albedo_stem {
-            if let Some(&existing) = embedded_tex_index.get(stem) {
-                tex_slot = Some(existing);
-            } else if let Some(enc) = decoded_textures.get(stem) {
-                let (img_off, img_len) = push_bytes(&mut bin, &enc.bytes);
-                let img_bv = buffer_views.len();
-                buffer_views.push(json!({ "buffer": 0, "byteOffset": img_off, "byteLength": img_len }));
-                let img_idx = images.len();
-                images.push(json!({
-                    "bufferView": img_bv,
-                    "mimeType": enc.mime_type,
-                    "name": stem,
-                }));
-                let t_idx = textures.len();
-                textures.push(json!({ "source": img_idx }));
-                embedded_tex_index.insert(stem.clone(), (t_idx, enc.has_alpha_cutout));
-                tex_slot = Some((t_idx, enc.has_alpha_cutout));
-            }
-        }
-
-        // Convert sRGB tint/fallback colors to glTF linear baseColorFactor
-        let (base_lin, has_tex_alpha) = if let Some((_, has_a)) = tex_slot {
-            let c = b.base_color;
-            (
-                [
-                    srgb_to_linear(c[0].clamp(0.0, 1.0)),
-                    srgb_to_linear(c[1].clamp(0.0, 1.0)),
-                    srgb_to_linear(c[2].clamp(0.0, 1.0)),
-                    c[3].clamp(0.0, 1.0),
-                ],
-                has_a,
-            )
-        } else {
-            let (fallback, _, _, _) = heuristic_pbr_for_material(&b.name, &b.shader);
-            let c = if b.is_marker { b.base_color } else { fallback };
-            (
-                [
-                    srgb_to_linear(c[0].clamp(0.0, 1.0)),
-                    srgb_to_linear(c[1].clamp(0.0, 1.0)),
-                    srgb_to_linear(c[2].clamp(0.0, 1.0)),
-                    c[3].clamp(0.0, 1.0),
-                ],
-                false,
-            )
-        };
-
-        let mat_idx = materials.len();
-        let mut pbr = json!({
-            "baseColorFactor": base_lin,
-            "metallicFactor": b.metallic.clamp(0.0, 1.0),
-            "roughnessFactor": b.roughness.clamp(0.05, 1.0),
-        });
-        if let Some((t_idx, _)) = tex_slot {
-            pbr["baseColorTexture"] = json!({ "index": t_idx });
-        }
-        let mut mat = json!({
-            "name": b.name,
-            "pbrMetallicRoughness": pbr,
-            "doubleSided": b.double_sided || has_tex_alpha,
-        });
-        if b.alpha_blend || base_lin[3] < 0.99 {
-            mat["alphaMode"] = json!("BLEND");
-        } else if has_tex_alpha {
-            mat["alphaMode"] = json!("MASK");
-            mat["alphaCutoff"] = json!(0.42);
-        }
-        materials.push(mat);
+        let mat_idx = get_or_create_material(
+            bkey,
+            &b.name,
+            &b.shader,
+            b.albedo_stem.as_deref(),
+            b.base_color,
+            b.metallic,
+            b.roughness,
+            b.alpha_blend,
+            b.double_sided,
+            b.is_marker,
+            &mut bin,
+            &mut buffer_views,
+            &mut images,
+            &mut textures,
+            &mut materials,
+        );
 
         let mesh_idx = meshes.len();
         meshes.push(json!({
@@ -2089,12 +2291,243 @@ fn write_buckets_as_glb(
         total_tris += b.triangles.len();
     }
 
+    // 2. Emit GPU Hardware-Instanced AEG Models via Khronos `EXT_mesh_gpu_instancing`!
+    // Each unique model's geometry is stored ONCE in local space, and ALL N placements are stored
+    // as compact TRANSLATION + ROTATION + SCALE buffers — zero duplication, 100% full map!
+    let mut uses_instancing = false;
+    for im in instanced_models {
+        if im.placements.is_empty() || im.submeshes.is_empty() {
+            continue;
+        }
+        let mut prims_json: Vec<Value> = Vec::new();
+        let mut model_unique_verts = 0usize;
+        let mut model_unique_tris = 0usize;
+
+        for sm in &im.submeshes {
+            if sm.triangles.is_empty() || sm.positions.is_empty() {
+                continue;
+            }
+            let mut remap: Vec<u32> = vec![u32::MAX; sm.positions.len()];
+            let mut compact_indices: Vec<u32> = Vec::with_capacity(sm.triangles.len() * 3);
+            let mut compact_orig: Vec<usize> = Vec::new();
+            for &[a, b_i, c] in &sm.triangles {
+                for idx in [a as usize, b_i as usize, c as usize] {
+                    if idx >= sm.positions.len() {
+                        continue;
+                    }
+                    if remap[idx] == u32::MAX {
+                        remap[idx] = compact_orig.len() as u32;
+                        compact_orig.push(idx);
+                    }
+                    compact_indices.push(remap[idx]);
+                }
+            }
+            let v_count = compact_orig.len();
+            let i_count = compact_indices.len();
+            if v_count == 0 || i_count < 3 {
+                continue;
+            }
+
+            let mut pos_bytes = Vec::with_capacity(v_count * 12);
+            let mut norm_bytes = Vec::with_capacity(v_count * 12);
+            let mut uv_bytes = Vec::with_capacity(v_count * 8);
+            let mut idx_bytes = Vec::with_capacity(i_count * 4);
+            let mut min_p = [f32::INFINITY; 3];
+            let mut max_p = [f32::NEG_INFINITY; 3];
+
+            for &vi in &compact_orig {
+                let v = sm.positions[vi];
+                let p = [
+                    if v[0].is_finite() { v[0] } else { 0.0 },
+                    if v[1].is_finite() { v[1] } else { 0.0 },
+                    if v[2].is_finite() { v[2] } else { 0.0 },
+                ];
+                for k in 0..3 {
+                    min_p[k] = min_p[k].min(p[k]);
+                    max_p[k] = max_p[k].max(p[k]);
+                    pos_bytes.extend_from_slice(&p[k].to_le_bytes());
+                }
+                let n = sm.normals[vi];
+                for k in 0..3 {
+                    let nf = if n[k].is_finite() { n[k] } else if k == 1 { 1.0 } else { 0.0 };
+                    norm_bytes.extend_from_slice(&nf.to_le_bytes());
+                }
+                let uv = sm.uvs[vi];
+                let u = if uv[0].is_finite() { uv[0] } else { 0.0 };
+                let vv = if uv[1].is_finite() { uv[1] } else { 0.0 };
+                uv_bytes.extend_from_slice(&u.to_le_bytes());
+                uv_bytes.extend_from_slice(&vv.to_le_bytes());
+            }
+            for idx in compact_indices {
+                idx_bytes.extend_from_slice(&idx.to_le_bytes());
+            }
+
+            let (p_off, p_len) = push_bytes(&mut bin, &pos_bytes);
+            let p_bv = buffer_views.len();
+            buffer_views.push(json!({ "buffer": 0, "byteOffset": p_off, "byteLength": p_len, "target": 34962 }));
+            let p_acc = accessors.len();
+            accessors.push(json!({
+                "bufferView": p_bv,
+                "componentType": 5126,
+                "count": v_count,
+                "type": "VEC3",
+                "min": min_p,
+                "max": max_p,
+            }));
+
+            let (n_off, n_len) = push_bytes(&mut bin, &norm_bytes);
+            let n_bv = buffer_views.len();
+            buffer_views.push(json!({ "buffer": 0, "byteOffset": n_off, "byteLength": n_len, "target": 34962 }));
+            let n_acc = accessors.len();
+            accessors.push(json!({
+                "bufferView": n_bv,
+                "componentType": 5126,
+                "count": v_count,
+                "type": "VEC3",
+            }));
+
+            let (u_off, u_len) = push_bytes(&mut bin, &uv_bytes);
+            let u_bv = buffer_views.len();
+            buffer_views.push(json!({ "buffer": 0, "byteOffset": u_off, "byteLength": u_len, "target": 34962 }));
+            let u_acc = accessors.len();
+            accessors.push(json!({
+                "bufferView": u_bv,
+                "componentType": 5126,
+                "count": v_count,
+                "type": "VEC2",
+            }));
+
+            let (i_off, i_len) = push_bytes(&mut bin, &idx_bytes);
+            let i_bv = buffer_views.len();
+            buffer_views.push(json!({ "buffer": 0, "byteOffset": i_off, "byteLength": i_len, "target": 34963 }));
+            let i_acc = accessors.len();
+            accessors.push(json!({
+                "bufferView": i_bv,
+                "componentType": 5125,
+                "count": i_count,
+                "type": "SCALAR",
+            }));
+
+            let mat_idx = get_or_create_material(
+                &sm.mat_key,
+                &sm.mat_name,
+                &sm.shader,
+                sm.albedo_stem.as_deref(),
+                sm.base_color,
+                sm.metallic,
+                sm.roughness,
+                false,
+                sm.double_sided,
+                false,
+                &mut bin,
+                &mut buffer_views,
+                &mut images,
+                &mut textures,
+                &mut materials,
+            );
+
+            prims_json.push(json!({
+                "attributes": {
+                    "POSITION": p_acc,
+                    "NORMAL": n_acc,
+                    "TEXCOORD_0": u_acc,
+                },
+                "indices": i_acc,
+                "material": mat_idx,
+            }));
+            model_unique_verts += v_count;
+            model_unique_tris += i_count / 3;
+        }
+        if prims_json.is_empty() {
+            continue;
+        }
+
+        let mesh_idx = meshes.len();
+        meshes.push(json!({
+            "name": im.model_name,
+            "primitives": prims_json,
+        }));
+
+        let fit_s = if apply_fit { scale } else { 1.0 };
+        let fit_c = if apply_fit { center } else { [0.0; 3] };
+
+        let inst_n = im.placements.len();
+        let mut tr_bytes = Vec::with_capacity(inst_n * 12);
+        let mut rot_bytes = Vec::with_capacity(inst_n * 16);
+        let mut sc_bytes = Vec::with_capacity(inst_n * 12);
+        for &(pos, rot_deg, sc) in &im.placements {
+            let t = [
+                (pos[0] - fit_c[0]) * fit_s,
+                (pos[1] - fit_c[1]) * fit_s,
+                (pos[2] - fit_c[2]) * fit_s,
+            ];
+            let q = fromsoft_euler_to_quat(rot_deg);
+            let s = [sc[0] * fit_s, sc[1] * fit_s, sc[2] * fit_s];
+            for f in t { tr_bytes.extend_from_slice(&f.to_le_bytes()); }
+            for f in q { rot_bytes.extend_from_slice(&f.to_le_bytes()); }
+            for f in s { sc_bytes.extend_from_slice(&f.to_le_bytes()); }
+
+            for corner in [im.local_min, im.local_max] {
+                let wp = transform_point(corner, pos, rot_deg, sc);
+                let fp = [
+                    (wp[0] - fit_c[0]) * fit_s,
+                    (wp[1] - fit_c[1]) * fit_s,
+                    (wp[2] - fit_c[2]) * fit_s,
+                ];
+                if fp[0].is_finite() && fp[1].is_finite() && fp[2].is_finite() {
+                    for k in 0..3 {
+                        out_min[k] = out_min[k].min(fp[k]);
+                        out_max[k] = out_max[k].max(fp[k]);
+                    }
+                }
+            }
+        }
+
+        let (t_off, t_len) = push_bytes(&mut bin, &tr_bytes);
+        let t_bv = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": t_off, "byteLength": t_len }));
+        let t_acc = accessors.len();
+        accessors.push(json!({ "bufferView": t_bv, "componentType": 5126, "count": inst_n, "type": "VEC3" }));
+
+        let (r_off, r_len) = push_bytes(&mut bin, &rot_bytes);
+        let r_bv = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": r_off, "byteLength": r_len }));
+        let r_acc = accessors.len();
+        accessors.push(json!({ "bufferView": r_bv, "componentType": 5126, "count": inst_n, "type": "VEC4" }));
+
+        let (s_off, s_len) = push_bytes(&mut bin, &sc_bytes);
+        let s_bv = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": s_off, "byteLength": s_len }));
+        let s_acc = accessors.len();
+        accessors.push(json!({ "bufferView": s_bv, "componentType": 5126, "count": inst_n, "type": "VEC3" }));
+
+        uses_instancing = true;
+        let node_idx = nodes.len();
+        nodes.push(json!({
+            "name": format!("{} ({}x)", im.model_name, inst_n),
+            "mesh": mesh_idx,
+            "extensions": {
+                "EXT_mesh_gpu_instancing": {
+                    "attributes": {
+                        "TRANSLATION": t_acc,
+                        "ROTATION": r_acc,
+                        "SCALE": s_acc,
+                    }
+                }
+            }
+        }));
+        root_nodes.push(node_idx);
+
+        total_verts += model_unique_verts * inst_n;
+        total_tris += model_unique_tris * inst_n;
+    }
+
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
 
     let mut doc = json!({
-        "asset": { "version": "2.0", "generator": "QuickAgent SoulsMod Studio (Zero-Unpack Elden Ring PBR)" },
+        "asset": { "version": "2.0", "generator": "QuickAgent SoulsMod Studio (Zero-Unpack GPU Instanced PBR)" },
         "scene": 0,
         "scenes": [{ "name": map_id, "nodes": root_nodes }],
         "nodes": nodes,
@@ -2107,6 +2540,9 @@ fn write_buckets_as_glb(
     if !images.is_empty() {
         doc["images"] = Value::Array(images);
         doc["textures"] = Value::Array(textures);
+    }
+    if uses_instancing {
+        doc["extensionsUsed"] = json!(["EXT_mesh_gpu_instancing"]);
     }
 
     let mut json_bytes = serde_json::to_vec(&doc)?;
@@ -2135,6 +2571,7 @@ fn write_buckets_as_glb(
     Ok((
         total_verts,
         total_tris,
+        materials.len(),
         embedded_tex_index.len(),
         out_min,
         out_max,

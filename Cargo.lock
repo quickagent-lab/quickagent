@@ -815,7 +815,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "mime_guess",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1)",
  "qa-agent-vm",
  "qa-code-index",
  "qa-hermitcrab",
@@ -4275,6 +4275,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "qa-3d-core"
+version = "0.1.0"
+source = "git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.1#0656ca8e0a5085960652f934ac33d227a58f4860"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "draco-core",
+ "glam",
+ "half",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "qa-agent-vm"
 version = "0.2.1"
 dependencies = [
@@ -4359,7 +4374,7 @@ dependencies = [
  "dicom-object",
  "dicom-pixeldata",
  "image",
- "qa-3d-core",
+ "qa-3d-core 0.1.0 (git+https://github.com/quickagent-lab/quick3d.git?tag=v0.2.0)",
  "rayon",
  "serde",
  "serde_json",

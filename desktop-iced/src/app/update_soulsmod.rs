@@ -867,7 +867,7 @@ impl QuickAgentApp {
                     "action": "msb_export_studio3d",
                     "map_id": map_id,
                     "max_map_pieces": 24,
-                    "max_assets": 1200,
+                    "max_assets": 4000,
                     "include_regions": true,
                     "include_enemies": false,
                     "fit_extent": 18.0,
