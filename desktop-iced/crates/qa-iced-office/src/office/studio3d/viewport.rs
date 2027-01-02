@@ -179,6 +179,206 @@ impl shader::Program<Message> for Studio3DViewportProgram {
     }
 }
 
+/// Lightweight reusable mouse-orbit / pan / zoom overlay for embedded `quick3d` WGPU viewports
+/// shared across domain studios (SoulsMod 3D Map & Character Studio, QuickDICOM, CAD, etc.).
+struct EmbeddedOrbitCanvas {
+    on_orbit: Box<dyn Fn(f32, f32) -> Message>,
+    on_pan: Box<dyn Fn(f32, f32) -> Message>,
+    on_zoom: Box<dyn Fn(f32) -> Message>,
+}
+
+#[derive(Default)]
+struct EmbeddedOrbitState {
+    dragging: Option<(u8, iced::Point)>, // 0 = orbit, 1 = pan
+}
+
+impl canvas::Program<Message> for EmbeddedOrbitCanvas {
+    type State = EmbeddedOrbitState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
+                if let Some(pos) = cursor.position_in(bounds) {
+                    match btn {
+                        mouse::Button::Left => {
+                            state.dragging = Some((0, pos));
+                            return Some(canvas::Action::capture());
+                        }
+                        mouse::Button::Right | mouse::Button::Middle => {
+                            state.dragging = Some((1, pos));
+                            return Some(canvas::Action::capture());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(_)) => {
+                if state.dragging.take().is_some() {
+                    return Some(canvas::Action::capture());
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let (Some((mode, last)), Some(pos)) = (state.dragging, cursor.position_in(bounds)) {
+                    let dx = pos.x - last.x;
+                    let dy = pos.y - last.y;
+                    state.dragging = Some((mode, pos));
+                    if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                        let msg = if mode == 0 {
+                            (self.on_orbit)(dx * 0.45, dy * 0.45)
+                        } else {
+                            (self.on_pan)(dx / bounds.width.max(1.0), dy / bounds.height.max(1.0))
+                        };
+                        return Some(canvas::Action::publish(msg).and_capture());
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if cursor.position_in(bounds).is_some() {
+                    let dy = match *delta {
+                        mouse::ScrollDelta::Lines { y, .. } => y,
+                        mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+                    };
+                    if dy.abs() > 0.001 {
+                        return Some(canvas::Action::publish((self.on_zoom)(dy)).and_capture());
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        Vec::new()
+    }
+}
+
+/// Reusable general-purpose WGPU 3D Viewport widget powered by `quick3d` (`qa-3d-renderer`).
+/// Renders any [`crate::state::Studio3DState`] with GPU hardware instancing + automatic software
+/// offscreen fallback, decoupled from Studio3D's top bar and modeling workspace so domain studios
+/// (like SoulsMod / QuickSouls) can embed a full native 3D viewport directly inside their own UI.
+pub fn view_embedded_3d_viewport<'a>(
+    st: &'a crate::state::Studio3DState,
+    software: bool,
+    p: Palette,
+    hud_title: &'a str,
+    on_orbit: impl Fn(f32, f32) -> Message + 'static,
+    on_pan: impl Fn(f32, f32) -> Message + 'static,
+    on_zoom: impl Fn(f32) -> Message + 'static,
+) -> Element<'a, Message> {
+    let (vis_count, _verts, tris) = st.scene.total_stats();
+    let main_view: Element<'a, Message> = if software {
+        if let Some(ref handle) = st.offscreen_frame {
+            container(
+                image(handle.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(iced::ContentFit::Contain)
+                    .filter_method(image::FilterMethod::Linear),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true)
+            .into()
+        } else {
+            container(
+                text("正在初始化 WGPU 离屏 PBR 渲染器…")
+                    .size(12.4)
+                    .font(ui_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.ink_2)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+        }
+    } else {
+        let (scene, pose, camera, texture_key) = st.viewport_render_bundle();
+        iced::widget::shader(Studio3DViewportProgram {
+            scene,
+            pose,
+            camera,
+            texture_key,
+            playing: st.timeline_playing,
+            signature: st.visual_signature(),
+            samples: 0,
+            content_key: st.content_signature(),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    };
+
+    let orbit_layer = canvas(EmbeddedOrbitCanvas {
+        on_orbit: Box::new(on_orbit),
+        on_pan: Box::new(on_pan),
+        on_zoom: Box::new(on_zoom),
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    let hud_pill = container(
+        text(format!("{hud_title} · {vis_count} 对象 / {tris} 面"))
+            .size(10.6)
+            .font(ui_font())
+            .shaping(text::Shaping::Advanced)
+            .color(rgba(p.ink_2)),
+    )
+    .padding([4, 9])
+    .style(move |_| floating_island_surface(p, 8.0));
+
+    let hint_pill = container(
+        text("左键旋转 · 右/中键平移 · 滚轮缩放 · GPU 硬件实例化实时渲染")
+            .size(10.0)
+            .font(ui_font())
+            .shaping(text::Shaping::Advanced)
+            .color(rgba(p.ink_3)),
+    )
+    .padding([3, 8])
+    .style(move |_| floating_island_surface(p, 8.0));
+
+    let overlay = container(
+        column![
+            row![hud_pill, space::horizontal()],
+            space::vertical(),
+            row![hint_pill, space::horizontal()],
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    container(stack![main_view, orbit_layer, overlay])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .style(move |_| {
+            flat_surface(p.bg_tint_panel, 12.0.into()).border(Border {
+                color: rgba(p.ink_4).scale_alpha(0.18),
+                width: 1.0,
+                radius: 12.0.into(),
+            })
+        })
+        .into()
+}
+
 pub fn view_studio3d_viewport<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let st = &app.studio3d;
     let (vis_count, _verts, tris) = st.scene.total_stats();

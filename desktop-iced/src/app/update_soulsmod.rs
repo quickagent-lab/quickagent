@@ -143,6 +143,14 @@ impl QuickAgentApp {
                     SoulsModField::ContainerQuery => st.container_query = val,
                     SoulsModField::MapId => st.map_id = val,
                     SoulsModField::MapFilter => st.map_filter = val,
+                    SoulsModField::InjectModelPath => st.inject_model_path = val,
+                    SoulsModField::InjectAssetId => st.inject_asset_id = val,
+                    SoulsModField::InjectPosX => st.inject_pos_x = val,
+                    SoulsModField::InjectPosY => st.inject_pos_y = val,
+                    SoulsModField::InjectPosZ => st.inject_pos_z = val,
+                    SoulsModField::InjectYaw => st.inject_yaw = val,
+                    SoulsModField::InjectScale => st.inject_scale = val,
+                    SoulsModField::InjectCollisionTpl => st.inject_collision_tpl = val,
                 }
                 Task::none()
             }
@@ -936,49 +944,172 @@ impl QuickAgentApp {
                                 .as_array()
                                 .map(|a| a.len())
                                 .unwrap_or(1);
-                            self.state.soulsmod_studio.last_exported_obj = Some(obj_path.clone());
-                            let scene_title = if tiles_cnt > 1 {
-                                self.state.soulsmod_studio.status_text = format!(
-                                    "3×3 全景 {mid}（{tiles_cnt} 区块）已零解包送入 Studio3D（{aeg} 建筑/树木 · {texs} 张真实贴图 · {tris} 面）"
-                                );
-                                format!("艾尔登法环 · 3×3 全景 {mid} ({tiles_cnt} 区块)")
-                            } else {
-                                self.state.soulsmod_studio.status_text = format!(
-                                    "地图 {mid} 已零解包送入 Studio3D（{aeg} 建筑/树木 · {texs} 张真实贴图 · {tris} 面）"
-                                );
-                                format!("艾尔登法环 · {mid}")
-                            };
-                            self.state.active_dock = ActiveDock::Studio3D;
-                            self.state.last_office_dock = Some(ActiveDock::Studio3D);
-                            self.state.studio_home_slot = None;
-                            // Clear default "工位实验室 · 原木日光" office room before importing the Elden Ring world!
-                            let _ = self.update_studio3d(Studio3DMessage::Edit(
-                                qa_3d_core::Edit::NewScene {
-                                    title: Some(scene_title),
-                                },
-                            ));
-                            self.state.studio3d.scene.show_grid = false;
                             let sidecar = v["sidecar_path"]
                                 .as_str()
                                 .map(ToOwned::to_owned)
                                 .unwrap_or_else(|| format!("{obj_path}.soulsmod_map.json"));
-                            self.state.studio3d.soulsmod_map_sidecar = Some(sidecar);
-                            let state = &mut self.state.studio3d;
-                            state.import_asset_request = state.import_asset_request.wrapping_add(1);
-                            let request = state.import_asset_request;
-                            let doc_gen = state.document_generation;
-                            let task = self.update_studio3d(Studio3DMessage::ImportAssetPath {
-                                request,
-                                doc_gen,
-                                path: Some(obj_path),
-                            });
-                            // Clear active selection so XYZ gizmo arrows don't clutter the panoramic map view
-                            self.state.studio3d.scene.select_one(None);
-                            return task;
+                            let map_label = if tiles_cnt > 1 {
+                                format!("艾尔登法环 · 3×3 全景 {mid} ({tiles_cnt} 区块)")
+                            } else {
+                                format!("艾尔登法环 · {mid}")
+                            };
+                            self.state.soulsmod_studio.last_exported_obj = Some(obj_path.clone());
+                            self.state.soulsmod_studio.map_sidecar_path = Some(sidecar);
+                            self.state.soulsmod_studio.map_3d_label = map_label.clone();
+
+                            // Load directly into SoulsMod's embedded quick3d WGPU viewport (staying inside SoulsMod!)
+                            let mut map_vp = Studio3DState::default();
+                            map_vp.scene = qa_3d_core::Scene3D::new(&map_label);
+                            map_vp.scene.show_grid = false;
+                            map_vp.scene.show_gizmo = false;
+                            let path = std::path::Path::new(&obj_path);
+                            let load_res = qa_3d_core::import_glb_into_scene(path, &mut map_vp.scene, 24.0);
+                            match load_res {
+                                Ok(report) => {
+                                    map_vp.scene.select_one(None);
+                                    map_vp.scene.bump_revision();
+                                    if report.bounds.is_valid() {
+                                        map_vp.scene.camera.frame_bounds(report.bounds, 16.0 / 9.0);
+                                        map_vp.initial_camera = Some(map_vp.scene.camera);
+                                    }
+                                    if self.state.graphics.software() {
+                                        if let Ok(rgba) = qa_3d_renderer::render_scene_offscreen_rgba(&map_vp.scene, 960, 540) {
+                                            map_vp.offscreen_frame = Some(iced::widget::image::Handle::from_rgba(960, 540, rgba));
+                                            map_vp.offscreen_sig = map_vp.visual_signature();
+                                        }
+                                    }
+                                    self.state.soulsmod_studio.map_3d = Some(Box::new(map_vp));
+                                    self.state.soulsmod_studio.active_tab = "maps".into();
+                                    self.state.soulsmod_studio.status_text = format!(
+                                        "{map_label} 已加载进法环专用 3D 视口（{aeg} 建筑/树木 · {texs} 张贴图 · {tris} 面）"
+                                    );
+                                }
+                                Err(err) => {
+                                    self.state.soulsmod_studio.last_error = Some(format!("加载地图 GLB 失败：{err:#}"));
+                                }
+                            }
                         }
                     }
                     Err(e) => {
                         self.state.soulsmod_studio.last_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            SoulsModMessage::MapViewportOrbit(dx, dy) => {
+                if let Some(ref mut vp) = self.state.soulsmod_studio.map_3d {
+                    vp.scene.camera.orbit(dx, dy);
+                    self.refresh_soulsmod_map_offscreen();
+                }
+                Task::none()
+            }
+            SoulsModMessage::MapViewportPan(dx, dy) => {
+                if let Some(ref mut vp) = self.state.soulsmod_studio.map_3d {
+                    vp.scene.camera.pan(dx, dy);
+                    self.refresh_soulsmod_map_offscreen();
+                }
+                Task::none()
+            }
+            SoulsModMessage::MapViewportZoom(delta) => {
+                if let Some(ref mut vp) = self.state.soulsmod_studio.map_3d {
+                    vp.scene.camera.zoom(delta);
+                    self.refresh_soulsmod_map_offscreen();
+                }
+                Task::none()
+            }
+            SoulsModMessage::MapViewportSetShading(mode) => {
+                if let Some(ref mut vp) = self.state.soulsmod_studio.map_3d {
+                    vp.scene.shading = mode;
+                    vp.scene.bump_revision();
+                    self.refresh_soulsmod_map_offscreen();
+                }
+                Task::none()
+            }
+            SoulsModMessage::MapViewportResetView => {
+                if let Some(ref mut vp) = self.state.soulsmod_studio.map_3d {
+                    if let Some(cam) = vp.initial_camera {
+                        vp.scene.camera = cam;
+                        self.refresh_soulsmod_map_offscreen();
+                    }
+                }
+                Task::none()
+            }
+            SoulsModMessage::OpenCurrentMapInStudio3D => {
+                if let Some(obj_path) = self.state.soulsmod_studio.last_exported_obj.clone() {
+                    let title = self.state.soulsmod_studio.map_3d_label.clone();
+                    self.state.active_dock = ActiveDock::Studio3D;
+                    self.state.last_office_dock = Some(ActiveDock::Studio3D);
+                    self.state.studio_home_slot = None;
+                    let _ = self.update_studio3d(Studio3DMessage::Edit(
+                        qa_3d_core::Edit::NewScene {
+                            title: Some(if title.is_empty() { "艾尔登法环地图".into() } else { title }),
+                        },
+                    ));
+                    self.state.studio3d.scene.show_grid = false;
+                    let state = &mut self.state.studio3d;
+                    state.import_asset_request = state.import_asset_request.wrapping_add(1);
+                    let request = state.import_asset_request;
+                    let doc_gen = state.document_generation;
+                    let task = self.update_studio3d(Studio3DMessage::ImportAssetPath {
+                        request,
+                        doc_gen,
+                        path: Some(obj_path),
+                    });
+                    self.state.studio3d.scene.select_one(None);
+                    return task;
+                }
+                Task::none()
+            }
+            SoulsModMessage::InjectFromStudio3DModel => {
+                let target_node = self
+                    .state
+                    .studio3d
+                    .scene
+                    .selected_node()
+                    .or_else(|| self.state.studio3d.scene.nodes.first())
+                    .cloned();
+                let Some(node) = target_node else {
+                    self.state.soulsmod_studio.last_error = Some("通用 Studio3D 当前没有可导出的 3D 模型".into());
+                    return Task::none();
+                };
+                let mut isolated = qa_3d_core::Scene3D::new(&node.name);
+                isolated.textures = self.state.studio3d.scene.textures.clone();
+                let mut local_node = node.clone();
+                local_node.parent_id = None;
+                local_node.instances.clear();
+                local_node.transform = qa_3d_core::Transform3D::default();
+                isolated.nodes.push(local_node);
+                let tmp_glb = std::env::temp_dir().join(format!("qa_souls_from_studio3d_{}.glb", node.id));
+                if let Err(err) = qa_3d_core::export_scene_glb(&isolated, &tmp_glb) {
+                    self.state.soulsmod_studio.last_error = Some(format!("从 Studio3D 导出模型失败：{err:#}"));
+                    return Task::none();
+                }
+                self.state.soulsmod_studio.inject_model_path = tmp_glb.to_string_lossy().replace('\\', "/");
+                self.trigger_soulsmod_custom_inject()
+            }
+            SoulsModMessage::InjectCustomModelFile => {
+                self.trigger_soulsmod_custom_inject()
+            }
+            SoulsModMessage::InjectCustomModelDone(res) => {
+                self.state.soulsmod_studio.inject_busy = false;
+                match res {
+                    Ok(v) => {
+                        let aid = v["asset_id"].as_str().unwrap_or("AEG099_901");
+                        let mid = v["map_id"].as_str().unwrap_or("");
+                        let tris = v["triangle_count"].as_u64().unwrap_or(0);
+                        let pos = v["position"].as_array();
+                        let px = pos.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let py = pos.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let pz = pos.and_then(|a| a.get(2)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let msg = format!(
+                            "已灌入法环 {mid} ✓（{aid} · {tris} 面 · [{px:.1}, {py:.1}, {pz:.1}] · 已写入 geombnd/regulation/msb）"
+                        );
+                        self.state.soulsmod_studio.last_error = None;
+                        self.state.soulsmod_studio.status_text = msg.clone();
+                        return self.notify_toast(msg, false);
+                    }
+                    Err(e) => {
+                        self.state.soulsmod_studio.last_error = Some(format!("灌入失败：{e}"));
                     }
                 }
                 Task::none()
@@ -1061,74 +1192,55 @@ impl QuickAgentApp {
         )
     }
 
-    pub(crate) fn handle_inject_selected_to_elden_ring(&mut self) -> Task<Message> {
-        let Some(sidecar) = self.state.studio3d.soulsmod_map_sidecar.clone() else {
-            let msg = "当前场景未关联法环地图，请先从「魂游 Mod 工坊 → 地图与 VFS」加载任意法环地图".to_owned();
-            self.state.studio3d.error = Some(msg.clone());
-            return self.notify_toast(msg, true);
-        };
-        let Some(sel_id) = self.state.studio3d.scene.selected_id else {
-            let msg = "请先在左侧新建或选中你要灌入法环地图的 3D 模型（如立方体/球体/自定义建模），再用拖拽箭头摆好位置后点击「灌入法环地图」".to_owned();
-            self.state.studio3d.notice = Some(msg.clone());
-            return self.notify_toast(msg, false);
-        };
-        let Some(node) = self.state.studio3d.scene.nodes.iter().find(|n| n.id == sel_id).cloned() else {
-            return Task::none();
-        };
+    fn refresh_soulsmod_map_offscreen(&mut self) {
+        if !self.state.graphics.software() {
+            return;
+        }
+        if let Some(ref mut vp) = self.state.soulsmod_studio.map_3d {
+            let sig = vp.visual_signature();
+            if vp.offscreen_sig == sig && vp.offscreen_frame.is_some() {
+                return;
+            }
+            if let Ok(rgba) = qa_3d_renderer::render_scene_offscreen_rgba(&vp.scene, 960, 540) {
+                vp.offscreen_frame = Some(iced::widget::image::Handle::from_rgba(960, 540, rgba));
+                vp.offscreen_sig = sig;
+            }
+        }
+    }
+
+    fn trigger_soulsmod_custom_inject(&mut self) -> Task<Message> {
         let Some(client) = self.state.client.clone() else {
             return Task::none();
         };
-
-        // Export ONLY the selected node localized at origin (0,0,0), identity rotation/scale,
-        // so its world transform is accurately mapped via the Elden Ring sidecar!
-        let mut isolated = qa_3d_core::Scene3D::new(&node.name);
-        isolated.textures = self.state.studio3d.scene.textures.clone();
-        let mut local_node = node.clone();
-        local_node.parent_id = None;
-        local_node.instances.clear();
-        local_node.transform = qa_3d_core::Transform3D::default();
-        isolated.nodes.push(local_node);
-
-        let safe_name: String = node
-            .name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-            .collect();
-        let tmp_glb = std::env::temp_dir().join(format!(
-            "qa_studio3d_inject_{}_{}.glb",
-            if safe_name.is_empty() { "model" } else { &safe_name },
-            sel_id
-        ));
-        if let Err(err) = qa_3d_core::export_scene_glb(&isolated, &tmp_glb) {
-            let msg = format!("导出选中模型失败：{err:#}");
-            self.state.studio3d.error = Some(msg.clone());
-            return self.notify_toast(msg, true);
+        let st = &mut self.state.soulsmod_studio;
+        let model_path = st.inject_model_path.trim().to_owned();
+        if model_path.is_empty() {
+            st.last_error = Some("请先填写 .glb/.obj 模型路径，或点击「取通用 Studio3D 当前模型一键灌入」".into());
+            return Task::none();
         }
-
-        self.state.studio3d.soulsmod_injecting = true;
-        self.state.studio3d.error = None;
-        self.state.studio3d.notice = Some(format!(
-            "正在编译「{}」为法环原生 FLVER2 + TPF + geombnd.dcx 并写入地图…",
-            node.name
-        ));
-
-        let st_sm = &self.state.soulsmod_studio;
+        let px: f32 = st.inject_pos_x.trim().parse().unwrap_or(0.0);
+        let py: f32 = st.inject_pos_y.trim().parse().unwrap_or(0.0);
+        let pz: f32 = st.inject_pos_z.trim().parse().unwrap_or(0.0);
+        let ry: f32 = st.inject_yaw.trim().parse().unwrap_or(0.0);
+        let sc: f32 = st.inject_scale.trim().parse::<f32>().unwrap_or(1.0).max(0.05);
+        st.inject_busy = true;
+        st.last_error = None;
+        st.status_text = format!("正在编译自定义模型为 {} (FLVER2+TPF+MSB) 并写入 {}…", st.inject_asset_id, st.map_id);
         let payload = json!({
             "action": "inject_custom_model",
-            "model_path": tmp_glb.to_string_lossy().replace('\\', "/"),
-            "sidecar_path": sidecar,
-            "studio3d_position": node.transform.position,
-            "studio3d_rotation": node.transform.rotation_deg,
-            "studio3d_scale": node.transform.scale,
-            "scale_relative_to_map": true,
+            "model_path": model_path,
+            "map_id": st.map_id,
+            "asset_id": st.inject_asset_id,
+            "position": [px, py, pz],
+            "rotation": [0.0, ry, 0.0],
+            "scale": [sc, sc, sc],
             "bake_scale_into_flver": true,
-            "collision_template": "aeg099_001",
+            "collision_template": st.inject_collision_tpl,
             "update_regulation": true,
-            "vanilla_dir": st_sm.vanilla_dir,
-            "mod_a_dir": st_sm.mod_a_dir,
-            "output_dir": st_sm.output_dir,
+            "vanilla_dir": st.vanilla_dir,
+            "mod_a_dir": st.mod_a_dir,
+            "output_dir": st.output_dir,
         });
-
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -1137,38 +1249,8 @@ impl QuickAgentApp {
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
             },
-            |r| Message::Studio3D(Studio3DMessage::InjectSelectedToEldenRingDone(r)),
+            |r| Message::SoulsMod(SoulsModMessage::InjectCustomModelDone(r)),
         )
-    }
-
-    pub(crate) fn handle_inject_selected_to_elden_ring_done(
-        &mut self,
-        res: Result<Value, String>,
-    ) -> Task<Message> {
-        self.state.studio3d.soulsmod_injecting = false;
-        match res {
-            Ok(v) => {
-                let aid = v["asset_id"].as_str().unwrap_or("AEG099_901");
-                let mid = v["map_id"].as_str().unwrap_or("");
-                let tris = v["triangle_count"].as_u64().unwrap_or(0);
-                let pos = v["position"].as_array();
-                let px = pos.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(0.0);
-                let py = pos.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0);
-                let pz = pos.and_then(|a| a.get(2)).and_then(|x| x.as_f64()).unwrap_or(0.0);
-                let msg = format!(
-                    "已灌入法环 {mid} ✓（{aid} · {tris} 面 · 世界坐标 [{px:.1}, {py:.1}, {pz:.1}] · 已生成 geombnd.dcx / regulation.bin / msb.dcx）"
-                );
-                self.state.studio3d.error = None;
-                self.state.studio3d.notice = Some(msg.clone());
-                self.state.soulsmod_studio.status_text = msg.clone();
-                self.notify_toast(msg, false)
-            }
-            Err(e) => {
-                let msg = format!("灌入法环地图失败：{e}");
-                self.state.studio3d.error = Some(msg.clone());
-                self.notify_toast(msg, true)
-            }
-        }
     }
 }
 

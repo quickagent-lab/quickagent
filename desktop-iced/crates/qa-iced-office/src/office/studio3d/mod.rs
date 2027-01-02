@@ -12,7 +12,7 @@ mod navigation;
 mod node_editor;
 mod orientation_cube;
 mod timeline;
-mod viewport;
+pub(crate) mod viewport;
 
 use iced::widget::{button, column, container, row, space, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Shadow, Vector};

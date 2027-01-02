@@ -22,6 +22,14 @@ pub enum SoulsModField {
     ContainerQuery,
     MapId,
     MapFilter,
+    InjectModelPath,
+    InjectAssetId,
+    InjectPosX,
+    InjectPosY,
+    InjectPosZ,
+    InjectYaw,
+    InjectScale,
+    InjectCollisionTpl,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +92,17 @@ pub enum SoulsModMessage {
     LoadMapToStudio3D(String),
     LoadMapRegion3x3ToStudio3D(String),
     MapExportedToStudio3D(Result<Value, String>),
+    // Embedded Elden Ring 3D Viewport (powered by reusable quick3d WGPU engine)
+    MapViewportOrbit(f32, f32),
+    MapViewportPan(f32, f32),
+    MapViewportZoom(f32),
+    MapViewportSetShading(qa_3d_core::ShadingMode),
+    MapViewportResetView,
+    OpenCurrentMapInStudio3D,
+    // Elden Ring-specific custom model injection (cleanly separated from generic Studio3D)
+    InjectFromStudio3DModel,
+    InjectCustomModelFile,
+    InjectCustomModelDone(Result<Value, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -131,12 +150,25 @@ pub struct SoulsModStudioState {
     pub last_exported_obj: Option<String>,
     // Tab 5: Pre-Flight & Crash Diagnostics
     pub last_diagnosis: Option<Value>,
-    // Tab 6: Zero-Unpack VFS & AI Smithbox Map Studio
+    // Tab 6: Zero-Unpack VFS & Embedded Elden Ring 3D Map Studio
     pub map_id: String,
     pub map_filter: String,
     pub vfs_status: Option<Value>,
     pub map_summary: Option<Value>,
     pub batch_map_report: Option<Value>,
+    /// Dedicated embedded WGPU 3D viewport state inside SoulsMod (reuses quick3d renderer).
+    pub map_3d: Option<Box<crate::state::Studio3DState>>,
+    pub map_sidecar_path: Option<String>,
+    pub map_3d_label: String,
+    pub inject_model_path: String,
+    pub inject_asset_id: String,
+    pub inject_pos_x: String,
+    pub inject_pos_y: String,
+    pub inject_pos_z: String,
+    pub inject_yaw: String,
+    pub inject_scale: String,
+    pub inject_collision_tpl: String,
+    pub inject_busy: bool,
     // Shared
     pub snapshot: Option<Value>,
     pub activity_log: Vec<String>,
@@ -188,11 +220,23 @@ impl Default for SoulsModStudioState {
             container_detail: None,
             last_exported_obj: None,
             last_diagnosis: None,
-            map_id: "m28_00_00_00".into(),
+            map_id: "m60_43_31_00".into(),
             map_filter: String::new(),
             vfs_status: None,
             map_summary: None,
             batch_map_report: None,
+            map_3d: None,
+            map_sidecar_path: None,
+            map_3d_label: String::new(),
+            inject_model_path: String::new(),
+            inject_asset_id: "AEG099_901".into(),
+            inject_pos_x: "12.5".into(),
+            inject_pos_y: "48.0".into(),
+            inject_pos_z: "-18.2".into(),
+            inject_yaw: "0.0".into(),
+            inject_scale: "1.0".into(),
+            inject_collision_tpl: "aeg099_001".into(),
+            inject_busy: false,
             snapshot: None,
             activity_log: Vec::new(),
             busy: false,

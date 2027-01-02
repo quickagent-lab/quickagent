@@ -289,7 +289,7 @@ pub fn view_soulsmod_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
             tab_btn("hks", "③ HKS 脚本"),
             tab_btn("containers", "④ 容器/FLVER"),
             tab_btn("diagnose", "⑤ 体检诊断"),
-            tab_btn("maps", "⑥ 地图与 VFS"),
+            tab_btn("maps", "⑥ 地图与 3D 视口"),
             space::horizontal(),
             status_line,
         ]
@@ -306,7 +306,7 @@ pub fn view_soulsmod_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         "hks" => hks::view_hks_tab(st, scan, p),
         "containers" | "pipeline" => containers::view_containers_tab(st, snap, scan, p),
         "diagnose" => diagnose::view_diagnose_tab(st, p),
-        "maps" => maps::view_maps_tab(st, p),
+        "maps" => maps::view_maps_tab(st, app.graphics.software(), p),
         _ => radar::view_radar_tab(st, scan, p),
     };
 

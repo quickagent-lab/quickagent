@@ -128,7 +128,7 @@ pub(super) fn view_top_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
     } else {
         "导出 / 渲染"
     };
-    let mut right_row = row![
+    let right_group = row![
         ceramic_icon_btn(
             ToolIcon::Undo,
             "撤销 (Ctrl+Z)",
@@ -167,48 +167,16 @@ pub(super) fn view_top_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
             p,
             Message::Studio3D(Studio3DMessage::ToggleInspector),
         ),
+        primary_emerald_btn(
+            export_label,
+            p,
+            Message::Studio3D(Studio3DMessage::ToggleTopMenu(Some(
+                Studio3DTopMenu::Export,
+            ))),
+        ),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-
-    if st.soulsmod_map_sidecar.is_some() {
-        let inject_label = if st.soulsmod_injecting {
-            "灌入法环中…"
-        } else {
-            "灌入法环地图"
-        };
-        let is_dark = p.bg_paper.r < 0.3;
-        let gold_ink = if is_dark {
-            Color::from_rgb(0.98, 0.80, 0.38)
-        } else {
-            Color::from_rgb(0.58, 0.34, 0.05)
-        };
-        let gold_bg = Color::from_rgba(0.95, 0.68, 0.22, if is_dark { 0.22 } else { 0.18 });
-        let gold_hover = Color::from_rgba(0.95, 0.68, 0.22, 0.32);
-        right_row = right_row.push(
-            button(
-                text(inject_label)
-                    .size(11.4)
-                    .font(semibold_font())
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(gold_ink),
-            )
-            .padding([6, 11])
-            .style(flat_button(gold_bg, gold_hover, gold_ink, 8.0.into()))
-            .on_press(Message::Studio3D(
-                Studio3DMessage::InjectSelectedToEldenRing,
-            )),
-        );
-    }
-
-    let right_group = right_row.push(primary_emerald_btn(
-        export_label,
-        p,
-        Message::Studio3D(Studio3DMessage::ToggleTopMenu(Some(
-            Studio3DTopMenu::Export,
-        ))),
-    ));
 
     container(
         row![
