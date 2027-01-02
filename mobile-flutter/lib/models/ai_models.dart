@@ -191,22 +191,52 @@ class RemoteWorkspaceFile {
   }
 }
 
+class CloudWorkspaceInfo {
+  final String name;
+  final String path;
+  final bool isGit;
+  final int updatedMs;
+
+  const CloudWorkspaceInfo({
+    required this.name,
+    required this.path,
+    this.isGit = false,
+    this.updatedMs = 0,
+  });
+
+  factory CloudWorkspaceInfo.fromJson(Map<String, dynamic> j) =>
+      CloudWorkspaceInfo(
+        name: j['name']?.toString() ?? '',
+        path: j['path']?.toString() ?? '',
+        isGit: j['is_git'] == true,
+        updatedMs: (j['updated_ms'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class RemoteDesktopNode {
   final String id;
+  final String nodeKind; // 'desktop' | 'cloud'
   final String name;
   final String workspace;
+  final String workspaceRoot;
   final bool online;
   final int latencyMs;
   final String? shareRoomId;
   final String? shareId;
+  final List<CloudWorkspaceInfo> workspaces;
 
   const RemoteDesktopNode({
     required this.id,
+    this.nodeKind = 'desktop',
     required this.name,
     required this.workspace,
+    this.workspaceRoot = '',
     this.online = true,
     this.latencyMs = 14,
     this.shareRoomId,
     this.shareId,
+    this.workspaces = const [],
   });
+
+  bool get isCloud => nodeKind == 'cloud';
 }

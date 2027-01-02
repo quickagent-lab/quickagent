@@ -213,11 +213,19 @@ impl RemoteNodeHub {
 pub(super) struct RegisterBody {
     node_id: String,
     #[serde(default)]
+    node_kind: String,
+    #[serde(default)]
     name: String,
     #[serde(default)]
     os: String,
     #[serde(default)]
     workspace: String,
+    #[serde(default)]
+    workspace_path: String,
+    #[serde(default)]
+    workspace_root: String,
+    #[serde(default)]
+    workspaces: Value,
     #[serde(default)]
     active_task_id: String,
     #[serde(default)]
@@ -236,6 +244,8 @@ pub(super) struct RegisterBody {
     model: String,
     #[serde(default)]
     models: Value,
+    #[serde(default)]
+    permission_mode: String,
     #[serde(default)]
     wait_ms: u64,
 }
@@ -285,11 +295,23 @@ pub(super) async fn register(
         return Err(error(StatusCode::BAD_REQUEST, "无效的节点标识"));
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let node_kind = match body.node_kind.trim() {
+        "cloud" => "cloud",
+        _ => "desktop",
+    };
     let snapshot = json!({
         "node_id": node_id,
-        "name": if body.name.trim().is_empty() { "桌面 QuickAgent" } else { body.name.trim() },
+        "node_kind": node_kind,
+        "name": if body.name.trim().is_empty() {
+            if node_kind == "cloud" { "云端 QuickAgent" } else { "桌面 QuickAgent" }
+        } else {
+            body.name.trim()
+        },
         "os": body.os.trim(),
         "workspace": body.workspace.trim(),
+        "workspace_path": body.workspace_path.trim(),
+        "workspace_root": body.workspace_root.trim(),
+        "workspaces": if body.workspaces.is_array() { body.workspaces } else { json!([]) },
         "active_task_id": body.active_task_id.trim(),
         "running": body.running,
         "sessions": if body.sessions.is_array() { body.sessions } else { json!([]) },
@@ -299,6 +321,7 @@ pub(super) async fn register(
         "plan": if body.plan.is_array() { body.plan } else { json!([]) },
         "model": body.model.trim(),
         "models": if body.models.is_array() { body.models } else { json!([]) },
+        "permission_mode": body.permission_mode.trim(),
     });
 
     let (mut commands, wake) = hub

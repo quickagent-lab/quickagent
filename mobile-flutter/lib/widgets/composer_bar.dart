@@ -37,7 +37,7 @@ class QaComposerBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = palette;
     final permCoral = permissionMode.isDangerous;
-    final isRemote = mode == AiWorkMode.remotePc;
+    final showContextChip = contextChipLabel.trim().isNotEmpty;
 
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
@@ -56,7 +56,7 @@ class QaComposerBar extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (isRemote) ...[
+                if (showContextChip) ...[
                   InkWell(
                     onTap: onTapContextChip,
                     borderRadius: BorderRadius.circular(999),

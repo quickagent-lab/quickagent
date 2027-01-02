@@ -162,6 +162,87 @@ class _AiSessionsDrawer extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 children: s.aiMode == AiWorkMode.cloud
                     ? [
+                        if (s.hasOnlineCloud) ...[
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Row(
+                              children: [
+                                Text(
+                                  '云端项目工作区',
+                                  style: TextStyle(
+                                    color: p.ink3,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const Spacer(),
+                                GestureDetector(
+                                  onTap: () => _promptCreateCloudWorkspace(context, s),
+                                  child: Text(
+                                    '+ 新建项目',
+                                    style: TextStyle(
+                                      color: p.brandDeep,
+                                      fontSize: 11.8,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: s.cloudWorkspaces.map((ws) {
+                              final on = ws.name == s.activeCloudNode.workspace;
+                              return GestureDetector(
+                                onTap: () async {
+                                  Navigator.pop(context);
+                                  final err = await s.switchCloudWorkspace(ws.name);
+                                  if (context.mounted && err != null) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(err)),
+                                    );
+                                  }
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: on ? p.brandMist : p.bgTint,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const QaFileIcon(
+                                        'folder',
+                                        size: 14,
+                                        isDir: true,
+                                        openDir: true,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        ws.name,
+                                        style: TextStyle(
+                                          color: on ? p.brandDeep : p.ink1,
+                                          fontSize: 12,
+                                          fontWeight: on
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 14),
+                        ],
                         _DrawerSectionHeader(
                           palette: p,
                           title: '云端对话',
@@ -416,6 +497,104 @@ class _SessionRow extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+Future<void> _promptCreateCloudWorkspace(
+  BuildContext context,
+  AppState s,
+) async {
+  final p = s.palette;
+  final ctrl = TextEditingController();
+  bool initGit = true;
+  final result = await showDialog<({String name, bool initGit})>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlg) => AlertDialog(
+        backgroundColor: p.bgPaper,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          '新建云端项目',
+          style: TextStyle(
+            color: p.ink1,
+            fontSize: 15.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '在 122 服务器 /yunpan/workspace/ 下创建文件夹：',
+              style: TextStyle(color: p.ink3, fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: p.bgTint,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: TextField(
+                controller: ctrl,
+                autofocus: true,
+                style: TextStyle(color: p.ink1, fontSize: 14),
+                decoration: InputDecoration(
+                  hintText: '输入项目文件夹名…',
+                  hintStyle: TextStyle(color: p.ink4, fontSize: 13),
+                  border: InputBorder.none,
+                ),
+                onSubmitted: (v) =>
+                    Navigator.pop(ctx, (name: v, initGit: initGit)),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Checkbox(
+                  value: initGit,
+                  activeColor: p.brand,
+                  onChanged: (v) => setDlg(() => initGit = v ?? true),
+                ),
+                Expanded(
+                  child: Text(
+                    '初始化 Git 仓库',
+                    style: TextStyle(color: p.ink2, fontSize: 12.2),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('取消', style: TextStyle(color: p.ink3)),
+          ),
+          InkPillButton(
+            palette: p,
+            label: '创建',
+            compact: true,
+            onTap: () => Navigator.pop(ctx, (name: ctrl.text, initGit: initGit)),
+          ),
+        ],
+      ),
+    ),
+  );
+  ctrl.dispose();
+  if (result == null || result.name.trim().isEmpty) return;
+  final err = await s.createCloudWorkspace(
+    result.name.trim(),
+    initGit: result.initGit,
+  );
+  if (context.mounted) {
+    Navigator.pop(context);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(err ?? '已创建并切换到云端项目：${result.name.trim()}'),
       ),
     );
   }

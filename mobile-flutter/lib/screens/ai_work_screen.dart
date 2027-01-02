@@ -77,7 +77,7 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
       );
       return;
     }
-    if (s.remoteControlLive && s.hasOnlineDesktop) {
+    if (s.activeModeLive && s.activeModeOnline) {
       if (target.endsWith('/')) {
         _openRemoteCode(initialTab: 1);
         return;
@@ -135,6 +135,281 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _openCloudWorkspaceSheet() async {
+    final s = widget.state;
+    final p = s.palette;
+    s.refreshCloudWorkspaces();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.bgPaper,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => AnimatedBuilder(
+        animation: s,
+        builder: (ctx, _) {
+          final workspaces = s.cloudWorkspaces;
+          final currentWs = s.activeCloudNode.workspace;
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 14),
+                      decoration: BoxDecoration(
+                        color: p.ink4.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '云端项目工作区',
+                              style: TextStyle(
+                                color: p.ink1,
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              s.hasOnlineCloud
+                                  ? '${s.activeCloudNode.name} · /yunpan/workspace'
+                                  : '云端服务器节点未在线',
+                              style: TextStyle(color: p.ink3, fontSize: 11.8),
+                            ),
+                          ],
+                        ),
+                      ),
+                      InkPillButton(
+                        palette: p,
+                        label: '新建项目',
+                        icon: Icons.create_new_folder_outlined,
+                        compact: true,
+                        onTap: s.hasOnlineCloud
+                            ? () {
+                                Navigator.pop(ctx);
+                                _promptCreateCloudProject();
+                              }
+                            : null,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (!s.hasOnlineCloud)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '当前云端服务器未上线，请稍后刷新重试',
+                              style: TextStyle(color: p.ink3, fontSize: 13),
+                            ),
+                          ),
+                          InkPillButton(
+                            palette: p,
+                            label: '刷新',
+                            compact: true,
+                            onTap: () => s.syncRemoteNodesNow(),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 280),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: workspaces.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (_, i) {
+                          final ws = workspaces[i];
+                          final active = ws.name == currentWs;
+                          return ShadowPaperCard(
+                            palette: p,
+                            active: active,
+                            color: active ? p.brandMist : p.bgPaper,
+                            radius: 15,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 11,
+                            ),
+                            onTap: () async {
+                              Navigator.pop(ctx);
+                              final err = await s.switchCloudWorkspace(ws.name);
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(err ?? '已切换到云端项目：${ws.name}'),
+                                  ),
+                                );
+                              }
+                            },
+                            child: Row(
+                              children: [
+                                const QaFileIcon(
+                                  'folder',
+                                  size: 20,
+                                  isDir: true,
+                                  openDir: true,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        ws.name,
+                                        style: TextStyle(
+                                          color: active ? p.brandDeep : p.ink1,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      Text(
+                                        ws.isGit
+                                            ? '${ws.path} · Git 仓库'
+                                            : ws.path,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: p.ink3,
+                                          fontSize: 11.2,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (active)
+                                  Icon(
+                                    Icons.check_rounded,
+                                    color: p.brandDeep,
+                                    size: 18,
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _promptCreateCloudProject() async {
+    final s = widget.state;
+    final p = s.palette;
+    final ctrl = TextEditingController();
+    bool initGit = true;
+    final result = await showDialog<({String name, bool initGit})>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          backgroundColor: p.bgPaper,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(
+            '新建云端项目工作区',
+            style: TextStyle(
+              color: p.ink1,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '将在 122 服务器 /yunpan/workspace/ 下创建独立项目文件夹：',
+                style: TextStyle(color: p.ink3, fontSize: 12),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: p.bgTint,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  style: TextStyle(color: p.ink1, fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: '输入项目文件夹名（如 my-service）',
+                    hintStyle: TextStyle(color: p.ink4, fontSize: 13),
+                    border: InputBorder.none,
+                  ),
+                  onSubmitted: (v) =>
+                      Navigator.pop(ctx, (name: v, initGit: initGit)),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Checkbox(
+                    value: initGit,
+                    activeColor: p.brand,
+                    onChanged: (v) => setDlg(() => initGit = v ?? true),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '自动初始化 Git 仓库（支持 Diff 审阅）',
+                      style: TextStyle(color: p.ink2, fontSize: 12.2),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('取消', style: TextStyle(color: p.ink3)),
+            ),
+            InkPillButton(
+              palette: p,
+              label: '创建并切换',
+              compact: true,
+              onTap: () =>
+                  Navigator.pop(ctx, (name: ctrl.text, initGit: initGit)),
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
+    if (result == null || result.name.trim().isEmpty) return;
+    final err = await s.createCloudWorkspace(
+      result.name.trim(),
+      initGit: result.initGit,
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(err ?? '已创建并切换到云端项目：${result.name.trim()}'),
+        ),
+      );
+    }
   }
 
   void _openModeAndNodeSwitcher() {
@@ -206,7 +481,9 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                             ),
                           ),
                           Text(
-                            '手机随身对话与文档生成 · 不依赖电脑开机',
+                            s.hasOnlineCloud
+                                ? '${s.activeCloudNode.name} · 工作区 ${s.activeCloudNode.workspace} · 在线'
+                                : '操作云端服务器项目 · 当前未检测到在线服务器节点',
                             style: TextStyle(color: p.ink3, fontSize: 12),
                           ),
                         ],
@@ -521,7 +798,7 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                if (isRemote) ...[
+                if (isRemote || s.cloudControlLive) ...[
                   ShadowPaperCard(
                     palette: p,
                     radius: 999,
@@ -612,7 +889,7 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
 
           // Main canvas: switching indicator, welcome, or grouped Pure-Paper editorial thread
           Expanded(
-            child: (isRemote && s.remoteSwitching)
+            child: s.activeModeSwitching
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 28),
@@ -629,7 +906,7 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                           ),
                           const SizedBox(height: 14),
                           Text(
-                            '正在切换桌面会话…',
+                            isRemote ? '正在切换桌面会话…' : '正在切换云端会话…',
                             style: TextStyle(
                               color: p.ink1,
                               fontSize: 15,
@@ -662,7 +939,9 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                                     ? (s.hasOnlineDesktop
                                         ? '$userName，要控制电脑做什么？'
                                         : '暂未检测到在线电脑')
-                                    : '$userName，想聊点什么？',
+                                    : (s.hasOnlineCloud
+                                        ? '$userName，要在云端服务器做什么？'
+                                        : '云端服务器节点未在线'),
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   color: p.ink1,
@@ -677,7 +956,9 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                                     ? (s.hasOnlineDesktop
                                         ? '当前已连 ${s.activeDesktop.name} · ${s.activeDesktop.workspace}'
                                         : '请在电脑上用最新 QuickAgent 登录同一 Hub 账号（${s.device?.server ?? ''}），上线后会自动出现在这里')
-                                    : '左上角打开抽屉查看全部历史会话与工作区',
+                                    : (s.hasOnlineCloud
+                                        ? '当前已连 ${s.activeCloudNode.name} · 项目工作区 ${s.activeCloudNode.workspace}'
+                                        : '请检查 122 服务器 quickagent-cloud-agent 与 quickagent-cloud-bridge 服务'),
                                 textAlign: TextAlign.center,
                                 style: TextStyle(color: p.ink3, fontSize: 12.5),
                               ),
@@ -689,6 +970,29 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                                   compact: true,
                                   onTap: () => s.syncRemoteNodesNow(),
                                 ),
+                              ] else if (!isRemote && !s.demoMode) ...[
+                                const SizedBox(height: 16),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    if (s.hasOnlineCloud) ...[
+                                      InkPillButton(
+                                        palette: p,
+                                        label: '切换 / 新建云端项目',
+                                        icon: Icons.create_new_folder_outlined,
+                                        compact: true,
+                                        onTap: _openCloudWorkspaceSheet,
+                                      ),
+                                    ] else ...[
+                                      InkPillButton(
+                                        palette: p,
+                                        label: '刷新云端服务器',
+                                        compact: true,
+                                        onTap: () => s.syncRemoteNodesNow(),
+                                      ),
+                                    ],
+                                  ],
+                                ),
                               ],
                             ],
                           ),
@@ -698,12 +1002,12 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
           ),
 
           // Live expandable Task Plan Bar (hidden on empty new chats)
-          if (isRemote && s.remotePlanSteps.isNotEmpty && msgs.isNotEmpty)
+          if (s.activePlanSteps.isNotEmpty && msgs.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
               child: _LiveTaskPlanBar(
                 palette: p,
-                steps: s.remotePlanSteps,
+                steps: s.activePlanSteps,
               ),
             )
           else if (s.demoMode && msgs.isNotEmpty)
@@ -720,12 +1024,22 @@ class _AiWorkScreenState extends State<AiWorkScreen> {
                 ? (s.hasOnlineDesktop
                     ? '指挥 ${s.activeDesktop.name}，或 @ 引用远程源码…'
                     : '等待电脑端 QuickAgent 上线…')
-                : '问问 QuickAgent…',
+                : (s.hasOnlineCloud
+                    ? '指挥云端服务器（${s.activeCloudNode.workspace}）跑项目或写代码…'
+                    : '等待云端服务器节点上线…'),
             mode: s.aiMode,
-            contextChipLabel: s.hasOnlineDesktop
-                ? '${s.activeDesktop.name} · ${s.activeDesktop.workspace} · ${s.activeDesktop.latencyMs}ms'
-                : '暂无在线电脑 · 点击刷新',
-            onTapContextChip: _openModeAndNodeSwitcher,
+            contextChipLabel: isRemote
+                ? (s.hasOnlineDesktop
+                    ? '${s.activeDesktop.name} · ${s.activeDesktop.workspace} · ${s.activeDesktop.latencyMs}ms'
+                    : '暂无在线电脑 · 点击刷新')
+                : (s.hasOnlineCloud
+                    ? '${s.activeCloudNode.name} · ${s.activeCloudNode.workspace}'
+                    : (s.demoMode ? '' : '云端服务器离线 · 点击刷新')),
+            onTapContextChip: isRemote
+                ? _openModeAndNodeSwitcher
+                : (s.hasOnlineCloud
+                    ? _openCloudWorkspaceSheet
+                    : () => s.syncRemoteNodesNow()),
             permissionMode: s.permissionMode,
             onChangePermission: s.setPermissionMode,
             modelName: s.selectedModel,

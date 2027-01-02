@@ -38,7 +38,7 @@ class _RemoteCodeScreenState extends State<RemoteCodeScreen> {
     _tab = widget.initialTab;
     _diffIdx = widget.initialDiffIndex;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (widget.state.remoteControlLive) {
+      if (widget.state.activeModeLive) {
         if (_tab == 0) {
           widget.state.refreshRealRemoteDiff();
         } else {

@@ -85,6 +85,19 @@ class AppState extends ChangeNotifier {
   ];
   final Map<String, String> _remoteModelProvider = {};
 
+  List<RemoteDesktopNode> cloudNodes = const [];
+  int activeCloudIdx = 0;
+  bool cloudControlLive = false;
+  bool cloudSwitching = false;
+  List<TaskPlanStep> cloudPlanSteps = [];
+  List<CloudWorkspaceInfo> cloudWorkspaces = [];
+  String? _pendingCloudSwitchTaskId;
+  DateTime? _pendingCloudSwitchUntil;
+  String _lastCloudFingerprint = '';
+  final Map<String, List<AiTurnMessage>> _cachedCloudMsgs = {};
+  final Map<String, List<TaskPlanStep>> _cachedCloudPlans = {};
+  final Map<String, String> _cloudModelProvider = {};
+
   List<RemoteDesktopNode> desktopNodes = const [
     RemoteDesktopNode(
       id: 'pc-win11',
@@ -147,7 +160,21 @@ class AppState extends ChangeNotifier {
 
   bool get isLoggedIn => device != null || demoMode;
 
+  bool get hasOnlineCloud => cloudNodes.any((n) => n.online);
+
   bool get hasOnlineDesktop => desktopNodes.any((n) => n.online);
+
+  RemoteDesktopNode get activeCloudNode => cloudNodes.isEmpty
+      ? const RemoteDesktopNode(
+          id: 'cloud_none',
+          nodeKind: 'cloud',
+          name: '云端服务器未在线',
+          workspace: 'default',
+          workspaceRoot: '/yunpan/workspace',
+          online: false,
+          latencyMs: 0,
+        )
+      : cloudNodes[activeCloudIdx.clamp(0, cloudNodes.length - 1)];
 
   RemoteDesktopNode get activeDesktop => desktopNodes.isEmpty
       ? const RemoteDesktopNode(
@@ -158,6 +185,21 @@ class AppState extends ChangeNotifier {
           latencyMs: 0,
         )
       : desktopNodes[activeDesktopIdx.clamp(0, desktopNodes.length - 1)];
+
+  RemoteDesktopNode get activeModeNode =>
+      aiMode == AiWorkMode.cloud ? activeCloudNode : activeDesktop;
+
+  bool get activeModeLive =>
+      aiMode == AiWorkMode.cloud ? cloudControlLive : remoteControlLive;
+
+  bool get activeModeOnline =>
+      aiMode == AiWorkMode.cloud ? hasOnlineCloud : hasOnlineDesktop;
+
+  List<TaskPlanStep> get activePlanSteps =>
+      aiMode == AiWorkMode.cloud ? cloudPlanSteps : remotePlanSteps;
+
+  bool get activeModeSwitching =>
+      aiMode == AiWorkMode.cloud ? cloudSwitching : remoteSwitching;
 
   HubRoom? get activeRoom {
     if (rooms.isEmpty) return null;
@@ -192,7 +234,7 @@ class AppState extends ChangeNotifier {
     return AiChatSession(
       id: 'cloud_empty',
       title: '云端对话',
-      workspace: '云端工作区',
+      workspace: activeCloudNode.workspace,
       model: selectedModel,
       timeLabel: '',
       mode: AiWorkMode.cloud,
@@ -229,6 +271,18 @@ class AppState extends ChangeNotifier {
   }
 
   void _clearDemoRemoteData() {
+    cloudNodes = [];
+    activeCloudIdx = 0;
+    cloudControlLive = false;
+    cloudSwitching = false;
+    cloudPlanSteps = [];
+    cloudWorkspaces = [];
+    _pendingCloudSwitchTaskId = null;
+    _pendingCloudSwitchUntil = null;
+    _lastCloudFingerprint = '';
+    _cachedCloudMsgs.clear();
+    _cachedCloudPlans.clear();
+
     desktopNodes = [];
     activeDesktopIdx = 0;
     remoteControlLive = false;
@@ -332,22 +386,48 @@ class AppState extends ChangeNotifier {
 
   void setPermissionMode(AiPermissionMode mode) {
     permissionMode = mode;
+    if (activeModeLive && device != null) {
+      final wire = switch (mode) {
+        AiPermissionMode.ask => 'ask',
+        AiPermissionMode.workspace => 'auto_project',
+        AiPermissionMode.full => 'full_auto',
+      };
+      hubApi.sendRemoteCommand(
+        device!,
+        nodeId: activeModeNode.id,
+        kind: 'set_permission',
+        payload: {'mode': wire},
+      );
+    }
     notifyListeners();
   }
 
   void setSelectedModel(String model) {
     selectedModel = model;
-    if (aiMode == AiWorkMode.remotePc && remoteControlLive && device != null) {
+    if (activeModeLive && device != null) {
+      final prov = aiMode == AiWorkMode.cloud
+          ? (_cloudModelProvider[model] ?? _remoteModelProvider[model] ?? '')
+          : (_remoteModelProvider[model] ?? _cloudModelProvider[model] ?? '');
       hubApi.sendRemoteCommand(
         device!,
-        nodeId: activeDesktop.id,
+        nodeId: activeModeNode.id,
         kind: 'set_model',
         payload: {
           'model': model,
-          'provider': _remoteModelProvider[model] ?? '',
+          'provider': prov,
         },
       );
     }
+    notifyListeners();
+  }
+
+  void selectCloudNode(int idx) {
+    if (cloudNodes.isEmpty) {
+      activeCloudIdx = 0;
+      notifyListeners();
+      return;
+    }
+    activeCloudIdx = idx.clamp(0, cloudNodes.length - 1);
     notifyListeners();
   }
 
@@ -361,35 +441,185 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  RemoteDesktopNode _parseRemoteNode(Map<String, dynamic> n) {
+    final nid = n['node_id']?.toString() ?? '';
+    final isCloud = n['node_kind']?.toString() == 'cloud' ||
+        nid.startsWith('cloud-');
+    final kind = isCloud ? 'cloud' : 'desktop';
+    final wsList = (n['workspaces'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(CloudWorkspaceInfo.fromJson)
+        .where((w) => w.name.isNotEmpty)
+        .toList();
+    return RemoteDesktopNode(
+      id: nid.isNotEmpty ? nid : (isCloud ? 'cloud' : 'pc'),
+      nodeKind: kind,
+      name: n['name']?.toString() ??
+          (isCloud ? '云端服务器' : '桌面 QuickAgent'),
+      workspace: n['workspace']?.toString() ?? 'default',
+      workspaceRoot: n['workspace_root']?.toString() ??
+          (isCloud ? '/yunpan/workspace' : ''),
+      online: n['online'] as bool? ?? true,
+      latencyMs: 12,
+      workspaces: wsList,
+    );
+  }
+
   Future<void> syncRemoteNodesNow() async {
     final d = device;
     if (d == null) return;
     try {
       final rawNodes = await hubApi.listRemoteNodes(d);
-      if (rawNodes.isEmpty) {
-        _clearDemoRemoteData();
-        notifyListeners();
-        return;
+      final rawCloud = rawNodes
+          .where((n) =>
+              n['node_kind']?.toString() == 'cloud' ||
+              (n['node_id']?.toString().startsWith('cloud-') ?? false))
+          .toList();
+      final rawDesktop = rawNodes
+          .where((n) =>
+              n['node_kind']?.toString() != 'cloud' &&
+              !(n['node_id']?.toString().startsWith('cloud-') ?? false))
+          .toList();
+
+      bool anyChanged = false;
+
+      if (rawCloud.isEmpty) {
+        if (cloudControlLive || cloudNodes.isNotEmpty) {
+          cloudNodes = [];
+          activeCloudIdx = 0;
+          cloudControlLive = false;
+          cloudSwitching = false;
+          cloudPlanSteps = [];
+          cloudWorkspaces = [];
+          _lastCloudFingerprint = '';
+          anyChanged = true;
+        }
+      } else {
+        final wasOffline = !cloudControlLive;
+        cloudControlLive = true;
+        cloudNodes = rawCloud.map(_parseRemoteNode).toList();
+        if (activeCloudIdx >= cloudNodes.length) activeCloudIdx = 0;
+        if (cloudNodes[activeCloudIdx].workspaces.isNotEmpty) {
+          cloudWorkspaces = cloudNodes[activeCloudIdx].workspaces;
+        }
+        if (_applyLiveNodeSnapshot(rawCloud[activeCloudIdx], isCloud: true)) {
+          anyChanged = true;
+        }
+        if (wasOffline || cloudWorkspaces.isEmpty) {
+          refreshCloudWorkspaces();
+        }
       }
-      remoteControlLive = true;
-      desktopNodes = rawNodes.map((n) {
-        return RemoteDesktopNode(
-          id: n['node_id']?.toString() ?? 'pc',
-          name: n['name']?.toString() ?? '桌面 QuickAgent',
-          workspace: n['workspace']?.toString() ?? '默认工作区',
-          online: n['online'] as bool? ?? true,
-          latencyMs: 12,
-        );
-      }).toList();
-      if (activeDesktopIdx >= desktopNodes.length) {
-        activeDesktopIdx = 0;
+
+      if (rawDesktop.isEmpty) {
+        if (remoteControlLive || desktopNodes.isNotEmpty) {
+          desktopNodes = [];
+          activeDesktopIdx = 0;
+          remoteControlLive = false;
+          remoteSwitching = false;
+          remotePlanSteps = [];
+          _lastRemoteFingerprint = '';
+          anyChanged = true;
+        }
+      } else {
+        remoteControlLive = true;
+        desktopNodes = rawDesktop.map(_parseRemoteNode).toList();
+        if (activeDesktopIdx >= desktopNodes.length) activeDesktopIdx = 0;
+        if (_applyLiveNodeSnapshot(rawDesktop[activeDesktopIdx], isCloud: false)) {
+          anyChanged = true;
+        }
       }
-      final activeRaw = rawNodes[activeDesktopIdx];
-      final changed = _applyLiveRemoteSnapshot(activeRaw);
-      if (changed) {
+
+      if (anyChanged) {
         notifyListeners();
       }
     } catch (_) {}
+  }
+
+  Future<void> refreshCloudWorkspaces() async {
+    if (!cloudControlLive || device == null) return;
+    try {
+      final res = await hubApi.sendRemoteCommand(
+        device!,
+        nodeId: activeCloudNode.id,
+        kind: 'list_workspaces',
+        waitResult: true,
+      );
+      if (res['ok'] == true && res['data'] is Map<String, dynamic>) {
+        final raw = res['data']['workspaces'] as List? ?? const [];
+        cloudWorkspaces = raw
+            .whereType<Map<String, dynamic>>()
+            .map(CloudWorkspaceInfo.fromJson)
+            .where((w) => w.name.isNotEmpty)
+            .toList();
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<String?> createCloudWorkspace(String name, {bool initGit = false}) async {
+    final clean = name.trim();
+    if (clean.isEmpty) return '请输入项目文件夹名称';
+    if (!cloudControlLive || device == null) return '云端服务器节点未在线';
+    try {
+      final res = await hubApi.sendRemoteCommand(
+        device!,
+        nodeId: activeCloudNode.id,
+        kind: 'create_workspace',
+        payload: {'name': clean, 'init_git': initGit},
+        waitResult: true,
+      );
+      if (res['ok'] == true) {
+        if (res['data'] is Map<String, dynamic>) {
+          final raw = res['data']['workspaces'] as List? ?? const [];
+          if (raw.isNotEmpty) {
+            cloudWorkspaces = raw
+                .whereType<Map<String, dynamic>>()
+                .map(CloudWorkspaceInfo.fromJson)
+                .where((w) => w.name.isNotEmpty)
+                .toList();
+          }
+        }
+        activeCloudSessionId = '';
+        cloudPlanSteps = [];
+        _lastCloudFingerprint = '';
+        remoteEditedFiles.clear();
+        remoteWorkspaceFiles.clear();
+        await syncRemoteNodesNow();
+        notifyListeners();
+        return null;
+      }
+      return res['error']?.toString() ?? '创建云端工作区失败';
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String?> switchCloudWorkspace(String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) return '工作区名称无效';
+    if (!cloudControlLive || device == null) return '云端服务器节点未在线';
+    try {
+      final res = await hubApi.sendRemoteCommand(
+        device!,
+        nodeId: activeCloudNode.id,
+        kind: 'switch_workspace',
+        payload: {'name': clean},
+        waitResult: true,
+      );
+      if (res['ok'] == true) {
+        activeCloudSessionId = '';
+        cloudPlanSteps = [];
+        _lastCloudFingerprint = '';
+        remoteEditedFiles.clear();
+        remoteWorkspaceFiles.clear();
+        await syncRemoteNodesNow();
+        notifyListeners();
+        return null;
+      }
+      return res['error']?.toString() ?? '切换云端工作区失败';
+    } catch (e) {
+      return e.toString().replaceFirst('Exception: ', '');
+    }
   }
 
   static bool _looksLikeErrorText(String text) {
@@ -527,8 +757,10 @@ class AppState extends ChangeNotifier {
     return [for (final k in order) if (stepsById[k] != null) stepsById[k]!];
   }
 
-  bool _applyLiveRemoteSnapshot(Map<String, dynamic> raw) {
-    final nodeName = raw['name']?.toString() ?? '桌面端';
+  bool _applyLiveNodeSnapshot(Map<String, dynamic> raw, {required bool isCloud}) {
+    final mode = isCloud ? AiWorkMode.cloud : AiWorkMode.remotePc;
+    final nodeName = raw['name']?.toString() ?? (isCloud ? '云端服务器' : '桌面端');
+    final nodeWs = raw['workspace']?.toString() ?? 'default';
     final activeTid = raw['active_task_id']?.toString() ?? '';
     final rawBlocks = raw['blocks'] as List? ?? const [];
     final rawApproval = raw['pending_approval'];
@@ -536,20 +768,34 @@ class AppState extends ChangeNotifier {
     final rawPlan = raw['plan'];
     final rawModel = raw['model']?.toString().trim() ?? '';
     final rawModels = raw['models'] as List? ?? const [];
+    final rawWorkspaces = raw['workspaces'] as List? ?? const [];
 
     // Guard against stale heartbeat bouncing the user back to the previous session
-    if (_pendingSwitchTaskId != null) {
-      if (activeTid == _pendingSwitchTaskId) {
-        _pendingSwitchTaskId = null;
-        _pendingSwitchUntil = null;
-        remoteSwitching = false;
-      } else if (_pendingSwitchUntil != null &&
-          DateTime.now().isBefore(_pendingSwitchUntil!)) {
+    final pendingTid = isCloud ? _pendingCloudSwitchTaskId : _pendingSwitchTaskId;
+    final pendingUntil = isCloud ? _pendingCloudSwitchUntil : _pendingSwitchUntil;
+    if (pendingTid != null) {
+      if (activeTid == pendingTid) {
+        if (isCloud) {
+          _pendingCloudSwitchTaskId = null;
+          _pendingCloudSwitchUntil = null;
+          cloudSwitching = false;
+        } else {
+          _pendingSwitchTaskId = null;
+          _pendingSwitchUntil = null;
+          remoteSwitching = false;
+        }
+      } else if (pendingUntil != null && DateTime.now().isBefore(pendingUntil)) {
         return false;
       } else {
-        _pendingSwitchTaskId = null;
-        _pendingSwitchUntil = null;
-        remoteSwitching = false;
+        if (isCloud) {
+          _pendingCloudSwitchTaskId = null;
+          _pendingCloudSwitchUntil = null;
+          cloudSwitching = false;
+        } else {
+          _pendingSwitchTaskId = null;
+          _pendingSwitchUntil = null;
+          remoteSwitching = false;
+        }
       }
     }
 
@@ -557,22 +803,29 @@ class AppState extends ChangeNotifier {
         ? ((rawBlocks.last as Map)['text']?.toString() ?? '')
         : '';
     final fingerprint =
-        '$activeTid|${rawBlocks.length}|${lastText.hashCode}|${rawSessions.length}|${rawPlan is List ? rawPlan.length : 0}|$rawModel|${rawModels.length}|${rawApproval != null}';
-    if (fingerprint == _lastRemoteFingerprint && !remoteSwitching) {
+        '$nodeWs|$activeTid|${rawBlocks.length}|${lastText.hashCode}|${rawSessions.length}|${rawPlan is List ? rawPlan.length : 0}|$rawModel|${rawModels.length}|${rawWorkspaces.length}|${rawApproval != null}';
+    final prevFp = isCloud ? _lastCloudFingerprint : _lastRemoteFingerprint;
+    final switchingNow = isCloud ? cloudSwitching : remoteSwitching;
+    if (fingerprint == prevFp && !switchingNow) {
       return false;
     }
-    _lastRemoteFingerprint = fingerprint;
+    if (isCloud) {
+      _lastCloudFingerprint = fingerprint;
+    } else {
+      _lastRemoteFingerprint = fingerprint;
+    }
 
-    // Sync real desktop model catalog (from desktop `models` list, or fallback from real sessions)
+    // Sync real model catalog for the active mode (or when available)
+    final modelProviderMap = isCloud ? _cloudModelProvider : _remoteModelProvider;
     final syncedModels = <String>[];
-    _remoteModelProvider.clear();
+    modelProviderMap.clear();
     for (final rm in rawModels) {
       if (rm is Map) {
         final mid = rm['model_id']?.toString().trim() ?? '';
         final pid = rm['provider_id']?.toString().trim() ?? '';
         if (mid.isNotEmpty) {
           if (!syncedModels.contains(mid)) syncedModels.add(mid);
-          if (pid.isNotEmpty) _remoteModelProvider[mid] = pid;
+          if (pid.isNotEmpty) modelProviderMap[mid] = pid;
         }
       } else if (rm is String && rm.trim().isNotEmpty) {
         final mid = rm.trim();
@@ -591,25 +844,32 @@ class AppState extends ChangeNotifier {
         activeSessionModel = m;
       }
     }
-    if (syncedModels.isNotEmpty) {
-      availableModels = syncedModels;
-    }
-    final nextModel = rawModel.isNotEmpty ? rawModel : activeSessionModel;
-    if (nextModel.isNotEmpty) {
-      if (!availableModels.contains(nextModel)) {
-        availableModels = [nextModel, ...availableModels];
+    if (aiMode == mode) {
+      if (syncedModels.isNotEmpty) {
+        availableModels = syncedModels;
       }
-      selectedModel = nextModel;
+      final nextModel = rawModel.isNotEmpty ? rawModel : activeSessionModel;
+      if (nextModel.isNotEmpty) {
+        if (!availableModels.contains(nextModel)) {
+          availableModels = [nextModel, ...availableModels];
+        }
+        selectedModel = nextModel;
+      }
     }
 
-    // Extract real live task plan (empty when desktop is on a fresh empty chat)
-    if (rawBlocks.isEmpty) {
-      remotePlanSteps = [];
+    // Extract real live task plan
+    final nextPlan = rawBlocks.isEmpty
+        ? <TaskPlanStep>[]
+        : (() {
+            final structuredPlan = _parseStructuredPlan(rawPlan);
+            return structuredPlan.isNotEmpty
+                ? structuredPlan
+                : _extractPlanFromBlocks(rawBlocks);
+          })();
+    if (isCloud) {
+      cloudPlanSteps = nextPlan;
     } else {
-      final structuredPlan = _parseStructuredPlan(rawPlan);
-      remotePlanSteps = structuredPlan.isNotEmpty
-          ? structuredPlan
-          : _extractPlanFromBlocks(rawBlocks);
+      remotePlanSteps = nextPlan;
     }
 
     PendingCommandApproval? approval;
@@ -642,7 +902,7 @@ class AppState extends ChangeNotifier {
           : (rawText, null);
       final isLast = i == rawBlocks.length - 1;
       liveMsgs.add(AiTurnMessage(
-        id: 'live_${activeTid}_$i',
+        id: 'live_${isCloud ? "c" : "r"}_${activeTid}_$i',
         isUser: isUser,
         isTool: isTool,
         isError: isErr,
@@ -659,20 +919,20 @@ class AppState extends ChangeNotifier {
         id: 'live_appr_${approval.id}',
         isUser: false,
         heading: '$nodeName 等待你审批',
-        text: approval.reason.isEmpty ? '电脑端请求执行以下操作：' : approval.reason,
+        text: approval.reason.isEmpty ? '节点请求执行以下操作：' : approval.reason,
         approval: approval,
         timestamp: DateTime.now(),
       ));
     }
 
-    // Cache live messages & plan per task_id so switching back is 0ms instant
+    final cachedMsgsMap = isCloud ? _cachedCloudMsgs : _cachedRemoteMsgs;
+    final cachedPlansMap = isCloud ? _cachedCloudPlans : _cachedRemotePlans;
     if (activeTid.isNotEmpty) {
-      _cachedRemoteMsgs[activeTid] = List<AiTurnMessage>.from(liveMsgs);
-      _cachedRemotePlans[activeTid] = List<TaskPlanStep>.from(remotePlanSteps);
+      cachedMsgsMap[activeTid] = List<AiTurnMessage>.from(liveMsgs);
+      cachedPlansMap[activeTid] = List<TaskPlanStep>.from(nextPlan);
     }
 
-    // Replace remote sessions list with real desktop sessions (filtering internal archivist jobs)
-    aiSessions.removeWhere((s) => s.mode == AiWorkMode.remotePc);
+    aiSessions.removeWhere((s) => s.mode == mode);
     if (rawSessions.isNotEmpty) {
       for (final rs in rawSessions) {
         if (rs is! Map<String, dynamic>) continue;
@@ -689,41 +949,57 @@ class AppState extends ChangeNotifier {
         aiSessions.add(AiChatSession(
           id: tid,
           title: title,
-          workspace: rs['workspace']?.toString() ?? activeDesktop.workspace,
+          workspace: rs['workspace']?.toString() ?? nodeWs,
           model: rs['model']?.toString() ?? selectedModel,
-          timeLabel: rs['status']?.toString() == 'running' ? '运行中' : '电脑端',
-          mode: AiWorkMode.remotePc,
+          timeLabel: rs['status']?.toString() == 'running'
+              ? '运行中'
+              : (isCloud ? '云端' : '电脑端'),
+          mode: mode,
           messages: isCur
               ? liveMsgs
-              : List<AiTurnMessage>.from(_cachedRemoteMsgs[tid] ?? const []),
+              : List<AiTurnMessage>.from(cachedMsgsMap[tid] ?? const []),
         ));
       }
-      activeRemoteSessionId = activeTid;
-    } else {
-      const fallbackId = 'remote_live_main';
+      if (isCloud) {
+        activeCloudSessionId = activeTid;
+      } else {
+        activeRemoteSessionId = activeTid;
+      }
+    } else if (activeTid.isNotEmpty || liveMsgs.isNotEmpty) {
+      final fallbackId = isCloud ? 'cloud_live_main' : 'remote_live_main';
       aiSessions.add(AiChatSession(
         id: fallbackId,
-        title: '$nodeName · ${activeDesktop.workspace}',
-        workspace: activeDesktop.workspace,
+        title: '$nodeName · $nodeWs',
+        workspace: nodeWs,
         model: selectedModel,
         timeLabel: '实时',
-        mode: AiWorkMode.remotePc,
+        mode: mode,
         messages: liveMsgs,
       ));
-      activeRemoteSessionId = fallbackId;
+      if (isCloud) {
+        activeCloudSessionId = fallbackId;
+      } else {
+        activeRemoteSessionId = fallbackId;
+      }
+    } else {
+      if (isCloud) {
+        activeCloudSessionId = '';
+      } else {
+        activeRemoteSessionId = '';
+      }
     }
     return true;
   }
 
   Future<void> refreshRealRemoteDiff() async {
-    if (!remoteControlLive || device == null) return;
+    if (!activeModeLive || device == null) return;
     remoteDiffLoading = true;
     remoteRpcError = null;
     notifyListeners();
     try {
       final res = await hubApi.sendRemoteCommand(
         device!,
-        nodeId: activeDesktop.id,
+        nodeId: activeModeNode.id,
         kind: 'get_diff',
         waitResult: true,
       );
@@ -769,14 +1045,14 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refreshRealRemoteFiles({String query = ''}) async {
-    if (!remoteControlLive || device == null) return;
+    if (!activeModeLive || device == null) return;
     remoteFilesLoading = true;
     remoteRpcError = null;
     notifyListeners();
     try {
       final res = await hubApi.sendRemoteCommand(
         device!,
-        nodeId: activeDesktop.id,
+        nodeId: activeModeNode.id,
         kind: 'list_files',
         payload: {'query': query},
         waitResult: true,
@@ -806,11 +1082,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<String?> loadRealRemoteFileContent(String relPath) async {
-    if (!remoteControlLive || device == null) return null;
+    if (!activeModeLive || device == null) return null;
     try {
       final res = await hubApi.sendRemoteCommand(
         device!,
-        nodeId: activeDesktop.id,
+        nodeId: activeModeNode.id,
         kind: 'read_file',
         payload: {'path': relPath},
         waitResult: true,
@@ -836,32 +1112,46 @@ class AppState extends ChangeNotifier {
 
   void selectAiSession(AiChatSession session) {
     aiMode = session.mode;
-    if (session.mode == AiWorkMode.cloud) {
+    final isCloud = session.mode == AiWorkMode.cloud;
+    final changed = isCloud
+        ? activeCloudSessionId != session.id
+        : activeRemoteSessionId != session.id;
+    if (isCloud) {
       activeCloudSessionId = session.id;
-      notifyListeners();
-      return;
+    } else {
+      activeRemoteSessionId = session.id;
     }
-    final changed = activeRemoteSessionId != session.id;
-    activeRemoteSessionId = session.id;
-    if (remoteControlLive && device != null && changed) {
-      _pendingSwitchTaskId = session.id;
-      _pendingSwitchUntil = DateTime.now().add(const Duration(seconds: 12));
-      final hasCached = (_cachedRemoteMsgs[session.id]?.isNotEmpty ?? false);
-      remoteSwitching = !hasCached;
-      _lastRemoteFingerprint = '';
-      remotePlanSteps = _cachedRemotePlans[session.id] ?? [];
+    final live = isCloud ? cloudControlLive : remoteControlLive;
+    final targetNodeId = isCloud ? activeCloudNode.id : activeDesktop.id;
+    if (live && device != null && changed) {
+      if (isCloud) {
+        _pendingCloudSwitchTaskId = session.id;
+        _pendingCloudSwitchUntil = DateTime.now().add(const Duration(seconds: 12));
+        final hasCached = (_cachedCloudMsgs[session.id]?.isNotEmpty ?? false);
+        cloudSwitching = !hasCached;
+        _lastCloudFingerprint = '';
+        cloudPlanSteps = _cachedCloudPlans[session.id] ?? [];
+      } else {
+        _pendingSwitchTaskId = session.id;
+        _pendingSwitchUntil = DateTime.now().add(const Duration(seconds: 12));
+        final hasCached = (_cachedRemoteMsgs[session.id]?.isNotEmpty ?? false);
+        remoteSwitching = !hasCached;
+        _lastRemoteFingerprint = '';
+        remotePlanSteps = _cachedRemotePlans[session.id] ?? [];
+      }
       notifyListeners();
       hubApi
           .sendRemoteCommand(
             device!,
-            nodeId: activeDesktop.id,
+            nodeId: targetNodeId,
             kind: 'switch_session',
             payload: {'task_id': session.id},
           )
           .whenComplete(() {
         for (final ms in const [250, 600, 1100, 1800, 2800, 4200, 6500, 9000]) {
           Future<void>.delayed(Duration(milliseconds: ms), () {
-            if (_pendingSwitchTaskId == session.id) {
+            final pending = isCloud ? _pendingCloudSwitchTaskId : _pendingSwitchTaskId;
+            if (pending == session.id) {
               syncRemoteNodesNow();
             }
           });
@@ -875,19 +1165,42 @@ class AppState extends ChangeNotifier {
   void startNewAiSession({AiWorkMode? forMode}) {
     final mode = forMode ?? aiMode;
     aiMode = mode;
+    final isCloud = mode == AiWorkMode.cloud;
     final id = 's_${DateTime.now().microsecondsSinceEpoch}';
     final created = AiChatSession(
       id: id,
-      title: mode == AiWorkMode.cloud ? '新云端对话' : '新远程任务',
-      workspace: mode == AiWorkMode.cloud ? '云端工作区' : activeDesktop.workspace,
+      title: isCloud ? '新云端对话' : '新远程任务',
+      workspace: isCloud ? activeCloudNode.workspace : activeDesktop.workspace,
       model: selectedModel,
       timeLabel: '刚刚',
       mode: mode,
       messages: [],
     );
     aiSessions.insert(0, created);
-    if (mode == AiWorkMode.cloud) {
+    if (isCloud) {
       activeCloudSessionId = id;
+      cloudPlanSteps = [];
+      cloudSwitching = false;
+      _lastCloudFingerprint = '';
+      if (cloudControlLive && device != null) {
+        _pendingCloudSwitchTaskId = '';
+        _pendingCloudSwitchUntil = DateTime.now().add(const Duration(seconds: 8));
+        hubApi
+            .sendRemoteCommand(
+              device!,
+              nodeId: activeCloudNode.id,
+              kind: 'new_session',
+            )
+            .whenComplete(() {
+          for (final ms in const [300, 800, 1600]) {
+            Future<void>.delayed(Duration(milliseconds: ms), () {
+              if (_pendingCloudSwitchTaskId == '') {
+                syncRemoteNodesNow();
+              }
+            });
+          }
+        });
+      }
     } else {
       activeRemoteSessionId = id;
       remotePlanSteps = [];
@@ -1880,108 +2193,93 @@ class AppState extends ChangeNotifier {
       text: clean,
       timestamp: DateTime.now(),
     ));
-    _pendingSwitchTaskId = null;
-    _pendingSwitchUntil = null;
-    remoteSwitching = false;
-    _lastRemoteFingerprint = '';
+    final isCloud = session.mode == AiWorkMode.cloud;
+    if (isCloud) {
+      _pendingCloudSwitchTaskId = null;
+      _pendingCloudSwitchUntil = null;
+      cloudSwitching = false;
+      _lastCloudFingerprint = '';
+    } else {
+      _pendingSwitchTaskId = null;
+      _pendingSwitchUntil = null;
+      remoteSwitching = false;
+      _lastRemoteFingerprint = '';
+    }
     notifyListeners();
 
-    if (session.mode == AiWorkMode.remotePc) {
-      if (remoteControlLive && device != null) {
-        // Optimistic status until desktop streams real reply
-        final pendingId = 'pending_${DateTime.now().microsecondsSinceEpoch}';
-        session.messages.add(AiTurnMessage(
-          id: pendingId,
-          isUser: false,
-          text: '已发送给 **${activeDesktop.name}**，正在等待桌面端执行…',
-          timestamp: DateTime.now(),
-        ));
-        notifyListeners();
-        hubApi
-            .sendRemoteCommand(
-              device!,
-              nodeId: activeDesktop.id,
-              kind: 'send_prompt',
-              payload: {'text': clean, 'model': selectedModel},
-            )
-            .then((_) {
-          for (final ms in const [500, 1200, 2500, 4500, 7500]) {
-            Future<void>.delayed(Duration(milliseconds: ms), () {
-              syncRemoteNodesNow();
-            });
-          }
-        }).catchError((Object err) {
-          session.messages.removeWhere((m) => m.id == pendingId);
-          session.messages.add(AiTurnMessage(
-            id: 'err_${DateTime.now().microsecondsSinceEpoch}',
-            isUser: false,
-            isError: true,
-            text: '发送到电脑端失败：${err.toString().replaceFirst('Exception: ', '')}',
-            timestamp: DateTime.now(),
-          ));
-          notifyListeners();
-        });
-        return;
-      }
-      if (!demoMode) {
+    final nodeLive = isCloud ? cloudControlLive : remoteControlLive;
+    final targetNode = isCloud ? activeCloudNode : activeDesktop;
+    final permWire = switch (permissionMode) {
+      AiPermissionMode.ask => 'ask',
+      AiPermissionMode.workspace => 'auto_project',
+      AiPermissionMode.full => 'full_auto',
+    };
+
+    if (nodeLive && device != null) {
+      final pendingId = 'pending_${DateTime.now().microsecondsSinceEpoch}';
+      session.messages.add(AiTurnMessage(
+        id: pendingId,
+        isUser: false,
+        text: isCloud
+            ? '已发送给 **${targetNode.name}**（工作区 `${targetNode.workspace}`），正在云端执行…'
+            : '已发送给 **${targetNode.name}**，正在等待桌面端执行…',
+        timestamp: DateTime.now(),
+      ));
+      notifyListeners();
+      hubApi
+          .sendRemoteCommand(
+            device!,
+            nodeId: targetNode.id,
+            kind: 'send_prompt',
+            payload: {
+              'text': clean,
+              'model': selectedModel,
+              'permission_mode': permWire,
+            },
+          )
+          .then((_) {
+        for (final ms in const [500, 1200, 2500, 4500, 7500, 12000]) {
+          Future<void>.delayed(Duration(milliseconds: ms), () {
+            syncRemoteNodesNow();
+          });
+        }
+      }).catchError((Object err) {
+        session.messages.removeWhere((m) => m.id == pendingId);
         session.messages.add(AiTurnMessage(
           id: 'err_${DateTime.now().microsecondsSinceEpoch}',
           isUser: false,
           isError: true,
-          text: '当前没有在线桌面端，请先确认电脑端 QuickAgent 已登录同一 Hub 服务器。',
+          text:
+              '发送到${isCloud ? "云端服务器" : "电脑端"}失败：${err.toString().replaceFirst('Exception: ', '')}',
           timestamp: DateTime.now(),
         ));
         notifyListeners();
-        return;
-      }
+      });
+      return;
+    }
+
+    if (!demoMode) {
+      session.messages.add(AiTurnMessage(
+        id: 'err_${DateTime.now().microsecondsSinceEpoch}',
+        isUser: false,
+        isError: true,
+        text: isCloud
+            ? '当前云端服务器节点未在线，请确认 122 服务器上的 quickagent-cloud-agent 与 quickagent-cloud-bridge 服务正在运行。'
+            : '当前没有在线桌面端，请先确认电脑端 QuickAgent 已登录同一 Hub 服务器。',
+        timestamp: DateTime.now(),
+      ));
+      notifyListeners();
+      return;
     }
 
     Future<void>.delayed(const Duration(milliseconds: 420), () {
-      if (session.mode == AiWorkMode.cloud) {
-        session.messages.add(AiTurnMessage(
-          id: 'a_${DateTime.now().microsecondsSinceEpoch}',
-          isUser: false,
-          heading: '云端 QuickAgent 已收到指令',
-          text: '已使用 $selectedModel 处理你的请求：「$clean」。点击下方文档可在内置 Markdown 阅读器查看。',
-          bullets: const [
-            '云端推理完成，不依赖本地电脑开机。',
-            '结果可一键转发至 Hub 群聊或私密云盘。',
-          ],
-          fileLinks: [
-            AiBulletLink(
-              badge: 'md',
-              title: '云端执行摘要.md',
-              subtitle: '点击内置阅读',
-              markdownContent: '''# 云端执行摘要
-
-> 模型：`$selectedModel` · 权限：`${permissionMode.label}`
-
-## 你的指令
-$clean
-
-## 处理结论
-1. 已按无边框纸面风格生成结构化回复。
-2. 支持直接复制、转发到 Hub 聊天或存入私密云盘。
-''',
-            ),
-          ],
-          durationLabel: '耗时 1.4s',
-          timestamp: DateTime.now(),
-        ));
-      } else {
-        session.messages.add(AiTurnMessage(
-          id: 'r_${DateTime.now().microsecondsSinceEpoch}',
-          isUser: false,
-          heading: '已派发到 ${activeDesktop.name}',
-          text: '目标工作区 `${activeDesktop.workspace}` 已收到指令：「$clean」。',
-          bullets: [
-            '通道：Hub 中继 · ${activeDesktop.latencyMs}ms',
-            '代码改动可在右上角「代码」按钮中以单栏 Diff 审阅。',
-          ],
-          durationLabel: '耗时 0.8s',
-          timestamp: DateTime.now(),
-        ));
-      }
+      session.messages.add(AiTurnMessage(
+        id: 'demo_${DateTime.now().microsecondsSinceEpoch}',
+        isUser: false,
+        heading: isCloud ? '云端演示回复' : '远程演示回复',
+        text: '演示模式已收到：「$clean」',
+        timestamp: DateTime.now(),
+      ));
       notifyListeners();
     });
   }
@@ -1995,7 +2293,7 @@ $clean
         msgs[i] = m.copyWith(
           approval: m.approval!.copyWith(decision: decision),
         );
-        if (remoteControlLive && device != null) {
+        if (activeModeLive && device != null) {
           final mapped = switch (decision) {
             'once' => 'once',
             'session' => 'project',
@@ -2003,7 +2301,7 @@ $clean
           };
           hubApi.sendRemoteCommand(
             device!,
-            nodeId: activeDesktop.id,
+            nodeId: activeModeNode.id,
             kind: 'decide_approval',
             payload: {'call_id': callId, 'decision': mapped},
           );
