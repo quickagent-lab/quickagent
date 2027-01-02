@@ -19,6 +19,10 @@
     "soulsmod__extract_flver_to_studio3d",
     "soulsmod__generate_weapon_list_lua",
     "soulsmod__build_pack",
-    "soulsmod__diagnose_pack"
+    "soulsmod__diagnose_pack",
+    "soulsmod__vfs_status",
+    "soulsmod__msb_inspect",
+    "soulsmod__msb_batch_edit",
+    "soulsmod__load_map_into_studio3d"
   ]
 }

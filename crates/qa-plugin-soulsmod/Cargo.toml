@@ -8,10 +8,13 @@ description = "Pure-Rust FromSoftware / Elden Ring Mod Studio: regulation.bin, B
 aes = "0.9"
 anyhow = "1.0"
 axum = "0.8"
+base64 = "0.22"
 chrono = "0.4"
 flate2 = "1"
 libloading = "0.8"
+num-bigint = "0.4"
 quick-xml = "0.41"
+rayon = "1.12"
 regex = "1.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

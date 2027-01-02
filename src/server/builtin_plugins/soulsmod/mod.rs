@@ -35,6 +35,8 @@ fn is_mutating_tool(name: &str) -> bool {
             | "soulsmod__extract_flver_to_studio3d"
             | "soulsmod__generate_weapon_list_lua"
             | "soulsmod__build_pack"
+            | "soulsmod__msb_batch_edit"
+            | "soulsmod__load_map_into_studio3d"
     )
 }
 
@@ -342,6 +344,74 @@ pub(crate) async fn execute_tool(
             }
             let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
             notify_ui("sync_state", true, json!({ "source": name }));
+            Ok(res)
+        }
+        "soulsmod__vfs_status" => {
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("vfs_status"));
+                for k in ["vanilla_dir", "mod_a_dir", "output_dir"] {
+                    if let Some(p) = resolve_opt(&root, &args, k) {
+                        obj.insert(k.into(), json!(p));
+                    }
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", false, json!({ "source": name }));
+            Ok(res)
+        }
+        "soulsmod__msb_inspect" => {
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("msb_inspect"));
+                for k in ["vanilla_dir", "mod_a_dir", "output_dir"] {
+                    if let Some(p) = resolve_opt(&root, &args, k) {
+                        obj.insert(k.into(), json!(p));
+                    }
+                }
+            }
+            tokio::task::spawn_blocking(move || ws.apply_action(payload)).await?
+        }
+        "soulsmod__msb_batch_edit" => {
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("msb_batch_edit"));
+                for k in ["source_dir", "output_dir"] {
+                    if let Some(p) = resolve_opt(&root, &args, k) {
+                        obj.insert(k.into(), json!(p));
+                    }
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", true, json!({ "source": name }));
+            Ok(res)
+        }
+        "soulsmod__load_map_into_studio3d" => {
+            let open_3d = args["open_in_studio3d"].as_bool().unwrap_or(true);
+            let mut payload = args.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("action".into(), json!("msb_export_studio3d"));
+                for k in ["vanilla_dir", "mod_a_dir", "output_dir", "out_obj_path"] {
+                    if let Some(p) = resolve_opt(&root, &args, k) {
+                        obj.insert(k.into(), json!(p));
+                    }
+                }
+            }
+            let res = tokio::task::spawn_blocking(move || ws.apply_action(payload)).await??;
+            notify_ui("sync_state", false, json!({ "source": name }));
+            if open_3d {
+                if let Some(obj_path) = res["obj_path"].as_str() {
+                    push_studio_action(
+                        "studio3d",
+                        "import_asset",
+                        json!({
+                            "path": obj_path,
+                            "focus": true,
+                            "source": "soulsmod_map",
+                        }),
+                    );
+                }
+            }
             Ok(res)
         }
         other => anyhow::bail!("Unknown soulsmod tool: {other}"),

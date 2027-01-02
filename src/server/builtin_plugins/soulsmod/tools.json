@@ -191,5 +191,64 @@
         "mod_a_dir": { "type": "string", "description": "Optional Mod A baseline directory (e.g. Convergence) for Havok ITEM delta comparison." }
       }
     }
+  },
+  {
+    "name": "soulsmod__vfs_status",
+    "description": "Mount or inspect the pure-Rust Zero-Unpack Elden Ring BHD5/BDT dynamic Virtual Filesystem (reads Data0..3.bdt + DLC.bdt on demand with 0 GB UXM disk unpack, layered under output_dir and Mod A overlays).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "vanilla_dir": { "type": "string" },
+        "mod_a_dir": { "type": "string" },
+        "output_dir": { "type": "string" }
+      }
+    }
+  },
+  {
+    "name": "soulsmod__msb_inspect",
+    "description": "Inspect any Elden Ring map (.msb.dcx, e.g. m28_00_00_00 Midra's Manse or m61_47_35_00 Abyssal Woods) via Zero-Unpack VFS: counts MapPieces, Assets, Enemies, Collisions (including DisableTorrent flags), and Regions (including HorseRideOverride Block/Permit cubes).",
+    "inputSchema": {
+      "type": "object",
+      "required": ["map_id"],
+      "properties": {
+        "map_id": { "type": "string", "description": "Map ID such as m28_00_00_00 or m61_47_35_00" },
+        "filter": { "type": "string", "description": "Optional case-insensitive filter on part/region/model name" },
+        "max_samples": { "type": "integer" },
+        "vanilla_dir": { "type": "string" },
+        "mod_a_dir": { "type": "string" },
+        "output_dir": { "type": "string" }
+      }
+    }
+  },
+  {
+    "name": "soulsmod__msb_batch_edit",
+    "description": "High-speed multi-core AI Smithbox batch query & lossless binary mutator across ALL .msb.dcx maps (e.g. 634 Convergence maps in <1s). Presets: 'unlock_riding_everywhere' (flips all HorseRideOverride Block cubes 1->2 AND all Collision.DisableTorrent 1->0), 'unlock_riding_regions_only', 'unlock_fast_travel_everywhere', 'audit_only'. Set dry_run=true to preview exact counts before writing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "preset": { "type": "string", "enum": ["unlock_riding_everywhere", "unlock_riding_regions_only", "unlock_fast_travel_everywhere", "audit_only"] },
+        "dry_run": { "type": "boolean", "description": "Preview affected maps/counts without writing files (default true)." },
+        "source_dir": { "type": "string", "description": "Mod folder containing mod/map/mapstudio/*.msb.dcx (defaults to configured mod_a_dir)." },
+        "output_dir": { "type": "string", "description": "Target output mod folder to write patched .msb.dcx overlays (defaults to configured output_dir)." },
+        "map_prefix": { "type": "string", "description": "Optional prefix filter like 'm28_' or 'm61_'." },
+        "name_filter": { "type": "string", "description": "Optional case-insensitive part/model/region search term." }
+      }
+    }
+  },
+  {
+    "name": "soulsmod__load_map_into_studio3d",
+    "description": "Stream an Elden Ring map (.msb.dcx + MapPiece FLVER2 meshes + HorseRideOverride Region cubes + Enemy spawn markers) directly from Zero-Unpack BHD5/BDT + Mod overlay into QuickAgent Studio3D without UXM unpacking.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["map_id"],
+      "properties": {
+        "map_id": { "type": "string", "description": "Map ID such as m28_00_00_00 or m61_47_35_00" },
+        "max_map_pieces": { "type": "integer", "description": "Max MapPiece FLVER2 blocks to stream (default 16)" },
+        "include_regions": { "type": "boolean" },
+        "include_enemies": { "type": "boolean" },
+        "open_in_studio3d": { "type": "boolean" },
+        "out_obj_path": { "type": "string" }
+      }
+    }
   }
 ]

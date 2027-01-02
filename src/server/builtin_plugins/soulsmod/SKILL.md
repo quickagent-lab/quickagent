@@ -24,3 +24,8 @@ description: Pure-Rust FromSoftware / Elden Ring Mod Studio — native regulatio
    - 原生 DLL PE 编译时间戳与 `eldenring.exe` 跨版本兼容体检（标记老版本 DX12 Hook）
    - HKS/Lua 卫生体检（文件中段 BOM、块平衡、`_G.__index = dummy` 陷阱、`-1.7e38` 脏浮点、`hks_diag.log` 运行态回读）
    - ME3 日志 + Windows Application 事件日志 `Event 1000` 闪退偏移量与最后加载资产自动关联归因
+8. **AI Smithbox · 零解包动态地图工坊与全图批量改造**：
+   - 调 `soulsmod__vfs_status` 免 UXM 62GB 解包直接挂载 `Data0~3.bdt` + `DLC.bdt` + Mod 覆盖层。
+   - 调 `soulsmod__msb_inspect(map_id="m28_00_00_00")` 查看任意地图的 `MapPiece` / `Asset` / `Enemy` / `Collision.DisableTorrent` / `HorseRideOverride` 禁马立方体。
+   - 调 `soulsmod__msb_batch_edit(preset="unlock_riding_everywhere", dry_run=true/false)` 毫秒级并行扫描并无损改写全图 634+ 张 `.msb.dcx`（一键解除所有禁马立方体与禁马地面，免 DLL、不随游戏更新失效！）。
+   - 调 `soulsmod__load_map_into_studio3d(map_id="m28_00_00_00")` 零解包将任意地图地形 `FLVER2` + 禁马区域框 + 敌人出生点直接流式导入内置 **Studio3D** 视口！

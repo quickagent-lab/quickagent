@@ -607,3 +607,47 @@ pub fn extract_flver_to_obj(
     std::fs::write(out_obj_path, obj_text)?;
     Ok(report)
 }
+
+/// Lightweight parsed FLVER2 triangle mesh in memory (used by zero-unpack Studio3D map builder).
+#[derive(Clone, Debug)]
+pub struct Flver2Mesh {
+    pub vertices: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl Flver2Mesh {
+    pub fn parse(flver_bytes: &[u8]) -> Result<Self> {
+        let (obj_text, _) = flver2_to_obj(flver_bytes, "vfs", "flver", "memory")?;
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for line in obj_text.lines() {
+            if let Some(rest) = line.strip_prefix("v ") {
+                let mut it = rest.split_whitespace();
+                if let (Some(x), Some(y), Some(z)) = (it.next(), it.next(), it.next()) {
+                    if let (Ok(fx), Ok(fy), Ok(fz)) = (x.parse(), y.parse(), z.parse()) {
+                        vertices.push([fx, fy, fz]);
+                    }
+                }
+            } else if let Some(rest) = line.strip_prefix("f ") {
+                let mut idx = [0u32; 3];
+                let mut n = 0usize;
+                for tok in rest.split_whitespace().take(3) {
+                    let first = tok.split('/').next().unwrap_or("");
+                    if let Ok(v) = first.parse::<u32>() {
+                        if v > 0 {
+                            idx[n] = v - 1;
+                            n += 1;
+                        }
+                    }
+                }
+                if n == 3 {
+                    triangles.push(idx);
+                }
+            }
+        }
+        Ok(Self {
+            vertices,
+            triangles,
+        })
+    }
+}

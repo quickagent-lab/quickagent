@@ -4,11 +4,13 @@
 //! HKS/Lua 3-way function merging + Havok memory-slot & `SpEffect` conflict auditing,
 //! container unpack/repack, and ModEngine2 pack generation into one AI-drivable pipeline.
 
+pub mod bhd5;
 pub mod bnd4;
 pub mod dcx;
 pub mod diagnose;
 pub mod flver;
 pub mod hks_audit;
+pub mod msb;
 pub mod pipeline;
 pub mod regulation;
 pub mod routes;
@@ -619,5 +621,123 @@ end"#;
             "verified playable merged pack should have 0 blocking errors: {:#?}",
             report.checks
         );
+    }
+
+    #[test]
+    fn zero_unpack_bhd5_vfs_reads_vanilla_dlc_and_convergence_when_present() {
+        let game_dir = std::path::Path::new(r"E:\SteamLibrary\steamapps\common\ELDEN RING\Game");
+        if !game_dir.join("eldenring.exe").is_file() || !game_dir.join("Data0.bhd").is_file() {
+            return;
+        }
+        let mod_a = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER");
+        let t0 = std::time::Instant::now();
+        let vfs = bhd5::EldenVfs::mount(
+            game_dir,
+            mod_a.is_dir().then_some(mod_a),
+            None,
+        )
+        .expect("mount zero-unpack EldenVfs");
+        let st = vfs.status();
+        println!(
+            "ZERO-UNPACK VFS MOUNTED in {} ms: {:.2} GB across {} archives, {} vanilla entries",
+            t0.elapsed().as_millis(),
+            st.total_bdt_gb,
+            st.archives.len(),
+            st.total_vanilla_entries
+        );
+        for a in &st.archives {
+            println!("  [{}] salt={} entries={} size={:.1} MB", a.name, a.salt, a.entry_count, a.bdt_size_mb);
+        }
+        assert!(st.total_vanilla_entries > 40_000, "expected >40k vanilla BHD5 entries");
+
+        // 1. Stream Midra's Manse MSB directly from Vanilla DLC.bdt (0 GB disk unpack!)
+        let tc = dcx::discover_toolchain(&[game_dir.to_path_buf()]);
+        let (van_msb, src) = vfs
+            .read_vanilla_only("map/mapstudio/m28_00_00_00.msb.dcx")
+            .expect("stream m28_00_00_00.msb.dcx directly from DLC.bdt");
+        println!("Streamed vanilla Midra's Manse MSB from {src:?}: {} bytes", van_msb.len());
+        assert!(dcx::is_dcx(&van_msb), "decrypted BDT bytes must start with DCX magic");
+        let doc = msb::MsbeDocument::from_dcx_bytes(&van_msb, &tc).expect("parse vanilla m28_00_00_00 MSB");
+        let sum = doc.summarize("m28_00_00_00", "vanilla", None, 4);
+        println!(
+            "Vanilla m28_00_00_00: models={}, parts={}, regions={}, coll_disable_torrent={}",
+            sum.model_count, sum.part_count, sum.region_count, sum.collision_disable_torrent_count
+        );
+        assert!(sum.part_count > 1000);
+
+        // 2. Stream a real MapPiece FLVER2 mesh straight from DLC.bdt and export mini Studio3D scene!
+        let out_obj = std::env::temp_dir().join("qa_zero_unpack_m28_preview.obj");
+        let exp = msb::export_map_scene_for_studio3d(&vfs, "m28_00_00_00", &out_obj, 3, true, true, &tc)
+            .expect("zero-unpack Studio3D map export");
+        println!(
+            "ZERO-UNPACK STUDIO3D MAP EXPORT: src={} pieces={} regions={} enemies={} verts={} tris={}",
+            exp.msb_source, exp.map_pieces_loaded, exp.region_boxes_added, exp.enemy_markers_added, exp.total_vertices, exp.total_triangles
+        );
+        assert!(exp.map_pieces_loaded >= 1, "expected at least 1 MapPiece FLVER2 streamed from BDT");
+        assert!(exp.total_vertices > 500);
+        let _ = std::fs::remove_file(&out_obj);
+    }
+
+    #[test]
+    fn ai_smithbox_batch_audit_all_634_convergence_maps_and_roundtrip_patch() {
+        let conv = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER");
+        if !conv.join("mod/map/mapstudio").is_dir() {
+            return;
+        }
+        let tc = dcx::discover_toolchain(&[
+            std::path::PathBuf::from(r"E:\SteamLibrary\steamapps\common\ELDEN RING\Game"),
+            std::path::PathBuf::from(r"D:\downloads"),
+        ]);
+
+        // 1. Multi-core dry-run scan across ALL 634 Convergence 3.0.4 maps!
+        let rep = msb::batch_process_maps(
+            conv,
+            None,
+            "unlock_riding_everywhere",
+            None,
+            None,
+            true,
+            &tc,
+        )
+        .expect("batch scan all 634 Convergence maps");
+        println!(
+            "AI SMITHBOX BATCH SCAN ({} ms): scanned={} maps, affected={} maps, HorseRideOverride(Block)={}, Collision(DisableTorrent)={}",
+            rep.elapsed_ms,
+            rep.scanned_maps,
+            rep.affected_maps,
+            rep.total_horse_block_regions,
+            rep.total_collision_disable_torrent
+        );
+        for h in rep.hits.iter().take(10) {
+            println!(
+                "  [{}] horse_block={} coll_disable_torrent={}",
+                h.map_id, h.horse_block_regions_patched, h.collision_disable_torrent_patched
+            );
+        }
+        assert!(rep.scanned_maps >= 600);
+        assert!(rep.total_horse_block_regions > 0, "expected HorseRideOverride Block cubes");
+        assert!(rep.total_collision_disable_torrent > 0, "expected Collision DisableTorrent floors");
+
+        // 2. Real lossless write + re-parse roundtrip in temp dir on m11_10_00_00 + m28_00_00_00!
+        let tmp_out = std::env::temp_dir().join(format!("qa_msb_patch_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_out);
+        let patch_rep = msb::batch_process_maps(
+            conv,
+            Some(&tmp_out),
+            "unlock_riding_everywhere",
+            Some("m28_00_00_00"),
+            None,
+            false,
+            &tc,
+        )
+        .expect("patch m28_00_00_00");
+        assert_eq!(patch_rep.affected_maps, 1);
+        let patched_file = tmp_out.join("mod/map/mapstudio/m28_00_00_00.msb.dcx");
+        assert!(patched_file.is_file());
+        let reparsed = msb::MsbeDocument::load_file(&patched_file, &tc).expect("reparse patched m28");
+        let after = reparsed.summarize("m28_00_00_00", "patched", None, 2);
+        assert_eq!(after.horse_block_regions, 0, "all HorseRideOverride Block cubes must be cleared");
+        assert_eq!(after.collision_disable_torrent_count, 0, "all Collision.DisableTorrent must be cleared");
+        let _ = std::fs::remove_dir_all(&tmp_out);
     }
 }

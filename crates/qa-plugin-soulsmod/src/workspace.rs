@@ -7,7 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{OnceLock, RwLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -15,10 +15,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
+    bhd5::EldenVfs,
     dcx::{clean_path_display, discover_toolchain},
     diagnose::{DiagnoseReport, diagnose_mod_pack},
     flver::extract_flver_to_obj,
     hks_audit::{audit_and_merge_hks, parse_hks, replace_hks_function},
+    msb::{MsbeDocument, batch_process_maps, export_map_scene_for_studio3d},
     pipeline::{
         ModProjectConfig, RegistryScanResult, build_modengine_pack, repack_container_from_dir,
         scan_mod_registry, unpack_container_to_dir,
@@ -74,6 +76,8 @@ struct InnerState {
     activity_log: Vec<String>,
     last_exported_obj: Option<String>,
     last_diagnosis: Option<DiagnoseReport>,
+    vfs_cache_key: Option<(String, Option<String>, Option<String>)>,
+    vfs: Option<Arc<EldenVfs>>,
 }
 
 impl InnerState {
@@ -1225,8 +1229,193 @@ impl SoulsModWorkspace {
                 g.revision += 1;
                 Ok(val)
             }
+            "vfs_status" => {
+                let vfs = self.get_or_mount_vfs(
+                    payload["vanilla_dir"].as_str(),
+                    payload["mod_a_dir"].as_str(),
+                    payload["output_dir"].as_str(),
+                )?;
+                let st = vfs.status();
+                let summary = format!(
+                    "零解包动态 VFS 已就绪：{:.2} GB 原版资产 ({} 条目，免 62GB 解包)",
+                    st.total_bdt_gb, st.total_vanilla_entries
+                );
+                {
+                    let mut g = self.inner.write().unwrap();
+                    g.log_activity(summary);
+                    g.revision += 1;
+                }
+                Ok(serde_json::to_value(st)?)
+            }
+            "msb_inspect" => {
+                let map_id = payload["map_id"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow!("请提供 map_id（例如 m28_00_00_00 或 m61_47_35_00）"))?
+                    .trim()
+                    .trim_end_matches(".msb.dcx")
+                    .to_owned();
+                let filter = payload["filter"].as_str().filter(|s| !s.trim().is_empty());
+                let max_samples = payload["max_samples"].as_u64().unwrap_or(24) as usize;
+                let tc = self.inner.read().unwrap().config.toolchain.clone();
+                let vfs = self.get_or_mount_vfs(
+                    payload["vanilla_dir"].as_str(),
+                    payload["mod_a_dir"].as_str(),
+                    payload["output_dir"].as_str(),
+                )?;
+                let (bytes, src) = vfs.read_file(&format!("map/mapstudio/{map_id}.msb.dcx"))?;
+                let doc = MsbeDocument::from_dcx_bytes(&bytes, &tc)?;
+                let sum = doc.summarize(&map_id, &format!("{src:?}"), filter, max_samples);
+                Ok(serde_json::to_value(sum)?)
+            }
+            "msb_batch_edit" => {
+                let preset = payload["preset"]
+                    .as_str()
+                    .unwrap_or("unlock_riding_everywhere")
+                    .to_owned();
+                let dry_run = payload["dry_run"].as_bool().unwrap_or(true);
+                let map_prefix = payload["map_prefix"].as_str().filter(|s| !s.trim().is_empty());
+                let name_filter = payload["name_filter"].as_str().filter(|s| !s.trim().is_empty());
+                let (src_dir, out_dir, tc) = {
+                    let g = self.inner.read().unwrap();
+                    let src = payload["source_dir"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| g.config.mod_a_dir.as_deref().map(PathBuf::from))
+                        .or_else(|| g.config.output_dir.as_deref().map(PathBuf::from))
+                        .ok_or_else(|| anyhow!("请先配置 Mod A 目录或提供 source_dir"))?;
+                    let out = payload["output_dir"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| g.config.output_dir.as_deref().map(PathBuf::from));
+                    (src, out, g.config.toolchain.clone())
+                };
+                let report = batch_process_maps(
+                    &src_dir,
+                    out_dir.as_deref(),
+                    &preset,
+                    map_prefix,
+                    name_filter,
+                    dry_run,
+                    &tc,
+                )?;
+                let msg = format!(
+                    "AI Smithbox 批量地图{}完成（{} ms）：扫描 {} 张地图 · 命中 {} 张 · 禁马立方体 {} · 禁马地面 {}",
+                    if dry_run { "预演" } else { "写回" },
+                    report.elapsed_ms,
+                    report.scanned_maps,
+                    report.affected_maps,
+                    report.total_horse_block_regions,
+                    report.total_collision_disable_torrent
+                );
+                {
+                    let mut g = self.inner.write().unwrap();
+                    g.log_activity(msg);
+                    g.revision += 1;
+                }
+                Ok(serde_json::to_value(report)?)
+            }
+            "msb_export_studio3d" => {
+                let map_id = payload["map_id"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow!("请提供 map_id（例如 m28_00_00_00）"))?
+                    .trim()
+                    .trim_end_matches(".msb.dcx")
+                    .to_owned();
+                let max_pieces = payload["max_map_pieces"].as_u64().unwrap_or(16) as usize;
+                let include_regions = payload["include_regions"].as_bool().unwrap_or(true);
+                let include_enemies = payload["include_enemies"].as_bool().unwrap_or(true);
+                let (out_obj, tc) = {
+                    let g = self.inner.read().unwrap();
+                    let out = payload["out_obj_path"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| {
+                            let base = g
+                                .config
+                                .output_dir
+                                .as_deref()
+                                .map(PathBuf::from)
+                                .unwrap_or_else(std::env::temp_dir);
+                            base.join("studio3d_exports").join(format!("{map_id}_map.obj"))
+                        });
+                    (out, g.config.toolchain.clone())
+                };
+                let vfs = self.get_or_mount_vfs(
+                    payload["vanilla_dir"].as_str(),
+                    payload["mod_a_dir"].as_str(),
+                    payload["output_dir"].as_str(),
+                )?;
+                let rep = export_map_scene_for_studio3d(
+                    &vfs,
+                    &map_id,
+                    &out_obj,
+                    max_pieces,
+                    include_regions,
+                    include_enemies,
+                    &tc,
+                )?;
+                {
+                    let mut g = self.inner.write().unwrap();
+                    g.last_exported_obj = Some(rep.obj_path.clone());
+                    g.log_activity(format!(
+                        "零解包导出地图 {map_id} 到 Studio3D：{} 块地形 + {} 区域框 + {} 敌人点（{} 三角面）",
+                        rep.map_pieces_loaded,
+                        rep.region_boxes_added,
+                        rep.enemy_markers_added,
+                        rep.total_triangles
+                    ));
+                    g.revision += 1;
+                }
+                Ok(serde_json::to_value(rep)?)
+            }
             other => Err(anyhow!("Unknown soulsmod action: {other}")),
         }
+    }
+
+    fn get_or_mount_vfs(
+        &self,
+        vanilla_override: Option<&str>,
+        mod_a_override: Option<&str>,
+        output_override: Option<&str>,
+    ) -> Result<Arc<EldenVfs>> {
+        let (v_dir, a_dir, o_dir) = {
+            let g = self.inner.read().unwrap();
+            let v = vanilla_override
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| g.config.vanilla_dir.clone())
+                .or_else(|| g.config.toolchain.elden_ring_game_dir.clone())
+                .ok_or_else(|| anyhow!("请先配置原版 ELDEN RING/Game 目录以挂载零解包 VFS"))?;
+            let a = mod_a_override
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| g.config.mod_a_dir.clone());
+            let o = output_override
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| g.config.output_dir.clone());
+            let key = (v.clone(), a.clone(), o.clone());
+            if g.vfs_cache_key.as_ref() == Some(&key) {
+                if let Some(ref cached) = g.vfs {
+                    return Ok(Arc::clone(cached));
+                }
+            }
+            (v, a, o)
+        };
+        let mounted = Arc::new(EldenVfs::mount(
+            Path::new(&v_dir),
+            a_dir.as_deref().map(Path::new),
+            o_dir.as_deref().map(Path::new),
+        )?);
+        let mut g = self.inner.write().unwrap();
+        g.vfs_cache_key = Some((v_dir, a_dir, o_dir));
+        g.vfs = Some(Arc::clone(&mounted));
+        Ok(mounted)
     }
 
     fn snapshot_locked(&self, g: &InnerState) -> SoulsModSnapshot {
