@@ -20,6 +20,8 @@ pub enum SoulsModField {
     HksQuery,
     ContainerPath,
     ContainerQuery,
+    MapId,
+    MapFilter,
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +74,15 @@ pub enum SoulsModMessage {
     // Tab 5: Pre-Flight & Crash Diagnostics
     RunDiagnose,
     DiagnoseDone(Result<Value, String>),
+    // Tab 6: Zero-Unpack VFS & AI Smithbox Map Studio
+    MountVfs,
+    VfsLoaded(Result<Value, String>),
+    InspectMap(String),
+    MapInspected(Result<Value, String>),
+    BatchEditMaps { preset: String, dry_run: bool },
+    BatchMapsDone(Result<Value, String>),
+    LoadMapToStudio3D(String),
+    MapExportedToStudio3D(Result<Value, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +130,12 @@ pub struct SoulsModStudioState {
     pub last_exported_obj: Option<String>,
     // Tab 5: Pre-Flight & Crash Diagnostics
     pub last_diagnosis: Option<Value>,
+    // Tab 6: Zero-Unpack VFS & AI Smithbox Map Studio
+    pub map_id: String,
+    pub map_filter: String,
+    pub vfs_status: Option<Value>,
+    pub map_summary: Option<Value>,
+    pub batch_map_report: Option<Value>,
     // Shared
     pub snapshot: Option<Value>,
     pub activity_log: Vec<String>,
@@ -170,6 +187,11 @@ impl Default for SoulsModStudioState {
             container_detail: None,
             last_exported_obj: None,
             last_diagnosis: None,
+            map_id: "m28_00_00_00".into(),
+            map_filter: String::new(),
+            vfs_status: None,
+            map_summary: None,
+            batch_map_report: None,
             snapshot: None,
             activity_log: Vec::new(),
             busy: false,

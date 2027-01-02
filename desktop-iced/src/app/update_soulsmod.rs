@@ -141,6 +141,8 @@ impl QuickAgentApp {
                     SoulsModField::HksQuery => st.hks_query = val,
                     SoulsModField::ContainerPath => st.container_path = val,
                     SoulsModField::ContainerQuery => st.container_query = val,
+                    SoulsModField::MapId => st.map_id = val,
+                    SoulsModField::MapFilter => st.map_filter = val,
                 }
                 Task::none()
             }
@@ -690,6 +692,223 @@ impl QuickAgentApp {
                         self.state.soulsmod_studio.last_diagnosis = Some(v);
                         self.state.soulsmod_studio.active_tab = "diagnose".into();
                         return self.update_soulsmod(SoulsModMessage::RefreshState);
+                    }
+                    Err(e) => {
+                        self.state.soulsmod_studio.last_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            SoulsModMessage::MountVfs => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let st = &mut self.state.soulsmod_studio;
+                st.busy = true;
+                st.last_error = None;
+                st.active_tab = "maps".into();
+                st.status_text = "正在免 UXM 挂载原版 Data0~3 + DLC 零解包 VFS…".into();
+                let payload = json!({
+                    "action": "vfs_status",
+                    "vanilla_dir": st.vanilla_dir,
+                    "mod_a_dir": st.mod_a_dir,
+                    "output_dir": st.output_dir,
+                });
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.soulsmod_action(payload).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |r| Message::SoulsMod(SoulsModMessage::VfsLoaded(r)),
+                )
+            }
+            SoulsModMessage::VfsLoaded(res) => {
+                self.state.soulsmod_studio.busy = false;
+                match res {
+                    Ok(v) => {
+                        self.state.soulsmod_studio.last_error = None;
+                        let gb = v["total_bdt_gb"].as_f64().unwrap_or(0.0);
+                        let n = v["total_vanilla_entries"].as_u64().unwrap_or(0);
+                        self.state.soulsmod_studio.status_text = format!(
+                            "零解包 VFS 已就绪：{gb:.2} GB 原版+DLC（{n} 条资产 · 0 GB 占盘）"
+                        );
+                        self.state.soulsmod_studio.vfs_status = Some(v);
+                    }
+                    Err(e) => {
+                        self.state.soulsmod_studio.last_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            SoulsModMessage::InspectMap(map_id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let st = &mut self.state.soulsmod_studio;
+                st.busy = true;
+                st.last_error = None;
+                st.map_id = map_id.clone();
+                st.active_tab = "maps".into();
+                st.status_text = format!("正在通过零解包 VFS 读取地图 {map_id}.msb.dcx…");
+                let payload = json!({
+                    "action": "msb_inspect",
+                    "map_id": map_id,
+                    "filter": st.map_filter,
+                    "max_samples": 32,
+                    "vanilla_dir": st.vanilla_dir,
+                    "mod_a_dir": st.mod_a_dir,
+                    "output_dir": st.output_dir,
+                });
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.soulsmod_action(payload).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |r| Message::SoulsMod(SoulsModMessage::MapInspected(r)),
+                )
+            }
+            SoulsModMessage::MapInspected(res) => {
+                self.state.soulsmod_studio.busy = false;
+                match res {
+                    Ok(v) => {
+                        self.state.soulsmod_studio.last_error = None;
+                        let mid = v["map_id"].as_str().unwrap_or("");
+                        let parts = v["part_count"].as_u64().unwrap_or(0);
+                        let regs = v["region_count"].as_u64().unwrap_or(0);
+                        let hb = v["horse_block_regions"].as_u64().unwrap_or(0);
+                        let cd = v["collision_disable_torrent_count"].as_u64().unwrap_or(0);
+                        self.state.soulsmod_studio.status_text = format!(
+                            "地图 {mid}：{parts} 部件 · {regs} 区域 · 禁马立方体 {hb} · 禁马地面 {cd}"
+                        );
+                        self.state.soulsmod_studio.map_summary = Some(v);
+                    }
+                    Err(e) => {
+                        self.state.soulsmod_studio.last_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            SoulsModMessage::BatchEditMaps { preset, dry_run } => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let st = &mut self.state.soulsmod_studio;
+                st.busy = true;
+                st.last_error = None;
+                st.active_tab = "maps".into();
+                st.status_text = if dry_run {
+                    "正在多核并行扫描全图所有 .msb.dcx 禁马限制…".into()
+                } else {
+                    "正在多核无损改写全图禁马立方体与禁马地面…".into()
+                };
+                let payload = json!({
+                    "action": "msb_batch_edit",
+                    "preset": preset,
+                    "dry_run": dry_run,
+                    "source_dir": st.mod_a_dir,
+                    "output_dir": st.output_dir,
+                    "name_filter": st.map_filter,
+                });
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.soulsmod_action(payload).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |r| Message::SoulsMod(SoulsModMessage::BatchMapsDone(r)),
+                )
+            }
+            SoulsModMessage::BatchMapsDone(res) => {
+                self.state.soulsmod_studio.busy = false;
+                match res {
+                    Ok(v) => {
+                        self.state.soulsmod_studio.last_error = None;
+                        let ms = v["elapsed_ms"].as_u64().unwrap_or(0);
+                        let sc = v["scanned_maps"].as_u64().unwrap_or(0);
+                        let af = v["affected_maps"].as_u64().unwrap_or(0);
+                        let hb = v["total_horse_block_regions"].as_u64().unwrap_or(0);
+                        let cd = v["total_collision_disable_torrent"].as_u64().unwrap_or(0);
+                        let dry = v["dry_run"].as_bool().unwrap_or(true);
+                        self.state.soulsmod_studio.status_text = format!(
+                            "全图批量{}完成（{ms} ms）：{sc} 张图 · 命中 {af} 张 · 禁马立方体 {hb} · 禁马地面 {cd}",
+                            if dry { "预演" } else { "解锁写回" }
+                        );
+                        self.state.soulsmod_studio.batch_map_report = Some(v);
+                    }
+                    Err(e) => {
+                        self.state.soulsmod_studio.last_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            SoulsModMessage::LoadMapToStudio3D(map_id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let st = &mut self.state.soulsmod_studio;
+                st.busy = true;
+                st.last_error = None;
+                st.map_id = map_id.clone();
+                st.status_text = format!(
+                    "正在零解包流式解码 {map_id} 地形 + AEG 建筑 FLVER2 并送入 Studio3D…"
+                );
+                let payload = json!({
+                    "action": "msb_export_studio3d",
+                    "map_id": map_id,
+                    "max_map_pieces": 24,
+                    "max_assets": 220,
+                    "include_regions": true,
+                    "include_enemies": true,
+                    "fit_extent": 14.0,
+                    "vanilla_dir": st.vanilla_dir,
+                    "mod_a_dir": st.mod_a_dir,
+                    "output_dir": st.output_dir,
+                });
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.soulsmod_action(payload).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |r| Message::SoulsMod(SoulsModMessage::MapExportedToStudio3D(r)),
+                )
+            }
+            SoulsModMessage::MapExportedToStudio3D(res) => {
+                self.state.soulsmod_studio.busy = false;
+                match res {
+                    Ok(v) => {
+                        self.state.soulsmod_studio.last_error = None;
+                        if let Some(obj_path) = v["obj_path"].as_str().map(ToOwned::to_owned) {
+                            let mid = v["map_id"].as_str().unwrap_or("");
+                            let aeg = v["asset_instances_loaded"].as_u64().unwrap_or(0);
+                            let tris = v["total_triangles"].as_u64().unwrap_or(0);
+                            self.state.soulsmod_studio.last_exported_obj = Some(obj_path.clone());
+                            self.state.soulsmod_studio.status_text = format!(
+                                "地图 {mid} 已零解包送入 Studio3D（{aeg} 建筑实例 · {tris} 三角面）"
+                            );
+                            self.state.active_dock = ActiveDock::Studio3D;
+                            self.state.last_office_dock = Some(ActiveDock::Studio3D);
+                            self.state.studio_home_slot = None;
+                            let state = &mut self.state.studio3d;
+                            state.import_asset_request = state.import_asset_request.wrapping_add(1);
+                            let request = state.import_asset_request;
+                            let doc_gen = state.document_generation;
+                            return self.update_studio3d(Studio3DMessage::ImportAssetPath {
+                                request,
+                                doc_gen,
+                                path: Some(obj_path),
+                            });
+                        }
                     }
                     Err(e) => {
                         self.state.soulsmod_studio.last_error = Some(e);

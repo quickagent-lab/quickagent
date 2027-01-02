@@ -243,9 +243,11 @@
       "required": ["map_id"],
       "properties": {
         "map_id": { "type": "string", "description": "Map ID such as m28_00_00_00 or m61_47_35_00" },
-        "max_map_pieces": { "type": "integer", "description": "Max MapPiece FLVER2 blocks to stream (default 16)" },
+        "max_map_pieces": { "type": "integer", "description": "Max MapPiece FLVER2 blocks to stream (default 24)" },
+        "max_assets": { "type": "integer", "description": "Max architectural AEG Asset instances to stream (default 260)" },
         "include_regions": { "type": "boolean" },
         "include_enemies": { "type": "boolean" },
+        "fit_extent": { "type": "number", "description": "Auto-center & scale map to this Studio3D extent in meters (default 14.0; set 0 for raw 1:1 world meters)" },
         "open_in_studio3d": { "type": "boolean" },
         "out_obj_path": { "type": "string" }
       }

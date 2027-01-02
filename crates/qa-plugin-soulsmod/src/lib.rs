@@ -665,16 +665,35 @@ end"#;
         );
         assert!(sum.part_count > 1000);
 
-        // 2. Stream a real MapPiece FLVER2 mesh straight from DLC.bdt and export mini Studio3D scene!
+        // 2. Stream full Midra's Manse MapPieces + AEG Architecture FLVER2 meshes straight from DLC/Data1.bdt!
         let out_obj = std::env::temp_dir().join("qa_zero_unpack_m28_preview.obj");
-        let exp = msb::export_map_scene_for_studio3d(&vfs, "m28_00_00_00", &out_obj, 3, true, true, &tc)
-            .expect("zero-unpack Studio3D map export");
+        let exp = msb::export_map_scene_for_studio3d(
+            &vfs,
+            "m28_00_00_00",
+            &out_obj,
+            16,
+            220,
+            true,
+            true,
+            14.0,
+            &tc,
+        )
+        .expect("zero-unpack Studio3D map export");
         println!(
-            "ZERO-UNPACK STUDIO3D MAP EXPORT: src={} pieces={} regions={} enemies={} verts={} tris={}",
-            exp.msb_source, exp.map_pieces_loaded, exp.region_boxes_added, exp.enemy_markers_added, exp.total_vertices, exp.total_triangles
+            "ZERO-UNPACK STUDIO3D MAP EXPORT: src={} pieces={} aeg_models={} aeg_inst={} regions={} enemies={} verts={} tris={} scale={:.4}",
+            exp.msb_source,
+            exp.map_pieces_loaded,
+            exp.asset_models_decoded,
+            exp.asset_instances_loaded,
+            exp.region_boxes_added,
+            exp.enemy_markers_added,
+            exp.total_vertices,
+            exp.total_triangles,
+            exp.scale_applied
         );
         assert!(exp.map_pieces_loaded >= 1, "expected at least 1 MapPiece FLVER2 streamed from BDT");
-        assert!(exp.total_vertices > 500);
+        assert!(exp.asset_instances_loaded >= 20, "expected architectural AEG assets streamed from BDT");
+        assert!(exp.total_triangles > 10_000, "expected rich architectural triangles");
         let _ = std::fs::remove_file(&out_obj);
     }
 

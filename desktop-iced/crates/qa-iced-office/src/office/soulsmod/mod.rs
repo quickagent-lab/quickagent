@@ -8,6 +8,7 @@
 mod containers;
 mod diagnose;
 mod hks;
+mod maps;
 mod params;
 mod radar;
 
@@ -283,11 +284,12 @@ pub fn view_soulsmod_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
 
     let tab_bar = container(
         row![
-            tab_btn("radar", "① 资产与冲突雷达"),
-            tab_btn("params", "② 参数编辑器 (Smithbox)"),
-            tab_btn("hks", "③ HKS 脚本与槽位对比"),
-            tab_btn("containers", "④ 容器 / FLVER → Studio3D"),
-            tab_btn("diagnose", "⑤ 体检与闪退诊断"),
+            tab_btn("radar", "① 资产雷达"),
+            tab_btn("params", "② 参数编辑"),
+            tab_btn("hks", "③ HKS 脚本"),
+            tab_btn("containers", "④ 容器/FLVER"),
+            tab_btn("diagnose", "⑤ 体检诊断"),
+            tab_btn("maps", "⑥ 地图与 VFS"),
             space::horizontal(),
             status_line,
         ]
@@ -304,6 +306,7 @@ pub fn view_soulsmod_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         "hks" => hks::view_hks_tab(st, scan, p),
         "containers" | "pipeline" => containers::view_containers_tab(st, snap, scan, p),
         "diagnose" => diagnose::view_diagnose_tab(st, p),
+        "maps" => maps::view_maps_tab(st, p),
         _ => radar::view_radar_tab(st, scan, p),
     };
 

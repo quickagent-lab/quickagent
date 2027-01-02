@@ -955,10 +955,14 @@ pub struct MapStudio3dExportReport {
     pub obj_path: String,
     pub msb_source: String,
     pub map_pieces_loaded: usize,
+    pub asset_models_decoded: usize,
+    pub asset_instances_loaded: usize,
     pub region_boxes_added: usize,
     pub enemy_markers_added: usize,
     pub total_vertices: usize,
     pub total_triangles: usize,
+    pub scale_applied: f32,
+    pub world_center_offset: [f32; 3],
     pub bbox_min: [f32; 3],
     pub bbox_max: [f32; 3],
 }
@@ -970,6 +974,60 @@ fn map_piece_vfs_path(map_id: &str, model_name: &str) -> Option<String> {
     Some(format!(
         "map/{area}/{map_id}/{map_id}_{suffix}.mapbnd.dcx"
     ))
+}
+
+fn asset_vfs_path(model_name: &str) -> Option<String> {
+    // e.g. "AEG007_425" -> "asset/aeg/aeg007/aeg007_425.geombnd.dcx"
+    let low = model_name.trim().to_ascii_lowercase();
+    if !low.starts_with("aeg") {
+        return None;
+    }
+    let group = low.split('_').next()?;
+    Some(format!("asset/aeg/{group}/{low}.geombnd.dcx"))
+}
+
+fn load_flver_from_vfs(vfs: &EldenVfs, vpath: &str, tc: &ExternalToolchain) -> Option<Flver2Mesh> {
+    let (bnd_bytes, _) = vfs.read_file(vpath).ok()?;
+    let (decomp, _) = if crate::dcx::is_dcx(&bnd_bytes) {
+        decompress_dcx(&bnd_bytes, tc).ok()?
+    } else {
+        (bnd_bytes, DcxCodec::Dflt)
+    };
+    if decomp.starts_with(b"FLVER\0") {
+        return Flver2Mesh::parse(&decomp).ok();
+    }
+    let bnd = Bnd4Archive::parse(&decomp).ok()?;
+    let fentry = bnd
+        .files
+        .iter()
+        .filter(|f| {
+            f.name.to_ascii_lowercase().ends_with(".flver") || f.data.starts_with(b"FLVER\0")
+        })
+        .max_by_key(|f| f.data.len())?;
+    let inner = if crate::dcx::is_dcx(&fentry.data) {
+        decompress_dcx(&fentry.data, tc).ok()?.0
+    } else {
+        fentry.data.clone()
+    };
+    Flver2Mesh::parse(&inner).ok()
+}
+
+fn mesh_bbox_diag(mesh: &Flver2Mesh) -> f32 {
+    if mesh.vertices.is_empty() {
+        return 0.0;
+    }
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for v in &mesh.vertices {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    let dx = hi[0] - lo[0];
+    let dy = hi[1] - lo[1];
+    let dz = hi[2] - lo[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
 fn transform_point(p: [f32; 3], pos: [f32; 3], rot_deg: [f32; 3], scale: [f32; 3]) -> [f32; 3] {
@@ -985,31 +1043,26 @@ fn transform_point(p: [f32; 3], pos: [f32; 3], rot_deg: [f32; 3], scale: [f32; 3
     let (cx, s_x) = (rx.cos(), rx.sin());
     let (cy, s_y) = (ry.cos(), ry.sin());
     let (cz, s_z) = (rz.cos(), rz.sin());
-    // Rotate X
     let y1 = sy * cx - sz * s_x;
     let z1 = sy * s_x + sz * cx;
     let x1 = sx;
-    // Rotate Z
     let x2 = x1 * cz - y1 * s_z;
     let y2 = x1 * s_z + y1 * cz;
     let z2 = z1;
-    // Rotate Y
     let x3 = x2 * cy + z2 * s_y;
     let z3 = -x2 * s_y + z2 * cy;
     let y3 = y2;
     [x3 + pos[0], y3 + pos[1], z3 + pos[2]]
 }
 
-fn append_box_obj(
-    out: &mut String,
-    v_base: &mut usize,
-    name: &str,
+fn push_box_geometry(
+    verts: &mut Vec<[f32; 3]>,
+    tris: &mut Vec<[u32; 3]>,
     pos: [f32; 3],
     rot: [f32; 3],
     dims: [f32; 3],
-    bbox_min: &mut [f32; 3],
-    bbox_max: &mut [f32; 3],
-) -> (usize, usize) {
+) {
+    let base = verts.len() as u32;
     let hx = dims[0].abs().max(0.5) * 0.5;
     let hz = dims[1].abs().max(0.5) * 0.5;
     let hy = dims[2].abs().max(0.5);
@@ -1023,66 +1076,98 @@ fn append_box_obj(
         [hx, hy, hz],
         [-hx, hy, hz],
     ];
-    let _ = writeln!(out, "o {name}");
     for c in corners {
-        let wp = transform_point(c, pos, rot, [1.0, 1.0, 1.0]);
-        for k in 0..3 {
-            bbox_min[k] = bbox_min[k].min(wp[k]);
-            bbox_max[k] = bbox_max[k].max(wp[k]);
-        }
-        let _ = writeln!(out, "v {:.4} {:.4} {:.4}", wp[0], wp[1], wp[2]);
+        verts.push(transform_point(c, pos, rot, [1.0, 1.0, 1.0]));
     }
-    let b = *v_base;
-    let tris = [
-        (1, 2, 3),
-        (1, 3, 4),
-        (5, 7, 6),
-        (5, 8, 7),
-        (1, 5, 6),
-        (1, 6, 2),
-        (2, 6, 7),
-        (2, 7, 3),
-        (3, 7, 8),
-        (3, 8, 4),
-        (4, 8, 5),
-        (4, 5, 1),
+    let idx = [
+        [0, 1, 2],
+        [0, 2, 3],
+        [4, 6, 5],
+        [4, 7, 6],
+        [0, 4, 5],
+        [0, 5, 1],
+        [1, 5, 6],
+        [1, 6, 2],
+        [2, 6, 7],
+        [2, 7, 3],
+        [3, 7, 4],
+        [3, 4, 0],
     ];
-    for (i, j, k) in tris {
-        let _ = writeln!(out, "f {} {} {}", b + i, b + j, b + k);
+    for [a, b, c] in idx {
+        tris.push([base + a, base + b, base + c]);
     }
-    *v_base += 8;
-    (8, 12)
 }
 
-/// Stream a map's `.msb.dcx` + `MapPiece` `FLVER2` meshes on demand via `EldenVfs` (zero 62GB unpack!)
-/// and emit a ready-to-import Wavefront `.obj` for QuickAgent Studio3D.
+/// Stream a map's `.msb.dcx` + `MapPiece` & `Asset (AEG)` `FLVER2` meshes on demand via `EldenVfs`
+/// (zero 62GB UXM unpack!) and emit a clean, camera-framed Wavefront `.obj` for QuickAgent Studio3D.
+///
+/// - `max_assets`: max architectural `AEG` instances to stream (prioritizing large structures `>= 1.8m`).
+/// - `fit_extent`: if `> 0.0`, centers XZ to `(0, 0)`, grounds `min_y = 0`, and uniformly scales
+///   the map to fit within `fit_extent` meters (e.g. `14.0`) for instant tabletop PBR viewing in Studio3D.
 pub fn export_map_scene_for_studio3d(
     vfs: &EldenVfs,
     map_id: &str,
     out_obj: &Path,
     max_map_pieces: usize,
+    max_assets: usize,
     include_regions: bool,
     include_enemies: bool,
+    fit_extent: f32,
     tc: &ExternalToolchain,
 ) -> Result<MapStudio3dExportReport> {
     let msb_rel = format!("map/mapstudio/{map_id}.msb.dcx");
     let (msb_bytes, msb_src) = vfs.read_file(&msb_rel)?;
     let doc = MsbeDocument::from_dcx_bytes(&msb_bytes, tc)?;
 
-    let mut obj = String::with_capacity(2 * 1024 * 1024);
-    let _ = writeln!(obj, "# QuickAgent AI Smithbox Zero-Unpack Map Export: {map_id}");
-    let mut v_base = 0usize;
-    let mut total_verts = 0usize;
-    let mut total_tris = 0usize;
+    // 1. Collect unique MapPiece & Asset model names and decode them in parallel via rayon!
+    let mut unique_mappiece_models: Vec<String> = doc
+        .parts
+        .iter()
+        .filter(|p| p.part_type == PART_TYPE_MAP_PIECE)
+        .filter_map(|p| p.model_name.clone())
+        .collect();
+    unique_mappiece_models.sort();
+    unique_mappiece_models.dedup();
+
+    let mut asset_model_counts: HashMap<String, usize> = HashMap::new();
+    for p in doc.parts.iter().filter(|p| p.part_type == PART_TYPE_ASSET) {
+        if let Some(ref mn) = p.model_name {
+            if mn.to_ascii_lowercase().starts_with("aeg") {
+                *asset_model_counts.entry(mn.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut unique_asset_models: Vec<String> = asset_model_counts.keys().cloned().collect();
+    unique_asset_models.sort();
+    // Cap unique AEG model decodes to keep export snappy while capturing full castle architecture
+    let max_unique_aeg = if max_assets == 0 { 0 } else { 260usize };
+    unique_asset_models.truncate(max_unique_aeg);
+
+    let mappiece_meshes: HashMap<String, Flver2Mesh> = unique_mappiece_models
+        .par_iter()
+        .filter_map(|mname| {
+            let vpath = map_piece_vfs_path(map_id, mname)?;
+            let mesh = load_flver_from_vfs(vfs, &vpath, tc)?;
+            Some((mname.clone(), mesh))
+        })
+        .collect();
+
+    let asset_meshes: HashMap<String, (Flver2Mesh, f32)> = unique_asset_models
+        .par_iter()
+        .filter_map(|mname| {
+            let vpath = asset_vfs_path(mname)?;
+            let mesh = load_flver_from_vfs(vfs, &vpath, tc)?;
+            let diag = mesh_bbox_diag(&mesh);
+            Some((mname.clone(), (mesh, diag)))
+        })
+        .collect();
+
+    let mut groups: Vec<(&'static str, Vec<[f32; 3]>, Vec<[u32; 3]>)> = Vec::new();
+
+    // Group 1: MapPieces (primary terrain / structural shell)
+    let mut mp_v = Vec::new();
+    let mut mp_t = Vec::new();
     let mut pieces_loaded = 0usize;
-    let mut regions_added = 0usize;
-    let mut enemies_added = 0usize;
-    let mut bbox_min = [f32::INFINITY; 3];
-    let mut bbox_max = [f32::NEG_INFINITY; 3];
-
-    // Cache decoded FLVER2 meshes per model name so shared pieces parse once
-    let mut mesh_cache: HashMap<String, Option<Flver2Mesh>> = HashMap::new();
-
     for part in doc
         .parts
         .iter()
@@ -1092,56 +1177,77 @@ pub fn export_map_scene_for_studio3d(
         let Some(ref mname) = part.model_name else {
             continue;
         };
-        let flver_opt = mesh_cache.entry(mname.clone()).or_insert_with(|| {
-            let vpath = map_piece_vfs_path(map_id, mname)?;
-            let (bnd_bytes, _) = vfs.read_file(&vpath).ok()?;
-            let (decomp, _) = decompress_dcx(&bnd_bytes, tc).ok()?;
-            let bnd = Bnd4Archive::parse(&decomp).ok()?;
-            let fentry = bnd
-                .files
-                .iter()
-                .find(|f| f.name.to_ascii_lowercase().ends_with(".flver"))?;
-            Flver2Mesh::parse(&fentry.data).ok()
-        });
-
-        let Some(mesh) = flver_opt.as_ref() else {
+        let Some(mesh) = mappiece_meshes.get(mname) else {
             continue;
         };
-        let safe_name: String = part
-            .name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-            .collect();
-        let _ = writeln!(obj, "o MapPiece_{safe_name}");
+        let base = mp_v.len() as u32;
         for v in &mesh.vertices {
-            let wp = transform_point(*v, part.position, part.rotation, part.scale);
-            for k in 0..3 {
-                bbox_min[k] = bbox_min[k].min(wp[k]);
-                bbox_max[k] = bbox_max[k].max(wp[k]);
-            }
-            let _ = writeln!(obj, "v {:.4} {:.4} {:.4}", wp[0], wp[1], wp[2]);
+            mp_v.push(transform_point(*v, part.position, part.rotation, part.scale));
         }
-        for tri in &mesh.triangles {
-            let _ = writeln!(
-                obj,
-                "f {} {} {}",
-                v_base + tri[0] as usize + 1,
-                v_base + tri[1] as usize + 1,
-                v_base + tri[2] as usize + 1
-            );
+        for [a, b, c] in &mesh.triangles {
+            mp_t.push([base + a, base + b, base + c]);
         }
-        v_base += mesh.vertices.len();
-        total_verts += mesh.vertices.len();
-        total_tris += mesh.triangles.len();
         pieces_loaded += 1;
     }
+    if !mp_t.is_empty() {
+        groups.push(("ER_MapPieces_Terrain", mp_v, mp_t));
+    }
 
+    // Group 2: Architectural AEG Assets (prioritize largest structures so walls/arches/towers render first!)
+    let mut aeg_v = Vec::new();
+    let mut aeg_t = Vec::new();
+    let mut asset_instances_loaded = 0usize;
+    let max_aeg_tris = 180_000usize;
+    if max_assets > 0 {
+        let mut ranked_assets: Vec<(&MsbePart, f32)> = doc
+            .parts
+            .iter()
+            .filter(|p| p.part_type == PART_TYPE_ASSET)
+            .filter_map(|p| {
+                let mn = p.model_name.as_ref()?;
+                let (_, diag) = asset_meshes.get(mn)?;
+                let max_s = p.scale[0].abs().max(p.scale[1].abs()).max(p.scale[2].abs()).max(0.1);
+                Some((p, diag * max_s))
+            })
+            .collect();
+        ranked_assets.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (part, _size) in ranked_assets.into_iter().take(max_assets) {
+            let Some(ref mn) = part.model_name else {
+                continue;
+            };
+            let Some((mesh, _)) = asset_meshes.get(mn) else {
+                continue;
+            };
+            if aeg_t.len() + mesh.triangles.len() > max_aeg_tris && asset_instances_loaded >= 40 {
+                continue;
+            }
+            let base = aeg_v.len() as u32;
+            for v in &mesh.vertices {
+                aeg_v.push(transform_point(*v, part.position, part.rotation, part.scale));
+            }
+            for [a, b, c] in &mesh.triangles {
+                aeg_t.push([base + a, base + b, base + c]);
+            }
+            asset_instances_loaded += 1;
+        }
+    }
+    if !aeg_t.is_empty() {
+        groups.push(("ER_Architecture_AEG", aeg_v, aeg_t));
+    }
+
+    // Group 3: Riding & Fast-Travel Restriction Cubes ONLY (never emit huge opaque
+    // EnvironmentMapEffectBox / MufflingBox volumes that would engulf the castle geometry!)
+    let mut nohorse_v = Vec::new();
+    let mut nohorse_t = Vec::new();
+    let mut other_reg_v = Vec::new();
+    let mut other_reg_t = Vec::new();
+    let mut regions_added = 0usize;
     if include_regions {
         for r in &doc.regions {
-            let is_important = r.region_type == REGION_TYPE_HORSE_RIDE_OVERRIDE
-                || r.region_type == REGION_TYPE_FAST_TRAVEL_RESTRICTION
-                || r.shape_type == 5;
-            if !is_important {
+            let is_nohorse = r.region_type == REGION_TYPE_HORSE_RIDE_OVERRIDE;
+            let is_ft = r.region_type == REGION_TYPE_FAST_TRAVEL_RESTRICTION;
+            if !is_nohorse && !is_ft {
                 continue;
             }
             let dims = if r.shape_dims.len() >= 3 {
@@ -1149,50 +1255,121 @@ pub fn export_map_scene_for_studio3d(
             } else if let Some(&rad) = r.shape_dims.first() {
                 [rad * 2.0, rad * 2.0, rad * 2.0]
             } else {
-                [2.0, 2.0, 2.0]
+                [2.5, 2.5, 2.5]
             };
-            let tag = if r.region_type == REGION_TYPE_HORSE_RIDE_OVERRIDE {
-                if r.horse_ride_override == Some(1) {
-                    "NO_HORSE_BLOCK"
-                } else {
-                    "HORSE_PERMIT"
-                }
+            if is_nohorse {
+                push_box_geometry(&mut nohorse_v, &mut nohorse_t, r.position, r.rotation, dims);
             } else {
-                r.region_type_name.as_str()
-            };
-            let (dv, dt) = append_box_obj(
-                &mut obj,
-                &mut v_base,
-                &format!("Region_{tag}_{}", r.index),
-                r.position,
-                r.rotation,
-                dims,
-                &mut bbox_min,
-                &mut bbox_max,
-            );
-            total_verts += dv;
-            total_tris += dt;
+                push_box_geometry(&mut other_reg_v, &mut other_reg_t, r.position, r.rotation, dims);
+            }
             regions_added += 1;
         }
     }
+    if !nohorse_t.is_empty() {
+        groups.push(("ER_HorseRideOverride_Cubes", nohorse_v, nohorse_t));
+    }
+    if !other_reg_t.is_empty() {
+        groups.push(("ER_Map_Regions", other_reg_v, other_reg_t));
+    }
 
+    // Group 4: Enemy / Boss Spawn Markers
+    let mut enemy_v = Vec::new();
+    let mut enemy_t = Vec::new();
+    let mut enemies_added = 0usize;
     if include_enemies {
         for p in doc.parts.iter().filter(|p| p.part_type == PART_TYPE_ENEMY) {
-            let mname = p.model_name.as_deref().unwrap_or("chr");
-            let (dv, dt) = append_box_obj(
-                &mut obj,
-                &mut v_base,
-                &format!("Enemy_{mname}_{}", p.index),
-                p.position,
-                p.rotation,
-                [1.2, 1.2, 2.2],
-                &mut bbox_min,
-                &mut bbox_max,
-            );
-            total_verts += dv;
-            total_tris += dt;
+            push_box_geometry(&mut enemy_v, &mut enemy_t, p.position, p.rotation, [1.2, 1.2, 2.4]);
             enemies_added += 1;
         }
+    }
+    if !enemy_t.is_empty() {
+        groups.push(("ER_Enemy_Spawns", enemy_v, enemy_t));
+    }
+
+    // Compute raw world bounding box (preferring MapPiece + AEG geometry so far outlier triggers don't skew framing)
+    let mut raw_min = [f32::INFINITY; 3];
+    let mut raw_max = [f32::NEG_INFINITY; 3];
+    for (gname, verts, _) in &groups {
+        if *gname == "ER_MapPieces_Terrain" || *gname == "ER_Architecture_AEG" {
+            for v in verts {
+                for k in 0..3 {
+                    raw_min[k] = raw_min[k].min(v[k]);
+                    raw_max[k] = raw_max[k].max(v[k]);
+                }
+            }
+        }
+    }
+    if !raw_min[0].is_finite() {
+        for (_, verts, _) in &groups {
+            for v in verts {
+                for k in 0..3 {
+                    raw_min[k] = raw_min[k].min(v[k]);
+                    raw_max[k] = raw_max[k].max(v[k]);
+                }
+            }
+        }
+    }
+    if !raw_min[0].is_finite() {
+        raw_min = [0.0; 3];
+        raw_max = [1.0; 3];
+    }
+
+    let world_center_offset = [
+        (raw_min[0] + raw_max[0]) * 0.5,
+        raw_min[1],
+        (raw_min[2] + raw_max[2]) * 0.5,
+    ];
+    let max_span = (raw_max[0] - raw_min[0])
+        .max(raw_max[1] - raw_min[1])
+        .max(raw_max[2] - raw_min[2])
+        .max(1.0);
+    let scale_applied = if fit_extent > 0.0 {
+        fit_extent / max_span
+    } else {
+        1.0
+    };
+
+    let mut obj = String::with_capacity(4 * 1024 * 1024);
+    let _ = writeln!(
+        obj,
+        "# QuickAgent AI Smithbox Zero-Unpack Map Export: {map_id} (scale={scale_applied:.5})"
+    );
+    let mut v_base = 0usize;
+    let mut total_verts = 0usize;
+    let mut total_tris = 0usize;
+    let mut out_min = [f32::INFINITY; 3];
+    let mut out_max = [f32::NEG_INFINITY; 3];
+
+    for (gname, verts, tris) in groups {
+        let _ = writeln!(obj, "o {gname}");
+        for v in &verts {
+            let p = if fit_extent > 0.0 {
+                [
+                    (v[0] - world_center_offset[0]) * scale_applied,
+                    (v[1] - world_center_offset[1]) * scale_applied,
+                    (v[2] - world_center_offset[2]) * scale_applied,
+                ]
+            } else {
+                *v
+            };
+            for k in 0..3 {
+                out_min[k] = out_min[k].min(p[k]);
+                out_max[k] = out_max[k].max(p[k]);
+            }
+            let _ = writeln!(obj, "v {:.4} {:.4} {:.4}", p[0], p[1], p[2]);
+        }
+        for [a, b, c] in &tris {
+            let _ = writeln!(
+                obj,
+                "f {} {} {}",
+                v_base + *a as usize + 1,
+                v_base + *b as usize + 1,
+                v_base + *c as usize + 1
+            );
+        }
+        v_base += verts.len();
+        total_verts += verts.len();
+        total_tris += tris.len();
     }
 
     if let Some(parent) = out_obj.parent() {
@@ -1200,9 +1377,9 @@ pub fn export_map_scene_for_studio3d(
     }
     fs::write(out_obj, &obj)?;
 
-    if !bbox_min[0].is_finite() {
-        bbox_min = [0.0; 3];
-        bbox_max = [0.0; 3];
+    if !out_min[0].is_finite() {
+        out_min = [0.0; 3];
+        out_max = [0.0; 3];
     }
 
     Ok(MapStudio3dExportReport {
@@ -1210,11 +1387,15 @@ pub fn export_map_scene_for_studio3d(
         obj_path: clean_path_display(out_obj),
         msb_source: format!("{msb_src:?}"),
         map_pieces_loaded: pieces_loaded,
+        asset_models_decoded: asset_meshes.len(),
+        asset_instances_loaded,
         region_boxes_added: regions_added,
         enemy_markers_added: enemies_added,
         total_vertices: total_verts,
         total_triangles: total_tris,
-        bbox_min,
-        bbox_max,
+        scale_applied,
+        world_center_offset,
+        bbox_min: out_min,
+        bbox_max: out_max,
     })
 }

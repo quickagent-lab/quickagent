@@ -1325,9 +1325,11 @@ impl SoulsModWorkspace {
                     .trim()
                     .trim_end_matches(".msb.dcx")
                     .to_owned();
-                let max_pieces = payload["max_map_pieces"].as_u64().unwrap_or(16) as usize;
+                let max_pieces = payload["max_map_pieces"].as_u64().unwrap_or(24) as usize;
+                let max_assets = payload["max_assets"].as_u64().unwrap_or(260) as usize;
                 let include_regions = payload["include_regions"].as_bool().unwrap_or(true);
                 let include_enemies = payload["include_enemies"].as_bool().unwrap_or(true);
+                let fit_extent = payload["fit_extent"].as_f64().unwrap_or(14.0) as f32;
                 let (out_obj, tc) = {
                     let g = self.inner.read().unwrap();
                     let out = payload["out_obj_path"]
@@ -1355,18 +1357,21 @@ impl SoulsModWorkspace {
                     &map_id,
                     &out_obj,
                     max_pieces,
+                    max_assets,
                     include_regions,
                     include_enemies,
+                    fit_extent,
                     &tc,
                 )?;
                 {
                     let mut g = self.inner.write().unwrap();
                     g.last_exported_obj = Some(rep.obj_path.clone());
                     g.log_activity(format!(
-                        "零解包导出地图 {map_id} 到 Studio3D：{} 块地形 + {} 区域框 + {} 敌人点（{} 三角面）",
+                        "零解包导出地图 {map_id} 到 Studio3D：{} 地形 + {} 建筑 ({} 种 AEG) + {} 区域框（{} 面）",
                         rep.map_pieces_loaded,
+                        rep.asset_instances_loaded,
+                        rep.asset_models_decoded,
                         rep.region_boxes_added,
-                        rep.enemy_markers_added,
                         rep.total_triangles
                     ));
                     g.revision += 1;
