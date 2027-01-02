@@ -971,45 +971,10 @@ impl KernelClient {
     pub fn get_blueprint_kg(&self, workspace_root: &str) -> Result<BlueprintKgResponse> {
         let ws = urlencoding::encode(workspace_root);
         let kg_raw: Value = self.get_json(&format!("/api/blueprint/kg?workspace_root={ws}"), true)?;
-
-        // Best-effort read of legacy graph coordinates so manually positioned legacy entities keep their layout.
-        let mut primary_graph_id: Option<String> = None;
-        let mut node_coords: std::collections::HashMap<String, (f32, f32)> =
-            std::collections::HashMap::new();
-        if let Ok(state) = self.get_json::<Value>(&format!("/api/blueprint/state?workspace_root={ws}"), true) {
-            if let Some(graphs) = state["graphs"].as_array() {
-                for g in graphs.iter().take(6) {
-                    let Some(gid) = g["id"].as_str().filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    if primary_graph_id.is_none() {
-                        primary_graph_id = Some(gid.to_owned());
-                    }
-                    let egid = urlencoding::encode(gid);
-                    if let Ok(detail) = self.get_json::<Value>(
-                        &format!("/api/blueprint/graph/{egid}?workspace_root={ws}"),
-                        true,
-                    ) {
-                        if let Some(g_nodes) = detail["graph"]["nodes"]
-                            .as_array()
-                            .or_else(|| detail["nodes"].as_array())
-                        {
-                            for gn in g_nodes {
-                                if let (Some(eid), Some(x), Some(y)) = (
-                                    gn["entity_id"].as_str(),
-                                    gn["x"].as_f64(),
-                                    gn["y"].as_f64(),
-                                ) {
-                                    node_coords.entry(eid.to_owned()).or_insert((x as f32, y as f32));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(parse_blueprint_kg_response(&kg_raw, &node_coords, primary_graph_id))
+        Ok(parse_blueprint_kg_response(
+            &kg_raw,
+            &std::collections::HashMap::new(),
+        ))
     }
 
     pub fn get_blueprint_source(
@@ -1047,68 +1012,6 @@ impl KernelClient {
         } else {
             Ok(lines)
         }
-    }
-
-    pub fn save_blueprint_graph_layout(
-        &self,
-        workspace_root: &str,
-        graph_id: &str,
-        nodes: &[(String, f32, f32)],
-    ) -> Result<()> {
-        let ws = urlencoding::encode(workspace_root);
-        let gid = urlencoding::encode(graph_id);
-        let arr: Vec<Value> = nodes
-            .iter()
-            .map(|(eid, x, y)| json!({ "entity_id": eid, "x": (*x as f64).round(), "y": (*y as f64).round() }))
-            .collect();
-        let _: Value = self.send_json(
-            reqwest::Method::PUT,
-            &format!("/api/blueprint/graph/{gid}/layout?workspace_root={ws}"),
-            &json!({ "nodes": arr }),
-            true,
-        )?;
-        Ok(())
-    }
-
-    pub fn upsert_blueprint_entity(
-        &self,
-        workspace_root: &str,
-        id: &str,
-        name: &str,
-        kind: &str,
-        file_path: Option<&str>,
-        summary: &str,
-    ) -> Result<()> {
-        let ws = urlencoding::encode(workspace_root);
-        let entity = json!({
-            "id": id,
-            "name": name,
-            "kind": kind,
-            "traits": [],
-            "file_path": file_path.filter(|s| !s.trim().is_empty()),
-            "summary": summary,
-            "properties": [],
-            "ports": []
-        });
-        let _: Value = self.send_json(
-            reqwest::Method::PUT,
-            &format!("/api/blueprint/entities?workspace_root={ws}"),
-            &json!({ "entities": [entity] }),
-            true,
-        )?;
-        Ok(())
-    }
-
-    pub fn delete_blueprint_entity(&self, workspace_root: &str, entity_id: &str) -> Result<()> {
-        let ws = urlencoding::encode(workspace_root);
-        let eid = urlencoding::encode(entity_id);
-        let _: Value = self.send_json(
-            reqwest::Method::DELETE,
-            &format!("/api/blueprint/entities/{eid}?workspace_root={ws}"),
-            &json!({}),
-            true,
-        )?;
-        Ok(())
     }
 
     pub fn save_blueprint_module(

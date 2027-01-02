@@ -67,7 +67,7 @@ fn provenance_links<'a>(items: &'a [BlueprintProvenance], p: Palette) -> Element
     links.into()
 }
 
-/// G10 · 9-mode Pure-Paper `InspectorDrawer` for Blueprint Workbench.
+/// 6-mode Pure-Paper `InspectorDrawer` for Blueprint v2 Workbench.
 pub(super) fn view_blueprint_inspector_drawer<'a>(
     app: &'a AppRuntime,
     kg: &'a crate::kernel::BlueprintKgResponse,
@@ -81,15 +81,12 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
     let coral = rgba(p.coral);
     let mode = app.blueprint.inspector_mode;
 
-    let modes: [(BlueprintInspectorMode, &'static str); 9] = [
+    let modes: [(BlueprintInspectorMode, &'static str); 6] = [
         (BlueprintInspectorMode::Entities, "实体"),
-        (BlueprintInspectorMode::EditEntity, "编辑"),
         (BlueprintInspectorMode::Edges, "连线"),
-        (BlueprintInspectorMode::Impact, "影响面"),
         (BlueprintInspectorMode::Invariants, "红线"),
         (BlueprintInspectorMode::Scope, "范围"),
         (BlueprintInspectorMode::Distill, "提炼"),
-        (BlueprintInspectorMode::Playbook, "路径"),
         (BlueprintInspectorMode::ModuleCode, "模块"),
     ];
 
@@ -191,7 +188,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                 && let Some(node) = kg.kg.nodes.iter().find(|n| n.id == sel_id)
             {
                 let mut quick_actions = row![].spacing(6).align_y(Alignment::Center);
-                if node.source_kind == "js" && !node.namespace.is_empty() {
+                if !node.namespace.is_empty() {
                     quick_actions = quick_actions.push(
                         button(
                             text("编辑 JS 模块")
@@ -209,69 +206,8 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                         ))
                         .on_press(Message::BlueprintOpenModule(Some(node.namespace.clone()))),
                     );
-                } else {
-                    quick_actions = quick_actions.push(
-                        button(
-                            text("编辑实体")
-                                .size(10.8)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(brand_deep),
-                        )
-                        .padding([4, 9])
-                        .style(flat_button(
-                            p.brand_soft,
-                            p.bg_tint_hover,
-                            brand_deep,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::BlueprintSetInspectorMode(
-                            BlueprintInspectorMode::EditEntity,
-                        )),
-                    );
                 }
-                quick_actions = quick_actions
-                    .push(
-                        button(
-                            text("影响面")
-                                .size(10.8)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink2),
-                        )
-                        .padding([4, 9])
-                        .style(flat_button(
-                            p.bg_tint_solid,
-                            p.bg_tint_hover,
-                            ink1,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::BlueprintLoadImpact(node.id.clone())),
-                    )
-                    .push(space::horizontal());
-                if node.source_kind != "js" {
-                    quick_actions = quick_actions.push(
-                        button(
-                            text("删除")
-                                .size(10.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(coral),
-                        )
-                        .padding([4, 7])
-                        .style(flat_button(
-                            Color::TRANSPARENT,
-                            p.coral_soft,
-                            coral,
-                            6.0.into(),
-                        ))
-                        .on_press(Message::RequestConfirm(ConfirmDialogState {
-                            title: format!("删除蓝图实体「{}」？", node.name),
-                            body: "删除后将同步移除该共享实体及其关联画布引用。".into(),
-                            confirm_label: "确认删除".into(),
-                            action: ConfirmAction::DeleteBlueprintEntity(node.id.clone()),
-                        })),
-                    );
-                }
+                quick_actions = quick_actions.push(space::horizontal());
 
                 detail_col = detail_col.push(quick_actions);
                 if !node.provenance.is_empty() {
@@ -364,29 +300,13 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
             );
             detail_col.into()
         }
-        BlueprintInspectorMode::EditEntity => {
-            let form = column![
-                bp_input("实体 ID", "entity-auth-service", &app.blueprint.entity_id, BlueprintField::EntityId, p),
-                bp_input("实体名称", "AuthService", &app.blueprint.entity_name, BlueprintField::EntityName, p),
-                bp_input("类型 (service / module / store / route)", "service", &app.blueprint.entity_kind, BlueprintField::EntityKind, p),
-                bp_input("主源码路径", "src/server/auth.rs", &app.blueprint.entity_file, BlueprintField::EntityFile, p),
-                bp_input("职责摘要", "负责令牌签发、刷新与权限守卫", &app.blueprint.entity_summary, BlueprintField::EntitySummary, p),
-                row![
-                    leaf_primary_btn("保存实体", p, Message::BlueprintSaveEntity),
-                    space::horizontal(),
-                ]
-                .padding(Padding { top: 4.0, ..Padding::ZERO }),
-            ]
-            .spacing(8);
-            paper_scroll(form, p).height(Length::Fill).into()
-        }
         BlueprintInspectorMode::Edges => {
             let mut ecol = column![
-                bp_input("源实体 ID", "agent_service", &app.blueprint.edge_source, BlueprintField::EdgeSource, p),
-                bp_input("目标实体 ID", "blueprint_store", &app.blueprint.edge_target, BlueprintField::EdgeTarget, p),
+                bp_input("源实体 ID", "js:core.auth.AuthService", &app.blueprint.edge_source, BlueprintField::EdgeSource, p),
+                bp_input("目标实体 ID", "js:plugin.blueprint.Store", &app.blueprint.edge_target, BlueprintField::EdgeTarget, p),
                 bp_input("关系 (calls / composes / extends / guards / must_sync)", "calls", &app.blueprint.edge_relation, BlueprintField::EdgeRelation, p),
-                row![leaf_primary_btn("添加连线", p, Message::BlueprintAddEdge)],
-                text(format!("当前画布连线 ({})", kg.kg.edges.len()))
+                row![leaf_primary_btn("添加语义关系", p, Message::BlueprintAddEdge)],
+                text(format!("当前图谱关系 ({})", kg.kg.edges.len()))
                     .size(11.0)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced)
@@ -397,8 +317,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
             for e in &kg.kg.edges {
                 let origin_label = match e.origin.as_str() {
                     "ast" => "AST",
-                    "semantic" => "语义",
-                    _ => "画布",
+                    _ => "语义",
                 };
                 let mut erow = row![
                     column![
@@ -441,21 +360,6 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                             ))
                             .on_press(Message::BlueprintDeleteRelation(e.id.clone())),
                     );
-                } else if e.origin != "ast" {
-                    erow = erow.push(
-                        button(ui_icon(UiIcon::Close, 11.0, coral))
-                            .padding([3, 5])
-                            .style(flat_button(
-                                Color::TRANSPARENT,
-                                p.coral_soft,
-                                coral,
-                                6.0.into(),
-                            ))
-                            .on_press(Message::BlueprintRemoveEdge(
-                                e.source_entity.clone(),
-                                e.target_entity.clone(),
-                            )),
-                    );
                 }
 
                 let mut edge_card = column![erow].spacing(5);
@@ -470,68 +374,6 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                 );
             }
             paper_scroll(ecol, p).height(Length::Fill).into()
-        }
-        BlueprintInspectorMode::Impact => {
-            let target_id = app
-                .blueprint
-                .selected_node_id
-                .clone()
-                .or_else(|| kg.kg.nodes.first().map(|n| n.id.clone()))
-                .unwrap_or_default();
-            let mut icol = column![
-                row![
-                    text(if target_id.is_empty() {
-                        "请选择画布实体".to_string()
-                    } else {
-                        format!("目标：{target_id}")
-                    })
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-                    space::horizontal(),
-                    button(
-                        text(if app.blueprint.impact_loading {
-                            "分析中…"
-                        } else {
-                            "重新计算"
-                        })
-                        .size(10.8)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                    )
-                    .padding([4, 9])
-                    .style(flat_button(
-                        p.brand_soft,
-                        p.bg_tint_hover,
-                        brand_deep,
-                        capsule_cut_radius(),
-                    ))
-                    .on_press(Message::BlueprintLoadImpact(target_id)),
-                ]
-                .align_y(Alignment::Center),
-                container(paper_scroll(
-                    text(if app.blueprint.impact_report.is_empty() {
-                        "点击「重新计算」或选中实体触发上下游影响面与测试守卫分析。"
-                    } else {
-                        app.blueprint.impact_report.as_str()
-                    })
-                    .size(11.2)
-                    .font(mono_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-                    p,
-                ))
-                .padding(12)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
-            ]
-            .spacing(8)
-            .height(Length::Fill);
-            let _ = &mut icol;
-            icol.into()
         }
         BlueprintInspectorMode::Invariants => {
             let mut rcol = column![
@@ -653,7 +495,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                     .map(str::to_owned)
                     .unwrap_or_else(|| t.prompt.chars().take(36).collect());
                 let prompt = format!(
-                    "请从历史会话 {}（{}）提炼关键架构实体、关系边、红线约束与最短路径 Playbook，并增量合入当前项目蓝图。",
+                    "请从历史会话 {}（{}）提炼关键知识实体、JS 类模块、关系边与红线约束，并增量合入当前知识图谱。",
                     t.task_id, title
                 );
                 dcol = dcol.push(
@@ -682,18 +524,6 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                 );
             }
             paper_scroll(dcol, p).height(Length::Fill).into()
-        }
-        BlueprintInspectorMode::Playbook => {
-            let pform = column![
-                bp_input("Playbook ID", "pb-deploy-release", &app.blueprint.pb_id, BlueprintField::PlaybookId, p),
-                bp_input("路径标题", "本地验证与发版最短路径", &app.blueprint.pb_title, BlueprintField::PlaybookTitle, p),
-                bp_input("触发场景", "需要编译发布或回归校验时", &app.blueprint.pb_trigger, BlueprintField::PlaybookTrigger, p),
-                bp_input("核心摘要", "按最小步骤执行 test + build + 截图验证", &app.blueprint.pb_summary, BlueprintField::PlaybookSummary, p),
-                bp_input("执行代码 / 步骤", "cargo test --offline && cargo build", &app.blueprint.pb_code, BlueprintField::PlaybookCode, p),
-                row![leaf_primary_btn("保存 Playbook", p, Message::BlueprintSavePlaybook)],
-            ]
-            .spacing(8);
-            paper_scroll(pform, p).height(Length::Fill).into()
         }
         BlueprintInspectorMode::ModuleCode => {
             let mut mcol = column![

@@ -3,8 +3,7 @@ use super::{
     js_modules,
     knowledge_graph,
     model::{
-        Entity, EntityKind, EntityProperty, Manifest, PortStatus, PropertyKind, Relation,
-        SemanticRelation, Severity, clean_anchor_path, clean_anchor_ref,
+        PortStatus, Relation, SemanticRelation, Severity, clean_anchor_path, clean_anchor_ref,
     },
     package,
     store::Store,
@@ -121,15 +120,24 @@ fn general_metadata_patch_and_structured_anchors_are_backward_compatible() {
 fn verify_sync_does_not_report_concepts_or_resource_anchors_as_missing_files() {
     let root = temp_root("verify");
     let store = Store::open(&root).unwrap();
-    let entity = Entity {
-        id: "decision.pricing".into(), name: "PricingPolicy".into(), namespace: "decision".into(),
-        extends: None, kind: EntityKind::Policy, traits: vec![], file_path: None, summary: "Discount approval policy".into(),
-        properties: vec![EntityProperty { id: "source".into(), name: "source".into(), kind: PropertyKind::File,
-            value: "db://warehouse/revenue".into(), summary: String::new() }], ports: vec![],
-    };
-    let report = verify::verify(&store, Some(&Manifest::default()), &[entity], &[], &[]);
+    store
+        .upsert_js_module(
+            "decision.pricing",
+            r#"
+export class PricingPolicy {
+  static kind = "policy";
+  static summary = "Discount approval policy";
+  static anchors = ["db://warehouse/revenue"];
+}
+"#,
+        )
+        .unwrap();
+    let report = verify::verify(&store);
     assert!(!report.stale);
-    assert_eq!(report.entities["decision.pricing"].status, super::model::PortStatus::Ok);
+    assert_eq!(
+        report.kg_entities["js:decision.pricing.PricingPolicy"].status,
+        PortStatus::Ok
+    );
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -212,7 +220,7 @@ export class ResultRanker {
     // - GraphSearch is Missing & short-circuited -> edge `rel.router_to_graph` is pruned!
     // - ResultRanker is Drifted (alive entity, broken method port) -> edge `rel.router_to_ranker` is drifted!
     // - SearchRouter stays Ok!
-    let report = verify::verify(&store, Some(&Manifest::default()), &[], &[], &[]);
+    let report = verify::verify(&store);
     assert!(report.stale);
     assert_eq!(
         report.kg_entities["js:core.search.SearchRouter"].status,

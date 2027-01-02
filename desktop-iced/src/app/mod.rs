@@ -524,8 +524,6 @@ impl QuickAgentApp {
                 | Message::BlueprintLoaded(..)
                 | Message::BlueprintSelectKg(..)
                 | Message::BlueprintSelectWorkspace(..)
-                | Message::SelectBlueprintGraph(..)
-                | Message::BlueprintGraphLoaded(..)
                 | Message::SelectBlueprintNode(..)
                 | Message::BlueprintNodeSourceLoaded(..)
                 | Message::BlueprintAutoLayout
@@ -533,16 +531,10 @@ impl QuickAgentApp {
                 | Message::BlueprintPan(..)
                 | Message::BlueprintResetView
                 | Message::BlueprintMoveNode { .. }
-                | Message::BlueprintCommitLayout
                 | Message::BlueprintSetInspectorMode(..)
                 | Message::BlueprintFieldChanged(..)
-                | Message::BlueprintSaveEntity
                 | Message::BlueprintAddEdge
-                | Message::BlueprintRemoveEdge(..)
                 | Message::BlueprintDeleteRelation(..)
-                | Message::BlueprintLoadImpact(..)
-                | Message::BlueprintImpactLoaded(..)
-                | Message::BlueprintSavePlaybook
                 | Message::BlueprintOpenModule(..)
                 | Message::BlueprintModuleEditorAction(..)
                 | Message::BlueprintSaveModule
@@ -554,16 +546,7 @@ impl QuickAgentApp {
                 | Message::BlueprintAgentEventsLoaded { .. }
                 | Message::BlueprintAgentStop
                 | Message::BlueprintAgentReset
-                | Message::BlueprintNewGraphTitleChanged(..)
-                | Message::BlueprintCreateGraph
                 | Message::BlueprintVerify
-                | Message::BlueprintSetInboxFilter(..)
-                | Message::BlueprintApplyAllInbox
-                | Message::BlueprintUndoInbox(..)
-                | Message::BlueprintSetInboxStatus(..)
-                | Message::BlueprintSaveInboxAsPlaybook(..)
-                | Message::BlueprintOpenInboxSession(..)
-                | Message::BlueprintDeleteInbox(..)
                 | Message::BlueprintActionDone(..)
             ) => self.update_blueprint(msg),
             msg @ (

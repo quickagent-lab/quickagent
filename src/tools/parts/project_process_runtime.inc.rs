@@ -529,17 +529,11 @@ async fn supervise(
     bump_process_event_generation();
 }
 
-#[cfg(test)]
-async fn launch(root: &Path, args: &Value, install: bool, cancel: &tokio_util::sync::CancellationToken) -> Result<Value> {
-    launch_with_boundary(root, args, install, cancel, crate::tools::process_sandbox::ExecutionBoundary::Host).await
-}
-
-async fn launch_with_boundary(
+async fn launch(
     root: &Path,
     args: &Value,
     install: bool,
     cancel: &tokio_util::sync::CancellationToken,
-    boundary: crate::tools::process_sandbox::ExecutionBoundary,
 ) -> Result<Value> {
     let root = root.canonicalize()?;
     ensure!(
@@ -635,7 +629,7 @@ async fn launch_with_boundary(
         .await
         .map_err(runtime_bootstrap)?
         .map_err(runtime_bootstrap)?;
-    let configured_shell = effective_npm_script_shell(&node, &npm, &dir, cancel, &root, boundary)
+    let configured_shell = effective_npm_script_shell(&node, &npm, &dir, cancel)
         .await
         .map_err(runtime_bootstrap)?;
     if configured_shell
@@ -736,7 +730,7 @@ async fn launch_with_boundary(
             );
         }
     }
-    let mut command = crate::tools::process_sandbox::command(node_arg, &root, &dir, boundary)?;
+    let mut command = crate::tools::process_sandbox::command(node_arg, &dir);
     command.arg(npm_arg);
     let mode = args["mode"].as_str().unwrap_or("auto");
     if install {
@@ -980,15 +974,6 @@ pub async fn execute_cancellable(
     args: Value,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<Value> {
-    execute_with_boundary(workspace, name, args, cancel, crate::tools::process_sandbox::ExecutionBoundary::Host).await
-}
-pub async fn execute_with_boundary(
-    workspace: &crate::tools::Workspace,
-    name: &str,
-    args: Value,
-    cancel: &tokio_util::sync::CancellationToken,
-    boundary: crate::tools::process_sandbox::ExecutionBoundary,
-) -> Result<Value> {
     ensure!(args.is_object(), "tool arguments must be an object");
     ensure!(
         args.get("process_id").is_none_or(|id| id.is_string()),
@@ -1004,8 +989,8 @@ pub async fn execute_with_boundary(
         );
     }
     match name {
-        "install_dependencies" => launch_with_boundary(workspace.root(), &args, true, cancel, boundary).await,
-        "run_project_script" => launch_with_boundary(workspace.root(), &args, false, cancel, boundary).await,
+        "install_dependencies" => launch(workspace.root(), &args, true, cancel).await,
+        "run_project_script" => launch(workspace.root(), &args, false, cancel).await,
         "get_project_process" => {
             if let Some(id) = args["process_id"].as_str() {
                 let record = find(workspace.root(), id).await?;

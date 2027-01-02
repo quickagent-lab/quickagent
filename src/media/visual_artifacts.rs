@@ -61,11 +61,9 @@ pub struct VisualContext {
     pub execution_epoch: usize,
     pub related_source_versions: Value,
     /// The page snapshot most recently recorded by the host for this work item.
-    #[cfg_attr(not(test), expect(dead_code, reason = "legacy capture metadata"))]
     pub current_page: Value,
     /// Legacy latest-capture references, retained for saved-session compatibility.
     /// They do not determine whether a model may use a screenshot.
-    #[cfg_attr(not(test), expect(dead_code, reason = "legacy capture metadata"))]
     pub original_artifact_ids: Vec<String>,
 }
 impl VisualContext {

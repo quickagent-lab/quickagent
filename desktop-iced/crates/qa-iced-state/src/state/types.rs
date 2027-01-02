@@ -279,21 +279,16 @@ pub enum SkillCodeTab {
 pub enum BlueprintTab {
     Canvas,
     Modules,
-    Playbooks,
-    Inbox,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BlueprintInspectorMode {
     #[default]
     Entities,
-    EditEntity,
     Edges,
-    Impact,
     Invariants,
     Scope,
     Distill,
-    Playbook,
     ModuleCode,
 }
 
@@ -377,9 +372,6 @@ pub enum ConfirmAction {
     RemoveProject(String),
     DeleteSshServer(String),
     DeleteSshSftp(String, String),
-    DeleteBlueprintGraph(String),
-    DeleteBlueprintPlaybook(String),
-    DeleteBlueprintEntity(String),
     DeleteBlueprintModule(String),
     RemoveSkillPackage(String),
     UndoTurnChanges(String, usize),

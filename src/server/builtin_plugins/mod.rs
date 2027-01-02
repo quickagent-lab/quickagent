@@ -1,5 +1,6 @@
 //! Project-owned plugin roster. Filesystem location never determines origin.
 pub(crate) mod blueprint;
+pub(crate) mod observer;
 pub mod code_index;
 #[cfg(feature = "internal-daily-report")]
 pub(crate) mod daily_report;

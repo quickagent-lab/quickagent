@@ -455,14 +455,6 @@ async fn async_main(
         )
         .await;
     }
-    if isolated.is_none() {
-        match ai_proxy::import_dsh_config(&ai_proxy::config_dir()) {
-            Ok(Some(from)) => info!(from = %from.display(), to = %ai_proxy::config_dir().display(), "imported the DSH configuration"),
-            Ok(None) => {}
-            Err(error) => tracing::warn!("could not import the DSH configuration: {error:#}"),
-        }
-    }
-
     if env::args().any(|arg| arg == "--probe-image-input") {
         let result = ai_proxy::probe_default_image_input(&ai_proxy::config_path()).await?;
         println!("{}", serde_json::to_string_pretty(&result)?);

@@ -624,11 +624,6 @@ pub(super) fn closest_lines_with_start(source: &str, old_text: &str) -> Option<(
     ))
 }
 
-#[cfg(test)]
-pub(super) fn closest_lines(source: &str, old_text: &str) -> Option<String> {
-    closest_lines_with_start(source, old_text).map(|(_, msg)| msg)
-}
-
 pub(super) fn select_anchor(source: &str, anchor: &str, hint: Option<usize>) -> std::result::Result<usize, String> {
     let (mut from, mut previous, mut line) = (0, 0, 1usize);
     let stride = anchor.chars().next().unwrap().len_utf8();

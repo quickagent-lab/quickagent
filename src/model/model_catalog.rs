@@ -306,7 +306,7 @@ mod tests {
     #[tokio::test]
     async fn injected_catalog_reloads_profile_and_disposes_with_its_plugin() {
         let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
-        let path = root.join("profiles/web/cordis.patch.yml");
+        let path = root.join("providers.yml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let write = |id: &str| {
             std::fs::write(&path, serde_json::json!([

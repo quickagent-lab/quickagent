@@ -147,6 +147,7 @@ impl ShellEnvironment {
 /// Safe allowlist of build/compiler acceleration and registry mirror env vars
 /// that GUI desktop launches miss when invoking non-login shells (`--noprofile --norc`).
 /// Strictly excludes credentials, API keys, and tokens.
+#[cfg(any(unix, test))]
 const BUILD_ACCELERATOR_ENV_ALLOWLIST: &[&str] = &[
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
@@ -180,6 +181,7 @@ const BUILD_ACCELERATOR_ENV_ALLOWLIST: &[&str] = &[
     "DOTNET_ROOT",
 ];
 
+#[cfg(any(unix, test))]
 fn parse_allowlisted_build_env(nul_separated_env: &[u8]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for entry in nul_separated_env.split(|&b| b == 0) {

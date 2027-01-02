@@ -1051,7 +1051,7 @@
                 }]
             }
         });
-        let parsed = parse_blueprint_kg_response(&raw, &std::collections::HashMap::new(), None);
+        let parsed = parse_blueprint_kg_response(&raw, &std::collections::HashMap::new());
         assert_eq!(parsed.kg.nodes[0].entity_kind.as_deref(), Some("policy"));
         assert_eq!(parsed.kg.nodes[0].tags, ["pricing", "security"]);
         assert_eq!(parsed.kg.nodes[0].domain, "decision");
@@ -1095,8 +1095,8 @@
             },
         ];
         let pos = auto_layout_blueprint_nodes(&nodes, &edges);
-        assert!(pos["A"].1 < pos["B"].1);
-        assert!(pos["B"].1 < pos["C"].1);
+        assert!(pos["A"].0 < pos["B"].0);
+        assert!(pos["B"].0 < pos["C"].0);
 
         // 2. Git ahead/behind & stash list parsing
         assert_eq!(parse_ahead_behind("2\t5\n"), (5, 2));
@@ -1265,8 +1265,7 @@
                 "similar_pairs": [
                     { "a": "A", "b": "B", "reason": "shared anchor", "shared_anchors": ["src/a.rs"] }
                 ],
-                "module_count": 1,
-                "playbook_count": 2
+                "module_count": 1
             },
             "modules": [
                 {
@@ -1279,7 +1278,7 @@
             "module_errors": ["broken.js: syntax error"]
         });
 
-        let parsed = parse_blueprint_kg_response(&raw, &std::collections::HashMap::new(), None);
+        let parsed = parse_blueprint_kg_response(&raw, &std::collections::HashMap::new());
         assert_eq!(parsed.kg.namespaces, vec!["core.auth", "plugin.bp"]);
         assert_eq!(parsed.kg.nodes.len(), 2);
         let auth = &parsed.kg.nodes[0];

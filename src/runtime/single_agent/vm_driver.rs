@@ -834,7 +834,6 @@ impl OwnedSession {
             cancel: &self.cancel,
             ban_execution: self.ban_execution,
             scope: self.scope.clone(),
-            parent: None,
             input_budget: self.input_budget,
         }
     }

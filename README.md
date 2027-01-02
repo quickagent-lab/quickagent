@@ -123,7 +123,7 @@ QuickAgent treats every domain as a **first-class native Studio** that both huma
 | **Desktop & UI Runtime** | **Heavy Electron / browser wrappers**: high memory overhead, slow startup, disconnected web tabs for chat vs. editors vs. tools | **Zero-Electron Native Desktop (`iced 0.14`)**: single native Rust workspace integrating chat, code editor (`qa-editor-core`), LSP (`qa-lsp`), terminal (`qa-terminal`), and all domain Studios in one responsive UI |
 | **3D Modeling & Rendering** | **Brittle `bpy` scripts on ~1 GB Blender or headless-only CLI tools**: no native interactive viewport, GPU path tracing, rig, or physics in the same workspace | **Built-in Pure-Rust 3D Studio (Zero Blender)**: native PBR viewport + **WGSL GPU Path Tracer & Denoiser**, **13 semantic face/edge selectors** (`select_semantic`), **BVH whole-scene lint & assembly contact graph** (`lint_scene`), booleans/bevel/Catmull-Clark/deformers, node graphs, timeline, skeletal rig & physics — human- and AI-editable side by side |
 | **Office & Documents** | **Depends on LibreOffice / MS Office / Python scripts**, or outputs broken Markdown with zero visual fidelity | **100% Self-Built Native Office Suite (Zero LibreOffice / Zero MS Office)**: native structured reading, editing, and live visual co-authoring for **Word, Excel, PowerPoint, PDF & Markdown** |
-| **Safety, Ops & Extensibility** | **Unconstrained raw shell + thin plugins**: fragile bash/SSH hangs, no transactional undo, plugins limited to basic text tools | **69 Typed Host Tools + High-Headroom Native SDK**: atomic cross-file `apply_edits` with per-turn undo, `bwrap` sandbox, **DB-to-code lineage diagnosis**, SSH live ring-buffer + `idle_timeout_secs` guard, Medical DICOM Studio, **60fps tri-core retro console (FC/GBA/FBNeo)**, and External-Brain MCP bridge |
+| **Safety, Ops & Extensibility** | **Unconstrained raw shell + thin plugins**: fragile bash/SSH hangs, no transactional undo, plugins limited to basic text tools | **69 Typed Host Tools + JS-VM Boundary & High-Headroom Native SDK**: atomic cross-file `apply_edits` with per-turn undo, capability entry & secret/workspace guards, **DB-to-code lineage diagnosis**, SSH live ring-buffer + `idle_timeout_secs` guard, Medical DICOM Studio, **60fps tri-core retro console (FC/GBA/FBNeo)**, and External-Brain MCP bridge |
 
 ---
 
@@ -271,9 +271,10 @@ quickAgent/
 
 ## Security & Permission Boundaries
 
-QuickAgent enforces 5 permission levels (`ReadOnly` / `WorkspaceWrite` / `Ask` / `AutoReview` / `FullAccess`):
-- **Transactional Undo & Workspace Guard**: Native file writes, renames, atomic multi-file edits, and deletions are logged in `workspace_changes` for one-click per-turn undo, blocking escapes outside the workspace root or into `.git`.
-- **Process Sandboxing**: Linux `WorkspaceWrite` runs child commands inside **bubblewrap (`bwrap`)**; on Windows, use built-in typed host tools (`io` / `verify` / `git` / `browser`) with `Ask` approval mode.
+QuickAgent relies on its **in-process Rust JS-VM boundary, typed host-tool entry checks, and approval gates** rather than external OS sandboxes (`bwrap` has been retired):
+- **3 Interactive Desktop Modes**: `Ask`, `AutoReview`, and `FullAccess`, paired with restricted internal kernel modes (`ReadOnly` for the read-only observer daemon, `WorkspaceWrite` for the background Blueprint archivist).
+- **Transactional Undo & Workspace Guard**: Native file writes, renames, atomic multi-file edits, and deletions are logged in `workspace_changes` for one-click per-turn undo, blocking escapes outside the workspace root, into host secrets, or into `.git`.
+- **Cross-Platform Execution Policy**: Across Windows, macOS, and Linux, everyday workflows run through built-in typed host tools (`io` / `verify` / `git` / `browser`), while subprocess calls enforce approval gates, directory boundaries, and host control-plane isolation.
 
 ---
 

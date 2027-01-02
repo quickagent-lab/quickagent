@@ -84,15 +84,6 @@ pub(super) fn requires_approval_in(config_dir: &Path, name: &str, args: &Value) 
     }
 }
 
-#[cfg(test)]
-pub(super) async fn scoped<F: Future>(
-    task_id: String,
-    approved_protected: bool,
-    f: F,
-) -> F::Output {
-    scoped_with_policy(task_id, approved_protected, false, f).await
-}
-
 pub(crate) async fn scoped_with_policy<F: Future>(
     task_id: String,
     approved_protected: bool,

@@ -187,7 +187,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 100_000,
         };
 
@@ -597,7 +596,6 @@ return { status: "succeeded", composed: "composed_page_" + pageData.page, notes:
                 cancel: &cancel,
                 ban_execution: false,
                 scope: "main".into(),
-                parent: None,
                 input_budget: 100_000,
             };
 

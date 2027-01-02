@@ -123,7 +123,7 @@ https://github.com/user-attachments/assets/84df99ef-478b-4878-b971-283a52ba0b6a
 | **桌面架构与性能** | **臃肿的 Electron / 网页套壳**：内存占用高、启动慢，聊天、编辑器、终端与各业务工具割裂在不同页面 | **零 Electron 纯 Rust 原生桌面（`iced 0.14`）**：单一原生工作台无缝融合对话、原生代码编辑器（`qa-editor-core`）、LSP（`qa-lsp`）、终端（`qa-terminal`）与全套专业 Studio |
 | **3D 建模与渲染** | **写脆弱 `bpy` 脚本调 ~1 GB Blender，或纯无头 CLI**：缺少同屏实时视口、GPU 路径追踪、骨骼与物理协同编辑 | **内置纯 Rust 3D Studio（零 Blender 依赖）**：原生实时 PBR 视口 + **WGSL GPU 路径追踪与去噪**、**13 种语义选面/选边选择器**（`select_semantic`）、**BVH 整场几何体检与装配接触图**（`lint_scene`）、布尔/倒角/细分/变形器、节点图、时间轴、骨骼与物理，人与 AI 同屏实时共创 |
 | **Office 与文档** | **依赖 LibreOffice / MS Office / Python 脚本**，或只吐残缺 Markdown，排版全毁 | **100% 自研原生 Office 套件（零 LibreOffice / 零 MS Office）**：免装任何外部办公软件，直接结构化读写并实时可视化预览 **Word / Excel / PPT / PDF / Markdown** |
-| **运维安全与扩展上限** | **裸 Shell 拼命令 + 弱文本插件**：SSH 容易静默死等、缺原子撤销，插件只能做简单文本工具 | **69 个强类型宿主工具 + 高性能原生插件宿主**：跨文件原子 `apply_edits` 与按轮撤销、`bwrap` 沙箱、**库-码联合诊治图**、SSH 实时环形缓冲与 `idle_timeout_secs` 兜底、医疗影像、**60fps 三核复古游戏机（FC/GBA/FBNeo）**与 External-Brain 外部大脑桥接 |
+| **运维安全与扩展上限** | **裸 Shell 拼命令 + 弱文本插件**：SSH 容易静默死等、缺原子撤销，插件只能做简单文本工具 | **69 个强类型宿主工具 + JS-VM 边界与高性能原生插件宿主**：跨文件原子 `apply_edits` 与按轮撤销、能力入口与目录/密钥校验、**库-码联合诊治图**、SSH 实时环形缓冲与 `idle_timeout_secs` 兜底、医疗影像、**60fps 三核复古游戏机（FC/GBA/FBNeo）**与 External-Brain 外部大脑桥接 |
 
 ---
 
@@ -271,9 +271,10 @@ quickAgent/
 
 ## 权限边界与安全说明
 
-QuickAgent 提供五档细粒度权限控制（`ReadOnly` / `WorkspaceWrite` / `Ask` / `AutoReview` / `FullAccess`）：
-- **托管文件保护与无损撤销**：所有原生写、重命名、原子批量编辑与删除操作均记录至 `workspace_changes`，支持按轮次一键撤销，并禁止越界触碰工作区外路径及 `.git` 内部。
-- **命令沙箱**：Linux `WorkspaceWrite` 通过 **bubblewrap（`bwrap`）** 隔离工作区外写入；Windows 建议优先使用受控内置宿主库（`io` / `verify` / `git` / `browser`）并配合 `Ask` 审批模式。
+QuickAgent 依靠**纯 Rust JS-VM 执行边界 + 强类型宿主工具入口校验 + 审批机制**保障安全，不依赖外部 OS 沙箱（`bwrap` 已退场）：
+- **桌面端三档交互权限**：`执行前询问（Ask）`、`自动审批（AutoReview）` 与 `完全权限（FullAccess）`；内核内部同时保留只读观察者（`ReadOnly`）与后台蓝图归档（`WorkspaceWrite`）等受限子任务角色。
+- **托管文件保护与无损撤销**：所有原生写、重命名、原子批量编辑与删除操作均记录至 `workspace_changes`，支持按轮次一键撤销，并禁止越界触碰工作区外路径、密钥文件及 `.git` 内部。
+- **跨平台命令边界**：Windows / Linux / macOS 均优先使用受控内置宿主库（`io` / `verify` / `git` / `browser`），外置命令走会话审批、目录边界与宿主环境变量/控制端口隔离。
 
 ---
 

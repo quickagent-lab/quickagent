@@ -278,7 +278,6 @@ fn execute_orchestration_call<'a>(
             cancel: s.cancel,
             ban_execution: s.ban_execution,
             scope: format!("library:{library}.{method}"),
-            parent: Some(s.scope.clone()),
             input_budget: s.input_budget,
         };
 

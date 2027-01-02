@@ -79,23 +79,13 @@ pub async fn execute_cancellable(
     args: &Value,
     cancel: &CancellationToken,
 ) -> Result<Value> {
-    execute_with_boundary(workspace, args, cancel, crate::tools::process_sandbox::ExecutionBoundary::Host).await
-}
-
-pub async fn execute_with_boundary(
-    workspace: &crate::tools::Workspace,
-    args: &Value,
-    cancel: &CancellationToken,
-    boundary: crate::tools::process_sandbox::ExecutionBoundary,
-) -> Result<Value> {
-    execute_allowlisted(workspace, args, cancel, boundary, PROGRAMS, MAX_OUTPUT_LIMIT).await
+    execute_allowlisted(workspace, args, cancel, PROGRAMS, MAX_OUTPUT_LIMIT).await
 }
 
 pub(crate) async fn execute_allowlisted(
     workspace: &crate::tools::Workspace,
     args: &Value,
     cancel: &CancellationToken,
-    boundary: crate::tools::process_sandbox::ExecutionBoundary,
     programs: &[&str],
     output_limit: usize,
 ) -> Result<Value> {
@@ -193,7 +183,7 @@ pub(crate) async fn execute_allowlisted(
         }
     };
 
-    let mut command = crate::tools::process_sandbox::command(executable.clone(), workspace.root(), &cwd, boundary)?;
+    let mut command = crate::tools::process_sandbox::command(executable.clone(), &cwd);
     apply_program_path(&mut command, Path::new(&executable));
     command
         .args(&request.args)

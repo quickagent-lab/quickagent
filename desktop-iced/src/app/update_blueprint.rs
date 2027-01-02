@@ -1,4 +1,4 @@
-//! Observer companion and Blueprint knowledge graph / playbook / inbox workbench handlers.
+//! Observer companion and Blueprint knowledge graph workbench handlers.
 
 use crate::QuickAgentApp;
 use crate::kernel::*;
@@ -7,6 +7,23 @@ use iced::Task;
 use serde_json::json;
 
 impl QuickAgentApp {
+    fn effective_blueprint_workspace(&self) -> String {
+        if !self.state.blueprint.workspace_root.trim().is_empty() {
+            return self.state.blueprint.workspace_root.clone();
+        }
+        let chat_ws = self
+            .state
+            .tasks
+            .iter()
+            .find(|task| task.is_chat())
+            .and_then(|task| task.workspace.clone());
+        if matches!(self.state.sidebar_mode, SidebarMode::Chat) {
+            chat_ws.unwrap_or_else(|| self.state.active_workspace())
+        } else {
+            self.state.active_workspace()
+        }
+    }
+
     pub(super) fn update_blueprint(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::ObserverStateLoaded(Ok(obs)) => {
@@ -310,7 +327,6 @@ impl QuickAgentApp {
                 self.state.blueprint.highlight_turn = Some(FlowBlueprintHighlight { task_id, turn });
                 self.state.blueprint.highlight_enabled = true;
                 self.state.blueprint.tab = Some(BlueprintTab::Canvas);
-                self.state.blueprint.view_kg_mode = true;
                 self.state.active_dock = ActiveDock::Workbench;
                 self.state.workbench_mode = WorkbenchMode::Blueprint;
                 self.update(Message::LoadBlueprint)
@@ -358,12 +374,7 @@ impl QuickAgentApp {
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
                 };
-                let chat_ws = self.state.tasks.iter().find(|task| task.is_chat()).and_then(|task| task.workspace.clone());
-                let ws = if !self.state.blueprint.workspace_root.trim().is_empty() {
-                    self.state.blueprint.workspace_root.clone()
-                } else if matches!(self.state.sidebar_mode, SidebarMode::Chat) {
-                    chat_ws.unwrap_or_else(|| self.state.active_workspace())
-                } else { self.state.active_workspace() };
+                let ws = self.effective_blueprint_workspace();
                 self.state.blueprint.loading = true;
                 Task::perform(
                     async move {
@@ -382,17 +393,13 @@ impl QuickAgentApp {
             Message::BlueprintSelectWorkspace(workspace_root) => {
                 self.state.blueprint.workspace_root = workspace_root;
                 self.state.blueprint.active_namespace.clear();
-                self.state.blueprint.active_graph_id.clear();
+                self.state.blueprint.scope_namespace.clear();
+                self.state.blueprint.selected_node_id = None;
+                self.state.blueprint.selected_module_ns = None;
                 self.update(Message::LoadBlueprint)
             }
             Message::BlueprintLoaded(Ok((summary, mut kg))) => {
                 self.state.blueprint.loading = false;
-                if !self.state.blueprint.view_kg_mode && self.state.blueprint.active_graph_id.is_empty()
-                {
-                    if let Some((gid, _)) = summary.graphs.first() {
-                        self.state.blueprint.active_graph_id = gid.clone();
-                    }
-                }
                 if blueprint_nodes_need_layout(&kg.kg.nodes) {
                     let pos = auto_layout_blueprint_nodes(&kg.kg.nodes, &kg.kg.edges);
                     for n in &mut kg.kg.nodes {
@@ -416,47 +423,11 @@ impl QuickAgentApp {
                 self.notify_toast(format!("加载蓝图失败: {e}"), true)
             }
             Message::BlueprintSelectKg(ns) => {
-                let need_reload = !self.state.blueprint.view_kg_mode;
                 self.state.blueprint.tab = Some(BlueprintTab::Canvas);
-                self.state.blueprint.view_kg_mode = true;
                 self.state.blueprint.active_namespace = ns.clone();
                 self.state.blueprint.scope_namespace = ns;
-                self.state.blueprint.active_graph_id.clear();
-                if need_reload {
-                    self.update(Message::LoadBlueprint)
-                } else {
-                    Task::none()
-                }
-            }
-            Message::SelectBlueprintGraph(gid) => {
-                self.state.blueprint.tab = Some(BlueprintTab::Canvas);
-                self.state.blueprint.view_kg_mode = false;
-                self.state.blueprint.active_namespace.clear();
-                self.state.blueprint.active_graph_id = gid.clone();
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .get_blueprint_graph(&ws, &gid)
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintGraphLoaded,
-                )
-            }
-            Message::BlueprintGraphLoaded(Ok(graph)) => {
-                if let Some(kg) = &mut self.state.blueprint.kg {
-                    kg.kg = graph;
-                }
                 Task::none()
             }
-            Message::BlueprintGraphLoaded(Err(e)) => self.notify_toast(e, true),
             Message::SelectBlueprintNode(nid) => {
                 self.state.blueprint.selected_node_id = nid.clone();
                 let (Some(client), Some(id)) = (self.state.client.clone(), nid) else {
@@ -478,7 +449,7 @@ impl QuickAgentApp {
                     return Task::none();
                 }
                 let (path, l1, l2) = parse_anchor_spec(&anchor_str);
-                let ws = if self.state.blueprint.workspace_root.trim().is_empty() { self.state.active_workspace() } else { self.state.blueprint.workspace_root.clone() };
+                let ws = self.effective_blueprint_workspace();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -539,127 +510,21 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            Message::BlueprintCommitLayout => {
-                let (Some(client), Some(kg)) =
-                    (self.state.client.clone(), self.state.blueprint.kg.as_ref())
-                else {
-                    return Task::none();
-                };
-                let gid = if self.state.blueprint.active_graph_id.is_empty() {
-                    "default".to_string()
-                } else {
-                    self.state.blueprint.active_graph_id.clone()
-                };
-                let ws = self.state.active_workspace();
-                let nodes: Vec<(String, f32, f32)> = kg
-                    .kg
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| {
-                        (
-                            n.id.clone(),
-                            n.x.unwrap_or(36.0 + (i % 3) as f32 * 240.0),
-                            n.y.unwrap_or(36.0 + (i / 3) as f32 * 124.0),
-                        )
-                    })
-                    .collect();
-                Task::perform(
-                    async move {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            client.save_blueprint_graph_layout(&ws, &gid, &nodes)
-                        })
-                        .await;
-                    },
-                    |_| Message::DismissToast(0),
-                )
-            }
             Message::BlueprintSetInspectorMode(mode) => {
                 self.state.blueprint.inspector_mode = mode;
-                // Pre-fill entity editor when entering EditEntity with a selected node
-                if mode == BlueprintInspectorMode::EditEntity {
-                    if let (Some(sid), Some(kg)) = (
-                        self.state.blueprint.selected_node_id.clone(),
-                        self.state.blueprint.kg.as_ref(),
-                    ) {
-                        if let Some(node) = kg.kg.nodes.iter().find(|n| n.id == sid) {
-                            self.state.blueprint.entity_id = node.id.clone();
-                            self.state.blueprint.entity_name = node.name.clone();
-                            if self.state.blueprint.entity_kind.is_empty() {
-                                self.state.blueprint.entity_kind = "service".into();
-                            }
-                            self.state.blueprint.entity_file =
-                                node.anchors.first().cloned().unwrap_or_default();
-                        }
-                    }
-                } else if mode == BlueprintInspectorMode::Impact {
-                    if let Some(sid) = self.state.blueprint.selected_node_id.clone() {
-                        if self.state.blueprint.impact_report.is_empty() {
-                            return self.update(Message::BlueprintLoadImpact(sid));
-                        }
-                    }
-                }
                 Task::none()
             }
             Message::BlueprintFieldChanged(field, val) => {
                 let bp = &mut self.state.blueprint;
                 match field {
-                    BlueprintField::EntityId => bp.entity_id = val,
-                    BlueprintField::EntityName => bp.entity_name = val,
-                    BlueprintField::EntityKind => bp.entity_kind = val,
-                    BlueprintField::EntityFile => bp.entity_file = val,
-                    BlueprintField::EntitySummary => bp.entity_summary = val,
                     BlueprintField::EdgeSource => bp.edge_source = val,
                     BlueprintField::EdgeTarget => bp.edge_target = val,
                     BlueprintField::EdgeRelation => bp.edge_relation = val,
                     BlueprintField::ScopeQuery => bp.scope_query = val,
                     BlueprintField::ScopeNamespace => bp.scope_namespace = val,
-                    BlueprintField::PlaybookId => bp.pb_id = val,
-                    BlueprintField::PlaybookTitle => bp.pb_title = val,
-                    BlueprintField::PlaybookTrigger => bp.pb_trigger = val,
-                    BlueprintField::PlaybookSummary => bp.pb_summary = val,
-                    BlueprintField::PlaybookCode => bp.pb_code = val,
                     BlueprintField::ModuleNamespace => bp.module_ns = val,
                 }
                 Task::none()
-            }
-            Message::BlueprintSaveEntity => {
-                let Some(client) = self.state.client.clone() else {
-                    return self.notify_toast("本地内核尚未连接", true);
-                };
-                let name = self.state.blueprint.entity_name.trim().to_string();
-                if name.is_empty() {
-                    return self.notify_toast("请填写实体名称", true);
-                }
-                let id = {
-                    let raw = self.state.blueprint.entity_id.trim();
-                    if raw.is_empty() {
-                        name.to_lowercase().replace(' ', "-")
-                    } else {
-                        raw.to_string()
-                    }
-                };
-                let kind = {
-                    let k = self.state.blueprint.entity_kind.trim();
-                    if k.is_empty() { "service".to_string() } else { k.to_string() }
-                };
-                let file = self.state.blueprint.entity_file.trim().to_string();
-                let summary = self.state.blueprint.entity_summary.trim().to_string();
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            let f = if file.is_empty() { None } else { Some(file.as_str()) };
-                            client
-                                .upsert_blueprint_entity(&ws, &id, &name, &kind, f, &summary)
-                                .map(|_| format!("已保存蓝图实体「{name}」"))
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
             }
             Message::BlueprintAddEdge => {
                 let Some(client) = self.state.client.clone() else {
@@ -674,47 +539,13 @@ impl QuickAgentApp {
                     let r = self.state.blueprint.edge_relation.trim();
                     if r.is_empty() { "calls".to_string() } else { r.to_string() }
                 };
-                let use_semantic = self.state.blueprint.view_kg_mode
-                    || self.state.blueprint.active_graph_id.is_empty();
-                let gid = self.state.blueprint.active_graph_id.clone();
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            if use_semantic {
-                                client
-                                    .upsert_blueprint_relation(&ws, &src, &dst, &rel, &rel)
-                                    .map(|_| format!("已添加语义关系 {src} → {dst} ({rel})"))
-                                    .map_err(|e| format!("{e:#}"))
-                            } else {
-                                client
-                                    .add_blueprint_edge(&ws, &gid, &src, &dst, &rel)
-                                    .map(|_| format!("已添加画布连线 {src} → {dst} ({rel})"))
-                                    .map_err(|e| format!("{e:#}"))
-                            }
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
-            }
-            Message::BlueprintRemoveEdge(src, dst) => {
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                let gid = if self.state.blueprint.active_graph_id.is_empty() {
-                    "default".to_string()
-                } else {
-                    self.state.blueprint.active_graph_id.clone()
-                };
-                let ws = self.state.active_workspace();
+                let ws = self.effective_blueprint_workspace();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             client
-                                .remove_blueprint_edge(&ws, &gid, &src, &dst)
-                                .map(|_| format!("已删除关系边 {src} → {dst}"))
+                                .upsert_blueprint_relation(&ws, &src, &dst, &rel, &rel)
+                                .map(|_| format!("已添加语义关系 {src} → {dst} ({rel})"))
                                 .map_err(|e| format!("{e:#}"))
                         })
                         .await
@@ -727,80 +558,13 @@ impl QuickAgentApp {
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
                 };
-                let ws = self.state.active_workspace();
+                let ws = self.effective_blueprint_workspace();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             client
                                 .delete_blueprint_relation(&ws, &rel_id)
                                 .map(|_| format!("已删除语义关系 {rel_id}"))
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
-            }
-            Message::BlueprintLoadImpact(entity_id) => {
-                self.state.blueprint.inspector_mode = BlueprintInspectorMode::Impact;
-                if entity_id.trim().is_empty() {
-                    return Task::none();
-                }
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                self.state.blueprint.impact_loading = true;
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .get_blueprint_impact(&ws, &entity_id)
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintImpactLoaded,
-                )
-            }
-            Message::BlueprintImpactLoaded(res) => {
-                self.state.blueprint.impact_loading = false;
-                match res {
-                    Ok(report) => {
-                        self.state.blueprint.impact_report = report;
-                        Task::none()
-                    }
-                    Err(e) => self.notify_toast(format!("影响面分析失败: {e}"), true),
-                }
-            }
-            Message::BlueprintSavePlaybook => {
-                let Some(client) = self.state.client.clone() else {
-                    return self.notify_toast("本地内核尚未连接", true);
-                };
-                let title = self.state.blueprint.pb_title.trim().to_string();
-                if title.is_empty() {
-                    return self.notify_toast("请填写 Playbook 标题", true);
-                }
-                let id = {
-                    let raw = self.state.blueprint.pb_id.trim();
-                    if raw.is_empty() {
-                        format!("pb-{}", title.to_lowercase().replace(' ', "-"))
-                    } else {
-                        raw.to_string()
-                    }
-                };
-                let trigger = self.state.blueprint.pb_trigger.trim().to_string();
-                let summary = self.state.blueprint.pb_summary.trim().to_string();
-                let code = self.state.blueprint.pb_code.trim().to_string();
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .upsert_blueprint_playbook(&ws, &id, &title, &trigger, &summary, &code)
-                                .map(|_| format!("已保存 Playbook「{title}」"))
                                 .map_err(|e| format!("{e:#}"))
                         })
                         .await
@@ -870,7 +634,7 @@ impl QuickAgentApp {
                 }
                 self.state.blueprint.module_saving = true;
                 self.state.blueprint.module_error.clear();
-                let ws = self.state.active_workspace();
+                let ws = self.effective_blueprint_workspace();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -929,7 +693,7 @@ impl QuickAgentApp {
                 };
                 self.state.blueprint.agent.sending = true;
                 let existing = self.state.blueprint.agent.task_id.clone();
-                let ws = self.state.active_workspace();
+                let ws = self.effective_blueprint_workspace();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -1026,163 +790,16 @@ impl QuickAgentApp {
                 self.state.blueprint.agent.sending = false;
                 self.notify_toast("已重置蓝图助手会话", false)
             }
-            Message::BlueprintNewGraphTitleChanged(v) => {
-                self.state.blueprint.new_graph_title = v;
-                Task::none()
-            }
-            Message::BlueprintCreateGraph => {
-                let title = self.state.blueprint.new_graph_title.trim().to_string();
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                if title.is_empty() {
-                    return Task::none();
-                }
-                self.state.blueprint.new_graph_title.clear();
-                let ws = self.state.active_workspace();
-                let id = title.to_lowercase().replace(' ', "-");
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .create_blueprint_graph(&ws, &id, &title)
-                                .map(|_| format!("已创建蓝图画布「{title}」"))
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
-            }
             Message::BlueprintVerify => {
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
                 };
-                let ws = self.state.active_workspace();
+                let ws = self.effective_blueprint_workspace();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             client
                                 .verify_blueprint(&ws)
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
-            }
-            Message::BlueprintSetInboxFilter(f) => {
-                self.state.blueprint.inbox_filter = f;
-                Task::none()
-            }
-            Message::BlueprintApplyAllInbox => {
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .apply_all_blueprint_inbox(&ws)
-                                .map(|n| format!("已合入 {n} 条观察者发现"))
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
-            }
-            Message::BlueprintUndoInbox(id) => {
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .undo_blueprint_inbox(&ws, &id)
-                                .map(|_| "已撤销该条自动应用并恢复蓝图快照".into())
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
-            }
-            Message::BlueprintSetInboxStatus(id, status) => {
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                let ws = self.state.active_workspace();
-                let label = match status.as_str() {
-                    "dismissed" => "已忽略该条呈报",
-                    "pending" => "已恢复为待处理",
-                    _ => "已更新呈报状态",
-                };
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .update_blueprint_inbox_status(&ws, &id, &status)
-                                .map(|_| label.to_owned())
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
-            }
-            Message::BlueprintSaveInboxAsPlaybook(id) => {
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                let Some(item) = self
-                    .state
-                    .blueprint
-                    .summary
-                    .as_ref()
-                    .and_then(|s| s.inbox.iter().find(|it| it.id == id))
-                    .cloned()
-                else {
-                    return Task::none();
-                };
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .save_inbox_as_playbook(&ws, &item)
-                                .map(|pb_id| format!("已直接存为最短路径「{pb_id}」"))
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::BlueprintActionDone,
-                )
-            }
-            Message::BlueprintOpenInboxSession(task_id) => {
-                self.state.active_dock = ActiveDock::Home;
-                self.update(Message::SelectTask(task_id))
-            }
-            Message::BlueprintDeleteInbox(id) => {
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .delete_blueprint_inbox(&ws, &id)
-                                .map(|_| "已移除收件箱条目".into())
                                 .map_err(|e| format!("{e:#}"))
                         })
                         .await

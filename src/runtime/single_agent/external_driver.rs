@@ -61,7 +61,6 @@ fn make_session<'a>(
         cancel,
         ban_execution: false,
         scope: "main".into(),
-        parent: None,
         input_budget: crate::model::model_settings::input_budget(state, model),
     }
 }

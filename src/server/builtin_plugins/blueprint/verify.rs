@@ -272,7 +272,6 @@ pub(super) fn inspect_kg_top_down(
             continue;
         }
 
-        let mut alive_file_sources: Vec<(String, String)> = Vec::new();
         for (file_path, opt_sym) in &local_anchors {
             let label = match opt_sym {
                 Some(sym) => format!("{file_path}#{sym}"),
@@ -286,7 +285,6 @@ pub(super) fn inspect_kg_top_down(
                 let flines: Vec<&str> = src.lines().collect();
                 if symbol_in_lines(sym, &flines).is_some() {
                     liveness.alive_anchor_count += 1;
-                    alive_file_sources.push((file_path.clone(), src));
                 } else {
                     liveness.missing_anchors.push(label);
                 }
@@ -295,7 +293,6 @@ pub(super) fn inspect_kg_top_down(
                 if changed_files.is_some_and(|set| set.contains(file_path)) {
                     liveness.drifted_anchors.push(label);
                 }
-                alive_file_sources.push((file_path.clone(), src));
             }
         }
 
@@ -309,7 +306,6 @@ pub(super) fn inspect_kg_top_down(
         }
 
         // Entity is alive -> drill down into method/port anchors!
-        let mut verified_symbol_ports = 0usize;
         for port in &node.ports {
             let mut port_missing = false;
             if !port.reads.is_empty() {
@@ -333,32 +329,10 @@ pub(super) fn inspect_kg_top_down(
                 if local_port_files > 0 && alive_port_files == 0 {
                     port_missing = true;
                 }
-            } else if node.source_kind == "entity"
-                && let Some(sym) = port.symbol.as_deref().filter(|s| !s.is_empty())
-            {
-                let found = alive_file_sources.iter().any(|(_, src)| {
-                    let lines: Vec<&str> = src.lines().collect();
-                    symbol_in_lines(sym, &lines).is_some()
-                });
-                if found {
-                    verified_symbol_ports += 1;
-                } else {
-                    port_missing = true;
-                }
             }
             if port_missing {
                 liveness.missing_ports.push(port.id.clone());
             }
-        }
-
-        // Symbol-level drift immunity: if file was touched in git, yet all local anchors exist
-        // AND all explicit symbol ports are still intact, avoid false-positive drift noise.
-        if liveness.missing_anchors.is_empty()
-            && liveness.missing_ports.is_empty()
-            && verified_symbol_ports > 0
-            && !liveness.drifted_anchors.is_empty()
-        {
-            liveness.drifted_anchors.clear();
         }
 
         if !liveness.missing_anchors.is_empty()
@@ -515,22 +489,19 @@ pub(super) struct PruneStaleReport {
     pub dry_run: bool,
     pub pruned_entities: Vec<String>,
     pub pruned_semantic_relations: Vec<String>,
-    pub pruned_legacy_entities: Vec<String>,
-    pub pruned_legacy_edges: usize,
     pub updated_synced_commit: Option<String>,
     pub remaining_minimal_updates: Vec<MinimalUpdateItem>,
 }
 
 /// Deterministic, zero-LLM self-healing for externally deleted/moved code:
-/// drops dangling semantic relations in `relations.json` and dead legacy entities/edges whose
-/// local code anchors completely vanished, leaving only minimal surgical re-anchor tasks for
-/// living/JS entities.
+/// drops dangling semantic relations in `relations.json` whose local code anchors completely
+/// vanished, leaving only minimal surgical re-anchor tasks for living JS entities.
 pub(super) fn prune_stale(store: &Store, dry_run: bool) -> Result<PruneStaleReport> {
     let kg = knowledge_graph::build_knowledge_graph(store)?;
     let snap = inspect_kg_top_down(store, &kg, None);
     let dead_ids: BTreeSet<&str> = snap.pruned_entities.iter().map(String::as_str).collect();
 
-    // 1. Identify dangling semantic relations in `relations.json`
+    // Identify dangling semantic relations in `relations.json`.
     let rel_store = store.relations().unwrap_or_default();
     let mut kept_relations = Vec::with_capacity(rel_store.relations.len());
     let mut pruned_semantic_relations = Vec::new();
@@ -544,77 +515,13 @@ pub(super) fn prune_stale(store: &Store, dry_run: bool) -> Result<PruneStaleRepo
         }
     }
 
-    // 2. Identify dead legacy entities in `entities.json` (non-`js:` entries)
-    let legacy_store = store.entities().unwrap_or_default();
-    let pruned_legacy_entities: Vec<String> = legacy_store
-        .entities
-        .iter()
-        .filter(|e| dead_ids.contains(e.id.as_str()))
-        .map(|e| e.id.clone())
-        .collect();
-    let pruned_legacy_set: BTreeSet<&str> =
-        pruned_legacy_entities.iter().map(String::as_str).collect();
-
-    let mut pruned_legacy_edges = 0usize;
     let manifest = store.manifest()?;
-    let graphs = manifest
-        .as_ref()
-        .map(|m| store.all_graphs(m))
-        .transpose()?
-        .unwrap_or_default();
-    if !pruned_legacy_set.is_empty() {
-        for g in &graphs {
-            pruned_legacy_edges += g
-                .edges
-                .iter()
-                .filter(|edge| {
-                    pruned_legacy_set.contains(edge.source_entity.as_str())
-                        || pruned_legacy_set.contains(edge.target_entity.as_str())
-                })
-                .count();
-        }
-    }
-
     let mut updated_synced_commit = None;
     if !dry_run {
         if !pruned_semantic_relations.is_empty() {
             store.upsert_relations(kept_relations, true)?;
         }
-        if !pruned_legacy_entities.is_empty() {
-            store.upsert_entities(EntityUpdate {
-                remove_entity_ids: pruned_legacy_entities.clone(),
-                ..Default::default()
-            })?;
-            for g in &graphs {
-                let nodes: Vec<GraphNode> = g
-                    .nodes
-                    .iter()
-                    .filter(|n| !pruned_legacy_set.contains(n.entity_id.as_str()))
-                    .cloned()
-                    .collect();
-                let edges: Vec<BlueprintEdge> = g
-                    .edges
-                    .iter()
-                    .filter(|e| {
-                        !pruned_legacy_set.contains(e.source_entity.as_str())
-                            && !pruned_legacy_set.contains(e.target_entity.as_str())
-                    })
-                    .cloned()
-                    .collect();
-                if nodes.len() != g.nodes.len() || edges.len() != g.edges.len() {
-                    store.upsert_graph(
-                        &g.meta.id,
-                        GraphUpdate {
-                            id: Some(g.meta.id.clone()),
-                            nodes: Some(nodes),
-                            edges: Some(edges),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-            }
-        }
-        // Recompute minimal remaining updates after pruning
+        // Recompute minimal remaining updates after pruning.
         let remaining_kg = knowledge_graph::build_knowledge_graph(store)?;
         let (head_commit, changed, _) = changes(
             &store.root,
@@ -636,8 +543,6 @@ pub(super) fn prune_stale(store: &Store, dry_run: bool) -> Result<PruneStaleRepo
             dry_run,
             pruned_entities: snap.pruned_entities,
             pruned_semantic_relations,
-            pruned_legacy_entities,
-            pruned_legacy_edges,
             updated_synced_commit,
             remaining_minimal_updates: remaining_snap.minimal_updates,
         });
@@ -647,305 +552,55 @@ pub(super) fn prune_stale(store: &Store, dry_run: bool) -> Result<PruneStaleRepo
         dry_run,
         pruned_entities: snap.pruned_entities,
         pruned_semantic_relations,
-        pruned_legacy_entities,
-        pruned_legacy_edges,
         updated_synced_commit,
         remaining_minimal_updates: snap.minimal_updates,
     })
 }
 
-pub(super) fn verify(
-    store: &Store,
-    manifest: Option<&Manifest>,
-    entities: &[Entity],
-    graphs: &[BlueprintGraph],
-    playbooks: &[Playbook],
-) -> VerifyReport {
-    let Some(manifest) = manifest else {
+pub(super) fn verify(store: &Store) -> VerifyReport {
+    let manifest = store.manifest().ok().flatten();
+    let kg = knowledge_graph::build_knowledge_graph(store).ok();
+    let exists = manifest.is_some()
+        || kg
+            .as_ref()
+            .is_some_and(|g| g.module_count > 0 || !g.nodes.is_empty() || !g.edges.is_empty());
+    if !exists {
         return VerifyReport::default();
-    };
+    }
+    let last_synced_commit = manifest.as_ref().and_then(|m| m.last_synced_commit.clone());
     let (head_commit, changed, base_commit_missing) =
-        changes(&store.root, manifest.last_synced_commit.as_deref());
-    let loaded_graph_ids: BTreeSet<&str> = graphs.iter().map(|g| g.meta.id.as_str()).collect();
-    let missing_graphs: Vec<String> = manifest
-        .graphs
-        .iter()
-        .filter(|g| !loaded_graph_ids.contains(g.id.as_str()))
-        .map(|g| g.id.clone())
-        .collect();
+        changes(&store.root, last_synced_commit.as_deref());
     let mut report = VerifyReport {
         exists: true,
         head_commit,
-        last_synced_commit: manifest.last_synced_commit.clone(),
+        last_synced_commit,
         base_commit_missing,
         changed_files: changed.iter().cloned().collect(),
-        missing_graphs,
         ..Default::default()
     };
-    let mut affected = BTreeSet::new();
-    let mut sources = BTreeMap::<String, Option<String>>::new();
-    let mut load_source = |path: &str| -> Option<String> {
-        let norm = normalize_rel_path(path);
-        sources
-            .entry(norm.clone())
-            .or_insert_with(|| store.source(&norm).ok().flatten())
-            .clone()
-    };
-    for e in entities {
-        let mut status = EntityStatus::default();
-        let file_norm = e.file_path.as_deref().map(normalize_rel_path);
-        let file = file_norm.as_deref().and_then(&mut load_source);
-        let file_is_local = file_norm.as_deref().is_some_and(|path| !is_resource_ref(path));
-        let mut modified = file_is_local
-            && file_norm.as_deref().is_some_and(|norm| changed.contains(norm));
-        if file_is_local && file.is_none() {
-            status.status = PortStatus::Missing;
-        }
-        // Check coarse-grained class properties (anchors: file / path#symbol).
-        for prop in &e.properties {
-            let anchor = match prop.kind {
-                PropertyKind::File if is_resource_ref(&prop.value) => Anchor {
-                    status: PortStatus::Ok,
-                    suggested_line: None,
-                },
-                PropertyKind::File => {
-                    let norm = normalize_rel_path(&prop.value);
-                    let src = load_source(&norm);
-                    if src.is_none() {
-                        Anchor {
-                            status: PortStatus::Missing,
-                            suggested_line: None,
-                        }
-                    } else if changed.contains(&norm) {
-                        modified = true;
-                        Anchor {
-                            status: PortStatus::Drifted,
-                            suggested_line: None,
-                        }
-                    } else {
-                        Anchor {
-                            status: PortStatus::Ok,
-                            suggested_line: None,
-                        }
-                    }
-                }
-                PropertyKind::Symbol => {
-                    let (target_file, sym) = match prop.value.split_once('#') {
-                        Some((f, s)) => (Some(normalize_rel_path(f)), s.trim()),
-                        None => (file_norm.clone(), prop.value.trim()),
-                    };
-                    if let Some(f) = target_file {
-                        if let Some(src) = load_source(&f) {
-                            let flines: Vec<&str> = src.lines().collect();
-                            if let Some(line) = symbol_in_lines(sym, &flines) {
-                                if changed.contains(&f) {
-                                    modified = true;
-                                }
-                                Anchor {
-                                    status: PortStatus::Ok,
-                                    suggested_line: Some(line),
-                                }
-                            } else {
-                                Anchor {
-                                    status: PortStatus::Missing,
-                                    suggested_line: None,
-                                }
-                            }
-                        } else {
-                            Anchor {
-                                status: PortStatus::Missing,
-                                suggested_line: None,
-                            }
-                        }
-                    } else {
-                        Anchor {
-                            status: PortStatus::Ok,
-                            suggested_line: None,
-                        }
-                    }
-                }
-                PropertyKind::Config
-                | PropertyKind::Env
-                | PropertyKind::Rule
-                | PropertyKind::ClassRef => Anchor {
-                    status: PortStatus::Ok,
-                    suggested_line: None,
-                },
-            };
-            match anchor.status {
-                PortStatus::Missing => status.status = PortStatus::Missing,
-                PortStatus::Drifted if status.status != PortStatus::Missing => {
-                    status.status = PortStatus::Drifted;
-                }
-                _ => {}
-            }
-            status.properties.insert(prop.id.clone(), anchor);
-        }
-        status.file_modified = modified;
-        let lines = file
-            .as_deref()
-            .map(|s| s.lines().collect::<Vec<_>>())
-            .unwrap_or_default();
-        for port in &e.ports {
-            let anchor = if status.status == PortStatus::Missing && file.is_none() {
-                Anchor {
-                    status: PortStatus::Missing,
-                    suggested_line: None,
-                }
-            } else if e.file_path.is_none() {
-                Anchor {
-                    status: PortStatus::Ok,
-                    suggested_line: None,
-                }
-            } else {
-                check(port, &lines, modified)
-            };
-            match anchor.status {
-                PortStatus::Ok => report.ok_ports += 1,
-                PortStatus::Drifted => {
-                    report.drifted_ports += 1;
-                    if status.status != PortStatus::Missing {
-                        status.status = PortStatus::Drifted;
-                    }
-                }
-                PortStatus::Missing => {
-                    report.missing_ports += 1;
-                    status.status = PortStatus::Missing;
-                }
-            }
-            status.ports.insert(port.id.clone(), anchor);
-        }
-        if modified && status.status == PortStatus::Ok {
-            status.status = PortStatus::Drifted;
-        }
-        if modified || status.status != PortStatus::Ok {
-            affected.insert(e.id.clone());
-        }
-        report.entities.insert(e.id.clone(), status);
-    }
-    report.affected_graphs = graphs
-        .iter()
-        .filter(|g| g.nodes.iter().any(|n| affected.contains(&n.entity_id)))
-        .map(|g| g.meta.id.clone())
-        .collect();
-    for pb in playbooks {
-        let mut status = PlaybookStatus::default();
-        for raw_path in &pb.anchor_files {
-            let norm = normalize_rel_path(raw_path);
-            let exists = load_source(&norm).is_some();
-            if !exists {
-                status.missing_files.push(norm);
-            } else if changed.contains(&norm) {
-                status.changed_files.push(norm);
-            }
-        }
-        if !status.missing_files.is_empty() {
-            status.status = PortStatus::Missing;
-            report.missing_playbooks += 1;
-            report.affected_playbooks.push(pb.id.clone());
-        } else if !status.changed_files.is_empty() {
-            status.status = PortStatus::Drifted;
-            report.drifted_playbooks += 1;
-            report.affected_playbooks.push(pb.id.clone());
-        } else {
-            status.status = PortStatus::Ok;
-            report.ok_playbooks += 1;
-        }
-        report.playbooks.insert(pb.id.clone(), status);
-    }
-    if let Ok(kg) = knowledge_graph::build_knowledge_graph(store)
-        && (!kg.nodes.is_empty() || !kg.edges.is_empty())
-    {
-        let kg_snap = inspect_kg_top_down(store, &kg, Some(&changed));
-        report.kg_entities = kg_snap.entities;
-        report.pruned_entities = kg_snap.pruned_entities;
-        report.pruned_relations = kg_snap.pruned_relations;
-        report.drifted_relations = kg_snap.drifted_relations;
-        report.minimal_updates = kg_snap.minimal_updates;
-    }
-    for pb in playbooks {
-        if let Some(status) = report.playbooks.get(&pb.id)
-            && status.status != PortStatus::Ok
-        {
-            report.minimal_updates.push(MinimalUpdateItem {
-                kind: "refresh_playbook".into(),
-                target_id: pb.id.clone(),
-                module_file: None,
-                semantic_anchors: vec![pb.title.clone()],
-                reason: if !status.missing_files.is_empty() {
-                    format!("missing anchor files: {}", status.missing_files.join(", "))
-                } else {
-                    format!("changed anchor files: {}", status.changed_files.join(", "))
-                },
-                suggested_action: "Re-verify and update only this playbook via `blueprint__upsert_playbook`.".into(),
-            });
+    if let Some(kg) = kg {
+        report.module_count = kg.module_count;
+        report.node_count = kg.nodes.len();
+        report.relation_count = kg.edges.len();
+        if !kg.nodes.is_empty() || !kg.edges.is_empty() {
+            let kg_snap = inspect_kg_top_down(store, &kg, Some(&changed));
+            report.kg_entities = kg_snap.entities;
+            report.pruned_entities = kg_snap.pruned_entities;
+            report.drifted_entities = kg_snap.drifted_entities;
+            report.pruned_relations = kg_snap.pruned_relations;
+            report.drifted_relations = kg_snap.drifted_relations;
+            report.minimal_updates = kg_snap.minimal_updates;
         }
     }
-    report.affected_entities = affected.into_iter().collect();
     report.stale = report.base_commit_missing
-        || !report.missing_graphs.is_empty()
-        || !report.affected_entities.is_empty()
-        || !report.affected_playbooks.is_empty()
         || !report.pruned_entities.is_empty()
+        || !report.drifted_entities.is_empty()
         || !report.pruned_relations.is_empty()
         || !report.drifted_relations.is_empty()
         || (report.last_synced_commit.is_some()
             && report.head_commit != report.last_synced_commit
             && !report.changed_files.is_empty());
     report
-}
-
-fn check(port: &Port, lines: &[&str], modified: bool) -> Anchor {
-    let mut anchor = Anchor {
-        status: PortStatus::Ok,
-        suggested_line: None,
-    };
-    if let Some(symbol) = port.symbol.as_deref().filter(|s| !s.is_empty()) {
-        let matches = |line: &str| {
-            line.match_indices(symbol).any(|(i, _)| {
-                let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-                (!symbol.chars().next().is_some_and(ident)
-                    || !line[..i].chars().next_back().is_some_and(ident))
-                    && (!symbol.chars().next_back().is_some_and(ident)
-                        || !line[i + symbol.len()..].chars().next().is_some_and(ident))
-            })
-        };
-        if let Some(start) = port.line_start {
-            let low = start.saturating_sub(6).min(lines.len());
-            let high = port
-                .line_end
-                .unwrap_or(start)
-                .saturating_add(5)
-                .min(lines.len());
-            if lines
-                .get(low..high)
-                .is_some_and(|r| r.iter().any(|line| matches(line)))
-            {
-                return anchor;
-            }
-        }
-        if let Some(i) = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| matches(l))
-            .min_by_key(|(i, _)| port.line_start.map_or(*i, |s| (i + 1).abs_diff(s)))
-            .map(|(i, _)| i + 1)
-        {
-            if port.line_start.is_some() {
-                anchor.status = PortStatus::Drifted;
-            }
-            anchor.suggested_line = Some(i);
-        } else {
-            anchor.status = PortStatus::Missing;
-        }
-    } else if let Some(start) = port.line_start {
-        if start == 0 || port.line_end.unwrap_or(start) > lines.len() {
-            anchor.status = PortStatus::Missing;
-        } else if modified {
-            anchor.status = PortStatus::Drifted;
-        }
-    }
-    anchor
 }
 
 #[derive(Serialize)]

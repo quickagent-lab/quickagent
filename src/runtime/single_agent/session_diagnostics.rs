@@ -517,7 +517,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 100_000,
         };
 

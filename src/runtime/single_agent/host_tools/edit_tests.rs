@@ -18,7 +18,7 @@ fn session<'a>(state: &'a AgentServiceState, cancel: &'a CancellationToken) -> S
     Session {
         agent_id: None, task_node_id: None, plugin: None,
         state, task: "task", model: "fake", turn: 1, cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     }
 }
 

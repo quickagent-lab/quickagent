@@ -1,4 +1,3 @@
-use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -10,14 +9,6 @@ macro_rules! kind {
     }
 }
 kind!(ProjectKind, Fullstack, Frontend, Backend, Cli, Library);
-kind!(
-    EntryKind,
-    UiPage,
-    ServiceApi,
-    BackgroundJob,
-    CliCommand,
-    Custom
-);
 kind!(
     EntityKind, Service, TriggerUi, TriggerApi, TriggerJob, Store, External, TestGuard,
     Concept, Document, Dataset, Person, Organization, Process, Policy, Decision, Asset, Host, Incident
@@ -128,38 +119,12 @@ pub(super) fn normalize_rel_path(raw: &str) -> String {
     out
 }
 
-pub(super) fn graph_id(id: &str) -> Result<()> {
-    ensure!(
-        !id.is_empty()
-            && id.len() <= 128
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
-        "invalid graph ID `{id}` (use 1..=128 ASCII letters, digits, '-', or '_')"
-    );
-    Ok(())
-}
-pub(super) fn item_id(id: &str) -> Result<()> {
-    ensure!(
-        !id.is_empty()
-            && id.len() <= 128
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)),
-        "invalid entity, port or edge ID `{id}` (use 1..=128 ASCII letters, digits, '.', '_', or '-'; do not use ':' prefixes like `js:` or `api:`)"
-    );
-    Ok(())
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Manifest {
     pub version: u32,
     pub project_kind: ProjectKind,
     pub last_synced_commit: Option<String>,
     pub updated_at: String,
-    pub graphs: Vec<GraphSummary>,
-    #[serde(default)]
-    pub playbooks: Vec<PlaybookSummary>,
 }
 impl Default for Manifest {
     fn default() -> Self {
@@ -168,112 +133,8 @@ impl Default for Manifest {
             project_kind: ProjectKind::default(),
             last_synced_commit: None,
             updated_at: String::new(),
-            graphs: Vec::new(),
-            playbooks: Vec::new(),
         }
     }
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct PlaybookSummary {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub trigger: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub anchor_count: usize,
-    #[serde(default)]
-    pub pinned: bool,
-    #[serde(default)]
-    pub source: Option<String>,
-    #[serde(default)]
-    pub updated_at: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct Playbook {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub trigger: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub code: String,
-    #[serde(default)]
-    pub anchor_files: Vec<String>,
-    #[serde(default)]
-    pub related_entities: Vec<String>,
-    #[serde(default)]
-    pub related_graphs: Vec<String>,
-    #[serde(default)]
-    pub verify_commands: Vec<String>,
-    #[serde(default)]
-    pub environment: Vec<String>,
-    #[serde(default)]
-    pub pitfalls: Vec<String>,
-    #[serde(default)]
-    pub source_tasks: Vec<String>,
-    #[serde(default)]
-    pub pinned: bool,
-    #[serde(default)]
-    pub source: Option<String>,
-    #[serde(default)]
-    pub source_task_id: Option<String>,
-    #[serde(default)]
-    pub auto_applied_at: Option<String>,
-    #[serde(default)]
-    pub updated_at: String,
-}
-impl Playbook {
-    pub(super) fn summary_entry(&self) -> PlaybookSummary {
-        PlaybookSummary {
-            id: self.id.clone(),
-            title: self.title.clone(),
-            trigger: self.trigger.clone(),
-            summary: self.summary.clone(),
-            anchor_count: self.anchor_files.len(),
-            pinned: self.pinned,
-            source: self.source.clone(),
-            updated_at: self.updated_at.clone(),
-        }
-    }
-}
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct PlaybookUpdate {
-    pub id: Option<String>,
-    pub title: Option<String>,
-    pub trigger: Option<String>,
-    pub summary: Option<String>,
-    pub code: Option<String>,
-    pub anchor_files: Option<Vec<String>>,
-    pub related_entities: Option<Vec<String>>,
-    pub related_graphs: Option<Vec<String>>,
-    pub verify_commands: Option<Vec<String>>,
-    pub environment: Option<Vec<String>>,
-    pub pitfalls: Option<Vec<String>>,
-    pub source_tasks: Option<Vec<String>>,
-    pub pinned: Option<bool>,
-    pub project_kind: Option<ProjectKind>,
-    pub last_synced_commit: Option<String>,
-}
-#[derive(Debug, Default, Clone, Serialize)]
-pub(super) struct PlaybookStatus {
-    pub status: PortStatus,
-    pub missing_files: Vec<String>,
-    pub changed_files: Vec<String>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct GraphSummary {
-    pub id: String,
-    pub title: String,
-    pub entry_kind: EntryKind,
-    #[serde(default)]
-    pub entry_summary: String,
-}
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(super) struct EntityStore {
-    pub entities: Vec<Entity>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct EntityProperty {
@@ -284,25 +145,6 @@ pub(super) struct EntityProperty {
     pub value: String,
     #[serde(default)]
     pub summary: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct Entity {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub namespace: String,
-    #[serde(default)]
-    pub extends: Option<String>,
-    pub kind: EntityKind,
-    #[serde(default)]
-    pub traits: Vec<String>,
-    pub file_path: Option<String>,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub properties: Vec<EntityProperty>,
-    #[serde(default)]
-    pub ports: Vec<Port>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Port {
@@ -319,77 +161,6 @@ pub(super) struct Port {
     pub reads: Vec<String>,
     #[serde(default)]
     pub summary: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct BlueprintGraph {
-    #[serde(flatten)]
-    pub meta: GraphSummary,
-    #[serde(default)]
-    pub invariants: Vec<String>,
-    #[serde(default)]
-    pub nodes: Vec<GraphNode>,
-    #[serde(default)]
-    pub edges: Vec<BlueprintEdge>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct GraphNode {
-    pub entity_id: String,
-    pub x: Option<f64>,
-    pub y: Option<f64>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct BlueprintEdge {
-    pub id: String,
-    pub source_entity: String,
-    pub source_port: String,
-    pub target_entity: String,
-    pub target_port: String,
-    pub relation: Relation,
-    #[serde(default)]
-    pub label: String,
-    pub invariant: Option<String>,
-    #[serde(default)]
-    pub severity: Severity,
-}
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct EntityUpdate {
-    #[serde(default)]
-    pub entities: Vec<Entity>,
-    #[serde(default)]
-    pub remove_entity_ids: Vec<String>,
-    #[serde(default)]
-    pub replace_ports: bool,
-    #[serde(default)]
-    pub replace_properties: bool,
-    pub project_kind: Option<ProjectKind>,
-    pub last_synced_commit: Option<String>,
-}
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct GraphUpdate {
-    pub id: Option<String>,
-    pub title: Option<String>,
-    pub entry_kind: Option<EntryKind>,
-    pub entry_summary: Option<String>,
-    pub invariants: Option<Vec<String>>,
-    pub nodes: Option<Vec<GraphNode>>,
-    pub edges: Option<Vec<BlueprintEdge>>,
-    pub project_kind: Option<ProjectKind>,
-    pub last_synced_commit: Option<String>,
-}
-#[derive(Debug, Clone, Copy, Serialize)]
-pub(super) struct Anchor {
-    pub status: PortStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub suggested_line: Option<usize>,
-}
-#[derive(Debug, Default, Serialize)]
-pub(super) struct EntityStatus {
-    pub status: PortStatus,
-    #[serde(default)]
-    pub file_modified: bool,
-    #[serde(default)]
-    pub properties: BTreeMap<String, Anchor>,
-    pub ports: BTreeMap<String, Anchor>,
 }
 #[derive(Debug, Clone, Default, Serialize)]
 pub(super) struct KgEntityLiveness {
@@ -460,24 +231,16 @@ pub(super) struct VerifyReport {
     #[serde(default)]
     pub base_commit_missing: bool,
     pub changed_files: Vec<String>,
-    pub affected_entities: Vec<String>,
-    pub affected_graphs: Vec<String>,
-    #[serde(default)]
-    pub missing_graphs: Vec<String>,
-    pub affected_playbooks: Vec<String>,
-    pub ok_ports: usize,
-    pub drifted_ports: usize,
-    pub missing_ports: usize,
-    pub ok_playbooks: usize,
-    pub drifted_playbooks: usize,
-    pub missing_playbooks: usize,
+    pub module_count: usize,
+    pub node_count: usize,
+    pub relation_count: usize,
     pub stale: bool,
-    pub entities: BTreeMap<String, EntityStatus>,
-    pub playbooks: BTreeMap<String, PlaybookStatus>,
     #[serde(default)]
     pub kg_entities: BTreeMap<String, KgEntityLiveness>,
     #[serde(default)]
     pub pruned_entities: Vec<String>,
+    #[serde(default)]
+    pub drifted_entities: Vec<String>,
     #[serde(default)]
     pub pruned_relations: Vec<PrunedRelation>,
     #[serde(default)]

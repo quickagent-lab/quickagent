@@ -561,28 +561,23 @@ impl QuickAgentApp {
                     }
                     Some("blueprint_inspector")
                     | Some("blueprint_agent")
-                    | Some("blueprint_modules")
-                    | Some("blueprint_inbox") => {
+                    | Some("blueprint_modules") => {
                         let mode_tag = shot_state.as_deref().unwrap_or("blueprint_inspector");
                         let show_agent = mode_tag == "blueprint_agent";
                         self.state.active_dock = ActiveDock::Workbench;
                         self.state.workbench_mode = WorkbenchMode::Blueprint;
-                        self.state.blueprint.view_kg_mode = true;
                         self.state.blueprint.active_namespace.clear();
                         self.state.blueprint.tab = Some(match mode_tag {
                             "blueprint_modules" => BlueprintTab::Modules,
-                            "blueprint_inbox" => BlueprintTab::Inbox,
                             _ => BlueprintTab::Canvas,
                         });
-                        self.state.blueprint.active_graph_id.clear();
                         self.state.blueprint.zoom = 0.72;
                         self.state.blueprint.pan_x = 10.0;
                         self.state.blueprint.pan_y = 18.0;
                         self.state.blueprint.selected_node_id = Some("blueprint-store".into());
                         self.state.blueprint.inspector_mode = BlueprintInspectorMode::Entities;
-                        self.state.blueprint.impact_report = "目标实体：blueprint-store\n\n上游调用方 (2)：\n  • agent-service:routes (1 跳 · calls)\n  • observer-daemon:apply (1 跳 · composes)\n\n下游依赖 (1)：\n  • knowledge-graph:index (1 跳 · guards)\n\n红线不变量 (1)：\n  ! 写入前必须通过 SWC 语法校验并保留 Undo 快照".into();
-                        self.state.blueprint.node_source = "export class BlueprintStore extends WorkspaceStore {\n  static anchors = [\n    'src/server/builtin_plugins/blueprint/store.rs:18',\n    'src/server/builtin_plugins/blueprint/routes.rs:95',\n  ];\n  static rules = ['落盘前必须 SWC 校验并保留撤销快照'];\n  graph = new KnowledgeGraph();\n\n  async applyObserverNote(note) {\n    this.validateSwcModules(note.modules);\n    return this.graph.rebuild();\n  }\n}".into();
-                        let sample_module_code = "import { WorkspaceStore } from './core/store.js';\nimport { KnowledgeGraph } from './plugin/kg.js';\n\n/**\n * 蓝图持久化与原子撤销仓库\n */\nexport class BlueprintStore extends WorkspaceStore {\n  static anchors = [\n    'src/server/builtin_plugins/blueprint/store.rs:18',\n    'src/server/builtin_plugins/blueprint/routes.rs:95',\n  ];\n  static rules = [\n    '落盘前必须通过 SWC 语法校验',\n    '自动应用观察者提案必须写入撤销快照',\n  ];\n\n  graph = new KnowledgeGraph();\n  schemaVersion = 2;\n\n  async applyObserverNote(note) {\n    // 验证模块语法后原子写入\n    return this.graph.indexModules(note.modules);\n  }\n\n  undoSubmission(id) {\n    return this.restoreSnapshot(id);\n  }\n}\n";
+                        self.state.blueprint.node_source = "export class BlueprintStore extends WorkspaceStore {\n  static anchors = [\n    'src/server/builtin_plugins/blueprint/store.rs:18',\n    'src/server/builtin_plugins/blueprint/routes.rs:95',\n  ];\n  static rules = ['落盘前必须 SWC 校验并保留撤销快照'];\n  graph = new KnowledgeGraph();\n\n  async applyChanges(modules) {\n    this.validateSwcModules(modules);\n    return this.graph.rebuild();\n  }\n}".into();
+                        let sample_module_code = "import { WorkspaceStore } from './core/store.js';\nimport { KnowledgeGraph } from './plugin/kg.js';\n\n/**\n * 蓝图持久化与原子校验仓库\n */\nexport class BlueprintStore extends WorkspaceStore {\n  static anchors = [\n    'src/server/builtin_plugins/blueprint/store.rs:18',\n    'src/server/builtin_plugins/blueprint/routes.rs:95',\n  ];\n  static rules = [\n    '落盘前必须通过 SWC 语法校验',\n  ];\n\n  graph = new KnowledgeGraph();\n  schemaVersion = 2;\n\n  async applyChanges(modules) {\n    return this.graph.indexModules(modules);\n  }\n}\n";
                         self.state.blueprint.selected_module_ns = Some("plugin.blueprint".into());
                         self.state.blueprint.module_ns = "plugin.blueprint".into();
                         self.state.blueprint.module_code = sample_module_code.into();
@@ -590,73 +585,17 @@ impl QuickAgentApp {
                             iced::widget::text_editor::Content::with_text(sample_module_code);
                         self.state.blueprint.module_error.clear();
                         self.state.blueprint.summary = Some(BlueprintStateSummary {
-                            graphs: vec![
-                                ("core-arch".into(), "核心运行时与蓝图闭环".into()),
-                                ("desktop-ui".into(), "Iced 纯纸桌面端渲染链路".into()),
-                            ],
-                            playbooks: vec![BlueprintPlaybookSummary {
-                                id: "pb-iced-verify".into(),
-                                title: "Iced 桌面端实机 GPU 截图验收路径".into(),
-                                trigger: "修改 desktop-iced UI 或蓝图视图后".into(),
-                                summary: "cargo test → cargo build → QUICKAGENT_SHOT_STATE 逐像素审图".into(),
-                                steps_count: 4,
-                                anchor_count: 3,
-                                ..Default::default()
-                            }],
-                            inbox: vec![
-                                BlueprintInboxItem {
-                                    id: "obs-sub-001".into(),
-                                    title: "蓝图路由强制同源 Sec-Fetch-Site 校验".into(),
-                                    kind: "blueprint".into(),
-                                    trigger: "在原生客户端新增 /api/blueprint/* 写接口调用时".into(),
-                                    status: "applied".into(),
-                                    summary: "所有 /api/blueprint/* 路由都挂了 local_browser 中间件，POST/PUT/DELETE 必须携带 Sec-Fetch-Site: same-origin，否则稳定返回 403。".into(),
-                                    anchor_files: vec![
-                                        "src/server/builtin_plugins/blueprint/routes.rs".into(),
-                                        "desktop-iced/src/kernel.rs".into(),
-                                    ],
-                                    source_task_id: Some("task-bp-audit".into()),
-                                    source_task_title: "核查蓝图与观察者客户端实现".into(),
-                                    created_at: "2026-12-01T08:23:05+08:00".into(),
-                                    merged_playbook_id: Some("pb-iced-verify".into()),
-                                    environment: vec!["所有蓝图 HTTP 写请求必须开启 same_origin = true".into()],
-                                    pitfalls: vec![
-                                        "POST /api/blueprint/observer/chat 请求体字段名为 message 而非 prompt".into(),
-                                        "ObserverLink 已忽略字段名为 dismissed_ids 而非 dismissed_suggestion_ids".into(),
-                                    ],
-                                    verify_commands: vec!["cd desktop-iced && cargo test".into()],
-                                    modules_count: 1,
-                                    relations_count: 2,
-                                },
-                                BlueprintInboxItem {
-                                    id: "obs-sub-002".into(),
-                                    title: "JS 类蓝图模块 SWC 语法校验与 VM 预加载约定".into(),
-                                    kind: "module".into(),
-                                    trigger: "新增或重构 .quickagent/blueprint/modules/*.js 类蓝图时".into(),
-                                    status: "pending".into(),
-                                    summary: "可执行 JS 模块按命名空间映射文件路径，支持 extends 与属性实例化组合（new ClassName()），并自动在 run_js VM 中挂载为 BP.<ns>.<Class>。".into(),
-                                    anchor_files: vec![
-                                        "src/server/builtin_plugins/blueprint/js_modules.rs".into(),
-                                        "src/server/builtin_plugins/blueprint/knowledge_graph.rs".into(),
-                                    ],
-                                    source_task_id: Some("task-js-bp".into()),
-                                    source_task_title: "可执行 JS 类蓝图与知识图谱升级".into(),
-                                    created_at: "2026-12-01T08:15:00+08:00".into(),
-                                    merged_playbook_id: None,
-                                    environment: vec!["单模块大小上限 512 KB，仅允许纯 JS（ES2022）".into()],
-                                    pitfalls: vec!["暂仅支持具名 import { A } from './...'，避免 default/namespace 导入".into()],
-                                    verify_commands: vec!["cargo test blueprint".into()],
-                                    modules_count: 2,
-                                    relations_count: 1,
-                                },
-                            ],
-                            drifted_playbooks: 0,
-                            drifted_ports: 0,
+                            exists: true,
+                            module_count: 3,
+                            node_count: 7,
+                            relation_count: 5,
+                            stale: false,
+                            pruned_entities: 0,
+                            drifted_entities: 0,
                         });
                         self.state.blueprint.selected_node_id = Some("concept-pricing".into());
                         self.state.blueprint.node_source.clear();
                         self.state.blueprint.kg = Some(BlueprintKgResponse {
-                            primary_graph_id: Some("core-arch".into()),
                             kg: KgGraph {
                                 namespaces: vec![
                                     "server.routes".into(),
@@ -872,7 +811,6 @@ impl QuickAgentApp {
                                     shared_anchors: vec!["src/server/builtin_plugins/blueprint/routes.rs".into()],
                                 }],
                                 module_count: 3,
-                                playbook_count: 1,
                             },
                             modules: vec![
                                 BlueprintModule {

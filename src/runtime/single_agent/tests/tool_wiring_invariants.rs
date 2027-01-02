@@ -506,7 +506,7 @@ fn host_session<'a>(state: &'a agent_service::AgentServiceState, cancel: &'a tok
     super::super::Session {
         agent_id: None, task_node_id: None, plugin: None,
         state, task: "entry-policy", model: "fake", turn: 1, cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     }
 }
 

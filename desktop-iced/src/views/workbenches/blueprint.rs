@@ -7,7 +7,7 @@ use crate::icons::{DockIcon, UiIcon, dock_icon, ui_icon};
 use crate::kernel::workspace_basename;
 use crate::state::*;
 use crate::theme::*;
-use crate::views::typography::{self as typo, TextTone, TitleLevel};
+use crate::views::typography::{self as typo, TitleLevel};
 use crate::views::{
     bold_font, leaf_primary_btn, mono_font, panel_resizer, semibold_font, ui_font,
 };
@@ -33,13 +33,23 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     let coral = rgba(p.coral);
     let tab = app.blueprint.tab.unwrap_or(BlueprintTab::Canvas);
     let ws = app.active_workspace();
-    let chat_graph_workspace = app.tasks.iter().find(|task| task.is_chat()).and_then(|task| task.workspace.clone());
+    let chat_graph_workspace = app
+        .tasks
+        .iter()
+        .find(|task| task.is_chat())
+        .and_then(|task| task.workspace.clone())
+        .filter(|s| !s.trim().is_empty());
     let graph_workspace = if !app.blueprint.workspace_root.trim().is_empty() {
         app.blueprint.workspace_root.clone()
     } else if matches!(app.sidebar_mode, SidebarMode::Chat) {
         chat_graph_workspace.clone().unwrap_or_else(|| ws.clone())
-    } else { ws.clone() };
-    let ws_name = if matches!(app.sidebar_mode, SidebarMode::Chat) && graph_workspace == chat_graph_workspace.clone().unwrap_or_default() {
+    } else {
+        ws.clone()
+    };
+    let is_chat_graph = chat_graph_workspace
+        .as_deref()
+        .is_some_and(|root| root == graph_workspace);
+    let ws_name = if is_chat_graph {
         "个人知识图谱".to_string()
     } else if graph_workspace.trim().is_empty() {
         "未选择知识空间".to_string()
@@ -47,30 +57,6 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         workspace_basename(&graph_workspace)
     };
 
-    let playbooks_count = app
-        .blueprint
-        .summary
-        .as_ref()
-        .map(|s| s.playbooks.len())
-        .unwrap_or(0);
-    let inbox_count = app
-        .blueprint
-        .summary
-        .as_ref()
-        .map(|s| s.inbox.len())
-        .unwrap_or(0);
-    let pending_inbox_count = app
-        .blueprint
-        .summary
-        .as_ref()
-        .map(|s| s.inbox.iter().filter(|i| i.status == "pending").count())
-        .unwrap_or(0);
-    let graphs_count = app
-        .blueprint
-        .summary
-        .as_ref()
-        .map(|s| s.graphs.len())
-        .unwrap_or(0);
     let kg_nodes_count = app
         .blueprint
         .kg
@@ -84,17 +70,18 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         .map(|k| k.modules.len())
         .unwrap_or(0);
 
-    // 1. Left Blueprint Navigation Rail (aligned to React `blueprint/page.tsx` KG + JS Modules + Graphs + Playbooks + Inbox)
+    // 1. Left Blueprint Navigation Rail (Knowledge Spaces + Unified KG Namespaces + Executable JS Modules)
     let mut rail_col = column![].spacing(14);
 
-    // Opened Projects section
-    if !app.projects.is_empty() || chat_graph_workspace.is_some() {
+    // Knowledge Spaces section (projects + personal/chat graph)
+    let space_count = app.projects.len() + usize::from(chat_graph_workspace.is_some());
+    if space_count > 0 {
         let mut pcol = column![
             row![
                 typo::eyebrow("知识空间", p),
                 space::horizontal(),
                 container(
-                    text(app.projects.len().to_string())
+                    text(space_count.to_string())
                         .size(11.0)
                         .font(mono_font())
                         .color(ink3),
@@ -108,9 +95,31 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
 
         if let Some(chat_root) = chat_graph_workspace.as_ref() {
             let active = *chat_root == graph_workspace;
-            pcol = pcol.push(button(text("个人 / 聊天图谱").size(12.0).font(if active { semibold_font() } else { ui_font() }).color(if active { ink1 } else { ink2 }))
-                .width(Length::Fill).padding([6, 9]).style(flat_button(if active { p.bg_paper } else { Color::TRANSPARENT }, p.bg_tint_hover, ink1, 8.0.into()))
-                .on_press(Message::BlueprintSelectWorkspace(chat_root.clone())));
+            pcol = pcol.push(
+                button(
+                    row![
+                        ui_icon(UiIcon::Chat, 13.5, if active { brand } else { ink3 }),
+                        text("个人 / 聊天图谱")
+                            .size(12.0)
+                            .font(if active { semibold_font() } else { ui_font() })
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if active { ink1 } else { ink2 }),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([6, 9])
+                .style(flat_button(
+                    if active { p.brand_soft } else { Color::TRANSPARENT },
+                    p.bg_tint_hover,
+                    ink1,
+                    9.0.into(),
+                ))
+                .on_press(Message::BlueprintSelectWorkspace(chat_root.clone())),
+            );
         }
         for prj in &app.projects {
             let active = prj.path == graph_workspace;
@@ -150,9 +159,8 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
 
     // Unified Knowledge Graph & Namespaces section
     {
-        let kg_all_active = tab == BlueprintTab::Canvas
-            && app.blueprint.view_kg_mode
-            && app.blueprint.active_namespace.is_empty();
+        let kg_all_active =
+            tab == BlueprintTab::Canvas && app.blueprint.active_namespace.is_empty();
         let mut kg_col = column![
             row![
                 typo::eyebrow("知识图谱", p),
@@ -200,9 +208,8 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
 
         if let Some(kg) = &app.blueprint.kg {
             for ns in &kg.kg.namespaces {
-                let ns_active = tab == BlueprintTab::Canvas
-                    && app.blueprint.view_kg_mode
-                    && app.blueprint.active_namespace == *ns;
+                let ns_active =
+                    tab == BlueprintTab::Canvas && app.blueprint.active_namespace == *ns;
                 let ns_count = kg
                     .kg
                     .nodes
@@ -323,154 +330,6 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         rail_col = rail_col.push(mcol);
     }
 
-    // Legacy custom Graphs section
-    let mut gcol = column![
-        row![
-            typo::eyebrow("自定义画布", p),
-            space::horizontal(),
-            container(
-                text(graphs_count.to_string())
-                    .size(11.0)
-                    .font(mono_font())
-                    .color(ink3),
-            )
-            .padding([1, 7])
-            .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
-        ]
-        .align_y(Alignment::Center),
-    ]
-    .spacing(4);
-
-    if let Some(summary) = &app.blueprint.summary {
-        if summary.graphs.is_empty() {
-            gcol = gcol.push(
-                text("尚未构建画布")
-                    .size(11.5)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-            );
-        } else {
-            for (gid, gtitle) in &summary.graphs {
-                let active = tab == BlueprintTab::Canvas
-                    && !app.blueprint.view_kg_mode
-                    && app.blueprint.active_graph_id == *gid;
-                gcol = gcol.push(
-                    button(
-                        row![
-                            leaf_dot(6.0, if active { brand } else { rgba(p.ink_4) }),
-                            text(gtitle.clone())
-                                .size(12.0)
-                                .font(if active { semibold_font() } else { ui_font() })
-                                .wrapping(text::Wrapping::None)
-                                .shaping(text::Shaping::Advanced)
-                                .color(if active { ink1 } else { ink2 }),
-                        ]
-                        .spacing(7)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fill),
-                    )
-                    .width(Length::Fill)
-                    .padding([6, 9])
-                    .style(flat_button(
-                        if active { p.brand_soft } else { Color::TRANSPARENT },
-                        p.bg_tint_hover,
-                        ink1,
-                        9.0.into(),
-                    ))
-                    .on_press(Message::SelectBlueprintGraph(gid.clone())),
-                );
-            }
-        }
-    }
-
-    // Inline create graph input inside rail
-    gcol = gcol.push(
-        container(
-            row![
-                text_input("新建画布名称…", &app.blueprint.new_graph_title)
-                    .on_input(Message::BlueprintNewGraphTitleChanged)
-                    .on_submit(Message::BlueprintCreateGraph)
-                    .size(11.5)
-                    .padding([3, 0])
-                    .style(borderless_input(p)),
-                button(ui_icon(UiIcon::Plus, 13.0, brand_deep))
-                    .padding([2, 4])
-                    .style(ghost_button(brand_deep, ink1))
-                    .on_press(Message::BlueprintCreateGraph),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        )
-        .padding([4, 9])
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
-    );
-    rail_col = rail_col.push(gcol);
-
-    // Shortcuts to Playbooks & Observer Inbox
-    let nav_shortcut = |target: BlueprintTab, label: &'static str, count: usize, highlight: bool| {
-        let active = tab == target;
-        button(
-            row![
-                text(label)
-                    .size(12.0)
-                    .font(if active { semibold_font() } else { ui_font() })
-                    .shaping(text::Shaping::Advanced)
-                    .color(if active { ink1 } else { ink2 }),
-                space::horizontal(),
-                container(
-                    text(count.to_string())
-                        .size(10.0)
-                        .font(mono_font())
-                        .color(if highlight {
-                            rgba(p.ochre)
-                        } else if active {
-                            brand_deep
-                        } else {
-                            ink3
-                        }),
-                )
-                .padding([1, 6])
-                .style(move |_| {
-                    flat_surface(
-                        if highlight {
-                            p.ochre_soft
-                        } else if active {
-                            p.brand_soft
-                        } else {
-                            p.bg_paper
-                        },
-                        999.0.into(),
-                    )
-                }),
-            ]
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([7, 10])
-        .style(flat_button(
-            if active { p.brand_soft } else { Color::TRANSPARENT },
-            p.bg_tint_hover,
-            ink1,
-            9.0.into(),
-        ))
-        .on_press(Message::SelectBlueprintTab(target))
-    };
-
-    rail_col = rail_col.push(
-        column![
-            nav_shortcut(BlueprintTab::Playbooks, "最短路径 Playbook", playbooks_count, false),
-            nav_shortcut(
-                BlueprintTab::Inbox,
-                "观察者呈报",
-                inbox_count,
-                pending_inbox_count > 0,
-            ),
-        ]
-        .spacing(4),
-    );
-
     let left_rail = container(
         column![
             container(
@@ -527,8 +386,6 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         row![
             seg_btn(BlueprintTab::Canvas, "知识图谱"),
             seg_btn(BlueprintTab::Modules, "JS 模块"),
-            seg_btn(BlueprintTab::Playbooks, "最短路径"),
-            seg_btn(BlueprintTab::Inbox, "观察者呈报"),
         ]
         .spacing(2),
     )
@@ -1104,514 +961,6 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             );
 
             mod_col.into()
-        }
-        BlueprintTab::Playbooks => {
-            let mut col = column![].spacing(10);
-            if let Some(summary) = &app.blueprint.summary {
-                if summary.drifted_playbooks > 0 {
-                    col = col.push(
-                        container(
-                            text(format!(
-                                "检测到 {} 份最短路径存在源码锚点漂移，建议同步校验",
-                                summary.drifted_playbooks
-                            ))
-                            .size(12.0)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(coral),
-                        )
-                        .padding(Padding::from([10, 14]))
-                        .width(Length::Fill)
-                        .style(move |_| flat_surface(p.coral_soft, 12.0.into())),
-                    );
-                }
-                if summary.playbooks.is_empty() {
-                    col = col.push(
-                        container(
-                            column![
-                                ui_icon(UiIcon::Doc, 24.0, ink3),
-                                text("暂无最短路径 Playbook")
-                                    .size(13.0)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                                text("可从历史成功会话或观察者呈报中提炼可复用的最短执行路径。")
-                                    .size(12.0)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink3),
-                            ]
-                            .spacing(8)
-                            .align_x(Alignment::Center),
-                        )
-                        .padding(40)
-                        .width(Length::Fill)
-                        .align_x(Alignment::Center)
-                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
-                    );
-                }
-                for pb in &summary.playbooks {
-                    col = col.push(
-                        container(
-                            column![
-                                row![
-                                    leaf_dot(7.0, brand),
-                                    text(pb.title.clone())
-                                        .size(13.5)
-                                        .font(bold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(ink1),
-                                    space::horizontal(),
-                                    container(
-                                        text(format!("{} 步 · {} 锚点", pb.steps_count, pb.anchor_count))
-                                            .size(11.0)
-                                            .font(mono_font())
-                                            .color(ink2),
-                                    )
-                                    .padding([2, 8])
-                                    .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
-                                ]
-                                .spacing(8)
-                                .align_y(Alignment::Center),
-                                text(pb.summary.clone())
-                                    .size(12.5)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                                row![
-                                    button(
-                                        text("按路径执行 ↗")
-                                            .size(11.5)
-                                            .font(semibold_font())
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(brand_deep),
-                                    )
-                                    .padding([5, 12])
-                                    .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
-                                    .on_press(Message::SendStarterPrompt(format!(
-                                        "按 Playbook「{}」执行：\n{}",
-                                        pb.title, pb.summary
-                                    ))),
-                                    button(
-                                        text("删除")
-                                            .size(11.5)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(coral),
-                                    )
-                                    .padding([5, 9])
-                                    .style(flat_button(Color::TRANSPARENT, p.coral_soft, coral, capsule_cut_radius()))
-                                    .on_press(Message::RequestConfirm(ConfirmDialogState {
-                                        title: "删除最短路径？".into(),
-                                        body: format!("确认删除「{}」？", pb.title),
-                                        confirm_label: "删除".into(),
-                                        action: ConfirmAction::DeleteBlueprintPlaybook(pb.id.clone()),
-                                    })),
-                                ]
-                                .spacing(8),
-                            ]
-                            .spacing(8),
-                        )
-                        .padding(Padding::from([14, 16]))
-                        .width(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
-                    );
-                }
-            }
-            paper_scroll(col, p).height(Length::Fill).into()
-        }
-        BlueprintTab::Inbox => {
-            let filter_key = app.blueprint.inbox_filter.as_str();
-            let filter_chip = |key: &'static str, label: &'static str| {
-                let active = filter_key == key;
-                button(
-                    text(label)
-                        .size(11.0)
-                        .font(if active { semibold_font() } else { ui_font() })
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(if active { brand_deep } else { ink2 }),
-                )
-                .padding([4, 10])
-                .style(flat_button(
-                    if active { p.brand_soft } else { p.bg_tint_solid },
-                    p.bg_tint_hover,
-                    ink1,
-                    capsule_cut_radius(),
-                ))
-                .on_press(Message::BlueprintSetInboxFilter(key.into()))
-            };
-
-            let mut col = column![
-                row![
-                    column![
-                        typo::title("观察者战地呈报收件箱", TitleLevel::H3, p),
-                        typo::caption(
-                            "自动应用条目保留快照，可随时一键撤销；待处理条目可交由蓝图 AI 整理或直接合入。",
-                            p,
-                        ),
-                    ]
-                    .spacing(3),
-                    space::horizontal(),
-                    leaf_primary_btn("全部合入蓝图", p, Message::BlueprintApplyAllInbox),
-                ]
-                .align_y(Alignment::Center),
-                row![
-                    filter_chip("", "全部"),
-                    filter_chip("pending", "待处理"),
-                    filter_chip("applied", "已自动应用"),
-                    filter_chip("merged", "已合入"),
-                    filter_chip("dismissed", "已忽略"),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(10);
-
-            if let Some(summary) = &app.blueprint.summary {
-                let filtered: Vec<&crate::kernel::BlueprintInboxItem> = summary
-                    .inbox
-                    .iter()
-                    .filter(|it| filter_key.is_empty() || it.status == filter_key)
-                    .collect();
-
-                if filtered.is_empty() {
-                    col = col.push(
-                        container(
-                            column![
-                                ui_icon(UiIcon::Doc, 24.0, ink3),
-                                text(if summary.inbox.is_empty() {
-                                    "暂无观察者呈报"
-                                } else {
-                                    "当前筛选状态下暂无呈报条目"
-                                })
-                                .size(13.0)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink2),
-                                text("观察者在主会话轮次结束后自动复盘，提炼的避坑红线、JS 模块与验收命令会汇总于此。")
-                                    .size(12.0)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink3),
-                            ]
-                            .spacing(8)
-                            .align_x(Alignment::Center),
-                        )
-                        .padding(40)
-                        .width(Length::Fill)
-                        .align_x(Alignment::Center)
-                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
-                    );
-                }
-
-                for item in filtered {
-                    let (status_text, status_tone) = match item.status.as_str() {
-                        "applied" => ("已自动应用", TextTone::Success),
-                        "merged" => ("已合入蓝图", TextTone::Success),
-                        "dismissed" => ("已忽略", TextTone::Tertiary),
-                        _ => ("待处理", TextTone::Warning),
-                    };
-
-                    let mut header_row = row![
-                        typo::status_pill(status_text, status_tone, p),
-                        typo::inline_code(item.kind.clone(), p),
-                        typo::title(item.title.clone(), TitleLevel::H4, p).width(Length::Fill),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
-
-                    if item.modules_count > 0 || item.relations_count > 0 {
-                        header_row = header_row.push(typo::status_pill(
-                            format!("{} 模块 · {} 关系", item.modules_count, item.relations_count),
-                            TextTone::Success,
-                            p,
-                        ));
-                    }
-                    if !item.created_at.is_empty() {
-                        let ts_short = item
-                            .created_at
-                            .chars()
-                            .take(16)
-                            .collect::<String>()
-                            .replace('T', " ");
-                        header_row = header_row.push(
-                            text(ts_short)
-                                .size(11.5)
-                                .font(mono_font())
-                                .color(ink3),
-                        );
-                    }
-
-                    let mut card_col = column![header_row].spacing(8);
-
-                    if !item.trigger.trim().is_empty() {
-                        card_col = card_col.push(
-                            row![
-                                typo::field_label("适用场景：", p),
-                                typo::secondary(item.trigger.clone(), p),
-                            ]
-                            .spacing(2)
-                            .align_y(Alignment::Center),
-                        );
-                    }
-                    if !item.summary.trim().is_empty() {
-                        card_col = card_col.push(typo::body(item.summary.clone(), p));
-                    }
-
-                    // Origin strip: stacked non-colliding metadata rows so long session titles
-                    // never crush the right-side playbook badge into a 1-char vertical tower.
-                    if item.source_task_id.is_some() || item.merged_playbook_id.is_some() {
-                        let mut origin_col = column![].spacing(5).width(Length::Fill);
-                        if let Some(tid) = item.source_task_id.clone() {
-                            let raw_title = if !item.source_task_title.trim().is_empty() {
-                                item.source_task_title.trim().to_owned()
-                            } else {
-                                tid.chars().take(18).collect::<String>()
-                            };
-                            let clipped: String = if raw_title.chars().count() > 86 {
-                                let mut s: String = raw_title.chars().take(85).collect();
-                                s.push('…');
-                                s
-                            } else {
-                                raw_title
-                            };
-                            origin_col = origin_col.push(
-                                row![
-                                    container(
-                                        text("战地来源")
-                                            .size(10.5)
-                                            .font(semibold_font())
-                                            .wrapping(text::Wrapping::None)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink3),
-                                    )
-                                    .width(Length::Fixed(56.0)),
-                                    button(
-                                        text(format!("{clipped} ↗"))
-                                            .size(10.8)
-                                            .font(semibold_font())
-                                            .wrapping(text::Wrapping::WordOrGlyph)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(brand_deep),
-                                    )
-                                    .padding([3, 10])
-                                    .width(Length::Fill)
-                                    .style(flat_button(
-                                        p.bg_paper,
-                                        p.brand_soft,
-                                        brand_deep,
-                                        8.0.into(),
-                                    ))
-                                    .on_press(Message::BlueprintOpenInboxSession(tid.clone())),
-                                ]
-                                .spacing(6)
-                                .align_y(Alignment::Center)
-                                .width(Length::Fill),
-                            );
-                        }
-                        if let Some(pb_id) = item.merged_playbook_id.as_deref() {
-                            origin_col = origin_col.push(
-                                row![
-                                    container(
-                                        text("关联路径")
-                                            .size(10.5)
-                                            .font(semibold_font())
-                                            .wrapping(text::Wrapping::None)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink3),
-                                    )
-                                    .width(Length::Fixed(56.0)),
-                                    container(
-                                        text(pb_id)
-                                            .size(10.5)
-                                            .font(mono_font())
-                                            .wrapping(text::Wrapping::None)
-                                            .color(ink2),
-                                    )
-                                    .padding([2, 9])
-                                    .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
-                                ]
-                                .spacing(6)
-                                .align_y(Alignment::Center)
-                                .width(Length::Fill),
-                            );
-                        }
-                        card_col = card_col.push(origin_col);
-                    }
-
-                    // Structured details grid (anchors, pitfalls, verify commands)
-                    if !item.anchor_files.is_empty()
-                        || !item.pitfalls.is_empty()
-                        || !item.verify_commands.is_empty()
-                    {
-                        let mut detail_box = column![].spacing(5);
-                        if !item.anchor_files.is_empty() {
-                            detail_box = detail_box.push(
-                                text(format!("锚点文件：{}", item.anchor_files.join("  ·  ")))
-                                    .size(10.8)
-                                    .font(mono_font())
-                                    .color(ink2),
-                            );
-                        }
-                        for pf in item.pitfalls.iter().take(3) {
-                            detail_box = detail_box.push(
-                                text(format!("红线 / 避坑：{pf}"))
-                                    .size(11.2)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(coral),
-                            );
-                        }
-                        for cmd in item.verify_commands.iter().take(2) {
-                            detail_box = detail_box.push(
-                                text(format!("验收命令：$ {cmd}"))
-                                    .size(10.8)
-                                    .font(mono_font())
-                                    .color(brand_deep),
-                            );
-                        }
-                        card_col = card_col.push(
-                            container(detail_box)
-                                .padding([8, 11])
-                                .width(Length::Fill)
-                                .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
-                        );
-                    }
-
-                    // Action bar (matching React ObserverInboxView)
-                    let merge_prompt = format!(
-                        "请核实源码并将观察者呈报「{}」整理合入当前项目蓝图（JS 类模块、关系边或最短路径）：\n场景：{}\n摘要：{}\n锚点：{}",
-                        item.title,
-                        item.trigger,
-                        item.summary,
-                        item.anchor_files.join(", ")
-                    );
-                    let mut actions = row![
-                        button(
-                            text("交由蓝图 AI 整理合入 ↗")
-                                .size(11.3)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(brand_deep),
-                        )
-                        .padding([5, 11])
-                        .style(flat_button(
-                            p.brand_soft,
-                            p.bg_tint_hover,
-                            brand_deep,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::BlueprintAgentSend(Some(merge_prompt))),
-                    ]
-                    .spacing(7)
-                    .align_y(Alignment::Center);
-
-                    if item.status == "pending" {
-                        actions = actions.push(
-                            button(
-                                text("直接存为最短路径")
-                                    .size(11.3)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                            )
-                            .padding([5, 11])
-                            .style(flat_button(
-                                p.bg_paper,
-                                p.bg_tint_hover,
-                                ink1,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::BlueprintSaveInboxAsPlaybook(item.id.clone())),
-                        );
-                    }
-
-                    if item.status == "applied" {
-                        actions = actions.push(
-                            button(
-                                text("撤销自动应用")
-                                    .size(11.3)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(coral),
-                            )
-                            .padding([5, 11])
-                            .style(flat_button(
-                                p.coral_soft,
-                                p.bg_tint_hover,
-                                coral,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::BlueprintUndoInbox(item.id.clone())),
-                        );
-                    }
-
-                    if item.status == "pending" {
-                        actions = actions.push(
-                            button(
-                                text("忽略")
-                                    .size(11.2)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink3),
-                            )
-                            .padding([5, 9])
-                            .style(flat_button(
-                                Color::TRANSPARENT,
-                                p.bg_tint_hover,
-                                ink1,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::BlueprintSetInboxStatus(
-                                item.id.clone(),
-                                "dismissed".into(),
-                            )),
-                        );
-                    } else {
-                        actions = actions.push(
-                            button(
-                                text("恢复待处理")
-                                    .size(11.2)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                            )
-                            .padding([5, 9])
-                            .style(flat_button(
-                                Color::TRANSPARENT,
-                                p.bg_tint_hover,
-                                ink1,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::BlueprintSetInboxStatus(
-                                item.id.clone(),
-                                "pending".into(),
-                            )),
-                        );
-                    }
-
-                    actions = actions.push(space::horizontal()).push(
-                        button(
-                            text("删除")
-                                .size(11.2)
-                                .shaping(text::Shaping::Advanced)
-                                .color(coral),
-                        )
-                        .padding([5, 9])
-                        .style(flat_button(
-                            Color::TRANSPARENT,
-                            p.coral_soft,
-                            coral,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::BlueprintDeleteInbox(item.id.clone())),
-                    );
-
-                    card_col = card_col.push(actions);
-
-                    col = col.push(
-                        container(card_col)
-                            .padding(Padding::from([14, 16]))
-                            .width(Length::Fill)
-                            .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
-                    );
-                }
-            }
-            paper_scroll(col, p).height(Length::Fill).into()
         }
     };
 

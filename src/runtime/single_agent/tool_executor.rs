@@ -117,10 +117,10 @@ pub(crate) fn library_compile_scope(
             }
         }
     }
-    if crate::server::builtin_plugins::blueprint::observer::is_observer_session(
+    if crate::server::builtin_plugins::observer::is_observer_session(
         s.state.workspace.root(), &s.scope, s.task,
     ) {
-        crate::server::builtin_plugins::blueprint::observer::filter_libraries(&mut libs);
+        crate::server::builtin_plugins::observer::filter_libraries(&mut libs);
     } else if crate::server::builtin_plugins::blueprint::archivist::is_archivist_session(
         s.state.workspace.root(), &s.scope, s.task,
     ) {

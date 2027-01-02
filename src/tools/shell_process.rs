@@ -493,6 +493,7 @@ pub async fn sample_background_liveness(
     (snapshots, stalls)
 }
 
+#[cfg(test)]
 pub async fn active(workspace: &Path) -> Option<String> {
     let root = workspace.canonicalize().ok()?;
     sessions().lock().await.values()
@@ -670,7 +671,7 @@ async fn launch(
     let dir = host.join(".codex-workspace-mcp/shell-sessions").join(&id);
     tokio::fs::create_dir_all(&dir).await?;
     for stream in ["stdout", "stderr"] { tokio::fs::File::create(dir.join(stream)).await?; }
-    let mut command = crate::tools::process_sandbox::command(&environment.executable, &root, &cwd, boundary)?;
+    let mut command = crate::tools::process_sandbox::command(&environment.executable, &cwd);
     #[cfg(windows)]
     {
         // Execute via clean UTF-8 .ps1 files with `-File` instead of inline

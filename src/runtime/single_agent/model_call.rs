@@ -347,7 +347,7 @@ pub(super) fn session_role<'a>(s: &'a Session<'_>) -> SessionRole<'a> {
     }
     let root = s.state.workspace.root();
     if let Some(target_task_id) =
-        crate::server::builtin_plugins::blueprint::observer::watched_task(root, s.task)
+        crate::server::builtin_plugins::observer::watched_task(root, s.task)
     {
         return SessionRole::Observer(target_task_id);
     }
@@ -411,7 +411,7 @@ fn build_request_body_with_visuals(
     let ephemeral_tail = match role {
         SessionRole::Virtual | SessionRole::SlimPlugin(_) => None,
         SessionRole::Observer(_) => {
-            use crate::server::builtin_plugins::blueprint::observer::{
+            use crate::server::builtin_plugins::observer::{
                 OBSERVER_MAX_ROUNDS, OBSERVER_WRAP_UP_STEP,
             };
             if step >= OBSERVER_MAX_ROUNDS {
@@ -498,7 +498,7 @@ pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String 
             text
         }
         SessionRole::Observer(target_task_id) => {
-            crate::server::builtin_plugins::blueprint::observer::build_system_prompt(
+            crate::server::builtin_plugins::observer::build_system_prompt(
                 &target_task_id,
                 libs,
             )
@@ -1476,7 +1476,7 @@ mod tests {
         let cancel = tokio_util::sync::CancellationToken::new();
         let old = Session {
             state: &state, task: "task", model: "deepseek-flash", turn: 1, cancel: &cancel,
-            scope: "main".into(), parent: None, agent_id: None, task_node_id: None,
+            scope: "main".into(), agent_id: None, task_node_id: None,
             plugin: None, ban_execution: false, input_budget: 100_000,
         };
         let libs = crate::runtime::agent_program::libraries::builtin();
@@ -1562,7 +1562,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 100_000,
         };
 
@@ -1675,7 +1674,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 100_000,
         };
         assert!(
@@ -1712,7 +1710,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 100_000,
         };
         let step1 = build_request_body(&s, &w, &libs);
@@ -1805,7 +1802,6 @@ mod tests {
             turn: 1,
             cancel: &cancel,
             scope: "main".into(),
-            parent: None,
             agent_id: None,
             task_node_id: None,
             plugin: Some("blueprint".into()),
@@ -1897,7 +1893,6 @@ mod tests {
             turn: 1,
             cancel: &cancel,
             scope: "main".into(),
-            parent: None,
             agent_id: None,
             task_node_id: None,
             plugin: None,
@@ -1908,7 +1903,7 @@ mod tests {
         let prompt = pinned_system_prompt(&session, &libs);
         assert!(prompt.contains("=== BLUEPRINT AGENT ROLE (SKILL.md) ==="));
         assert!(prompt.contains("blueprint.patch_class_metadata"));
-        assert!(prompt.contains("blueprint.list_inbox"));
+        assert!(prompt.contains("blueprint.search"));
         let sdk_section = prompt.split("/* === RUNTIME HOST SDK (.d.ts) === */").nth(1).unwrap();
         assert!(sdk_section.contains("blueprint"), "{sdk_section}");
         assert!(!model_library_header(&libs).contains("blueprint"));
@@ -1947,7 +1942,6 @@ mod tests {
             turn: 1,
             cancel: &cancel,
             scope: "main".into(),
-            parent: None,
             agent_id: None,
             task_node_id: None,
             plugin: None,
@@ -1996,7 +1990,7 @@ mod tests {
             &w,
             &libs,
             &[],
-            crate::server::builtin_plugins::blueprint::observer::OBSERVER_WRAP_UP_STEP,
+            crate::server::builtin_plugins::observer::OBSERVER_WRAP_UP_STEP,
         );
         assert!(wrap.to_string().contains("Observer Step Budget — Wrap Up"));
         let final_step = build_request_body_with_visuals(
@@ -2004,7 +1998,7 @@ mod tests {
             &w,
             &libs,
             &[],
-            crate::server::builtin_plugins::blueprint::observer::OBSERVER_MAX_ROUNDS,
+            crate::server::builtin_plugins::observer::OBSERVER_MAX_ROUNDS,
         );
         assert!(final_step.to_string().contains("Observer Step Budget — Final Step"));
 
@@ -2161,7 +2155,6 @@ mod tests {
             turn: 1,
             cancel: &cancel,
             scope: "main".into(),
-            parent: None,
             agent_id: None,
             task_node_id: None,
             plugin: None,
@@ -2236,7 +2229,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 200_000,
         };
         let prompt = super::pinned_system_prompt(&session, &Libraries::new());
@@ -2248,7 +2240,6 @@ mod tests {
         // Virtual leaf frames must NOT receive the parent's delegate model catalog.
         let leaf = Session {
             scope: "virtual:audit:a1".into(),
-            parent: Some("main".into()),
             ..session
         };
         let leaf_prompt = super::pinned_system_prompt(&leaf, &Libraries::new());
@@ -2322,7 +2313,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 200_000,
         };
         let resp_body = super::build_request_body(&session, &w, &Libraries::new());
@@ -2349,7 +2339,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 200_000,
         };
         let msg_body = super::build_request_body(&session_msg, &w, &Libraries::new());
@@ -2444,7 +2433,6 @@ mod tests {
             turn: 1,
             cancel: &cancel,
             scope: "main".into(),
-            parent: None,
             agent_id: None,
             task_node_id: None,
             plugin: None,
@@ -2559,7 +2547,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 272_000,
         };
         assert_eq!(

@@ -622,12 +622,11 @@ pub(super) async fn business_tool_inner(
         } else if crate::tools::workspace_changes::is_mutation(name) {
             let boundary = sandbox_boundary;
             if crate::tools::project_process::is_tool(name) {
-                crate::tools::project_process::execute_with_boundary(
+                crate::tools::project_process::execute_cancellable(
                     &tool_workspace,
                     name,
                     args.clone(),
                     s.cancel,
-                    boundary,
                 )
                 .await
             } else if crate::tools::git_tools::is_tool(name) {
@@ -635,11 +634,10 @@ pub(super) async fn business_tool_inner(
             } else if crate::tools::verify_tools::is_tool(name) {
                 crate::tools::verify_tools::execute(&tool_workspace, name, &args, s.cancel, boundary).await
             } else if crate::tools::program_execution::is_tool(name) {
-                crate::tools::program_execution::execute_with_boundary(
+                crate::tools::program_execution::execute_cancellable(
                     &tool_workspace,
                     &args,
                     s.cancel,
-                    boundary,
                 )
                 .await
             } else {
@@ -1122,14 +1120,11 @@ pub(super) fn outside_read_paths(
             | "db__explain"
             | "read_git"
             | "blueprint__overview"
-            | "blueprint__open"
             | "blueprint__search"
             | "blueprint__graph_path"
             | "blueprint__read_module"
-            | "blueprint__read_graph"
-            | "blueprint__read_playbook"
-            | "blueprint__list_inbox"
-            | "blueprint__impact"
+            | "blueprint__recall_turn"
+            | "blueprint__inspect_session"
             | "blueprint__verify_sync"
             | "workspace_info"
             | "git_status"
@@ -1198,7 +1193,7 @@ pub(super) fn outside_read_paths(
             .chain(args["from"].as_str())
             .chain((name != "copy_path").then(|| args["to"].as_str()).flatten())
             .chain(
-                (name == "blueprint__impact")
+                (name == "blueprint__search")
                     .then(|| args["file_path"].as_str())
                     .flatten(),
             )
@@ -1403,7 +1398,6 @@ mod tests {
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 64_000,
         };
 

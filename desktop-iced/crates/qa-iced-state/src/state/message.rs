@@ -326,14 +326,12 @@ pub enum Message {
     ObserverInterjectSuggestion(String),
     ObserverActionDone(Result<String, String>),
 
-    // Blueprint Workbench (G10 interactive canvas + KG JS modules + 9-mode InspectorDrawer + BlueprintAgentDock)
+    // Blueprint Workbench (interactive KG canvas + JS modules + InspectorDrawer + BlueprintAgentDock)
     SelectBlueprintTab(BlueprintTab),
     LoadBlueprint,
     BlueprintLoaded(Result<(BlueprintStateSummary, BlueprintKgResponse), String>),
     BlueprintSelectKg(String),
     BlueprintSelectWorkspace(String),
-    SelectBlueprintGraph(String),
-    BlueprintGraphLoaded(Result<KgGraph, String>),
     SelectBlueprintNode(Option<String>),
     BlueprintNodeSourceLoaded(Result<String, String>),
     BlueprintAutoLayout,
@@ -345,16 +343,10 @@ pub enum Message {
         x: f32,
         y: f32,
     },
-    BlueprintCommitLayout,
     BlueprintSetInspectorMode(BlueprintInspectorMode),
     BlueprintFieldChanged(BlueprintField, String),
-    BlueprintSaveEntity,
     BlueprintAddEdge,
-    BlueprintRemoveEdge(String, String),
     BlueprintDeleteRelation(String),
-    BlueprintLoadImpact(String),
-    BlueprintImpactLoaded(Result<String, String>),
-    BlueprintSavePlaybook,
     BlueprintOpenModule(Option<String>),
     BlueprintModuleEditorAction(text_editor::Action),
     BlueprintSaveModule,
@@ -373,16 +365,7 @@ pub enum Message {
     },
     BlueprintAgentStop,
     BlueprintAgentReset,
-    BlueprintNewGraphTitleChanged(String),
-    BlueprintCreateGraph,
     BlueprintVerify,
-    BlueprintSetInboxFilter(String),
-    BlueprintApplyAllInbox,
-    BlueprintUndoInbox(String),
-    BlueprintSetInboxStatus(String, String),
-    BlueprintSaveInboxAsPlaybook(String),
-    BlueprintOpenInboxSession(String),
-    BlueprintDeleteInbox(String),
     BlueprintActionDone(Result<String, String>),
 
     // Git Workbench
@@ -833,21 +816,11 @@ pub enum DailyField {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlueprintField {
-    EntityId,
-    EntityName,
-    EntityKind,
-    EntityFile,
-    EntitySummary,
     EdgeSource,
     EdgeTarget,
     EdgeRelation,
     ScopeQuery,
     ScopeNamespace,
-    PlaybookId,
-    PlaybookTitle,
-    PlaybookTrigger,
-    PlaybookSummary,
-    PlaybookCode,
     ModuleNamespace,
 }
 

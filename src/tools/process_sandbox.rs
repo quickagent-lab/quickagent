@@ -159,26 +159,11 @@ fn normalize_extra_roots(raw: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Construct a native command with the parent agent's internal environment removed.
 /// Directory and execution permissions are enforced by the calling tool, not the OS.
-pub fn command(
-    program: impl AsRef<OsStr>,
-    root: &Path,
-    cwd: &Path,
-    boundary: ExecutionBoundary,
-) -> Result<Command> {
-    command_with_roots(program, root, &[], cwd, boundary)
-}
-
-pub fn command_with_roots(
-    program: impl AsRef<OsStr>,
-    _root: &Path,
-    _extra_writable_roots: &[PathBuf],
-    cwd: &Path,
-    _boundary: ExecutionBoundary,
-) -> Result<Command> {
+pub fn command(program: impl AsRef<OsStr>, cwd: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.current_dir(cwd);
     strip_parent_agent_internal_envs(&mut cmd);
-    Ok(cmd)
+    cmd
 }
 
 /// Internal wiring env vars of the running agent daemon that must never leak
@@ -420,16 +405,14 @@ pub(crate) fn is_loopback_origin(origin: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(origin) else {
         return false;
     };
-    if !matches!(url.scheme(), "http" | "https" | "tauri") {
+    if !matches!(url.scheme(), "http" | "https") {
         return false;
     }
     let Some(host) = url.host_str() else {
         return false;
     };
     let stripped = host.trim_start_matches('[').trim_end_matches(']');
-    if stripped.eq_ignore_ascii_case("localhost")
-        || stripped.eq_ignore_ascii_case("tauri.localhost")
-    {
+    if stripped.eq_ignore_ascii_case("localhost") {
         return true;
     }
     stripped
@@ -909,7 +892,7 @@ mod tests {
             crate::server::agent_service::uuid_like()
         ));
         std::fs::create_dir_all(&work).unwrap();
-        let cmd = command("sh", &work, &work, ExecutionBoundary::Workspace).unwrap();
+        let cmd = command("sh", &work);
         assert_eq!(cmd.as_std().get_program(), "sh");
         assert_eq!(cmd.as_std().get_current_dir(), Some(work.as_path()));
         let removed: Vec<&str> = cmd

@@ -73,7 +73,6 @@ pub(crate) struct Session<'a> {
     pub(super) cancel: &'a CancellationToken,
     pub(super) ban_execution: bool,
     pub(super) scope: String,
-    pub(super) parent: Option<String>,
     pub(super) input_budget: usize,
 }
 
@@ -141,7 +140,6 @@ pub(crate) async fn run_task_with_resource(
         cancel: &cancel,
         ban_execution,
         scope: "main".into(),
-        parent: None,
         input_budget: crate::model::model_settings::input_budget(&state, &model),
     };
     AgentTurnRunner { session }
@@ -202,7 +200,7 @@ impl AgentTurnRunner<'_> {
         }
 
         let mut consecutive_rejections = 0usize;
-        let is_observer = crate::server::builtin_plugins::blueprint::observer::is_observer_session(
+        let is_observer = crate::server::builtin_plugins::observer::is_observer_session(
             s.state.workspace.root(),
             &s.scope,
             s.task,

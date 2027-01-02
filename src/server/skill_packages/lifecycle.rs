@@ -201,7 +201,7 @@ impl Plugin for PackagesPlugin {
             register_builtin(ctx, &tools, package, enabled)?;
         }
         let mut extra_paths = Vec::new();
-        if let Some(path) = std::env::var_os("DSH_SKILL_PACKAGES_DIR") {
+        if let Some(path) = std::env::var_os("QUICKAGENT_SKILL_PACKAGES_DIR") {
             for entry in std::fs::read_dir(path)? {
                 let path = entry?.path();
                 if path.join("plugin.json").is_file() {

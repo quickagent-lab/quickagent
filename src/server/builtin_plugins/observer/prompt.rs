@@ -57,15 +57,11 @@ pub(crate) fn filter_libraries(libs: &mut Libraries) {
                 matches!(
                     method.as_str(),
                     "overview"
-                        | "open"
                         | "search"
                         | "graph_path"
                         | "read_module"
-                        | "read_graph"
-                        | "read_playbook"
                         | "inspect_session"
-                        | "list_inbox"
-                        | "impact"
+                        | "recall_turn"
                         | "verify_sync"
                 )
             });
@@ -163,12 +159,14 @@ mod tests {
             "blueprint".into(),
             BTreeMap::from([
                 ("overview".into(), "blueprint__overview".into()),
-                ("open".into(), "blueprint__open".into()),
+                ("search".into(), "blueprint__search".into()),
+                ("read_module".into(), "blueprint__read_module".into()),
                 ("inspect_session".into(), "blueprint__inspect_session".into()),
-                ("upsert_entities".into(), "blueprint__upsert_entities".into()),
-                ("upsert_graph".into(), "blueprint__upsert_graph".into()),
-                ("upsert_playbook".into(), "blueprint__upsert_playbook".into()),
-                ("resolve_inbox".into(), "blueprint__resolve_inbox".into()),
+                ("recall_turn".into(), "blueprint__recall_turn".into()),
+                ("upsert_module".into(), "blueprint__upsert_module".into()),
+                ("patch_class_metadata".into(), "blueprint__patch_class_metadata".into()),
+                ("upsert_relations".into(), "blueprint__upsert_relations".into()),
+                ("prune_stale".into(), "blueprint__prune_stale".into()),
             ]),
         );
         libs.insert(
@@ -185,11 +183,12 @@ mod tests {
             );
         }
         assert!(libs["blueprint"].contains_key("inspect_session"));
-        assert!(libs["blueprint"].contains_key("open"));
-        assert!(!libs["blueprint"].contains_key("upsert_entities"));
-        assert!(!libs["blueprint"].contains_key("upsert_graph"));
-        assert!(!libs["blueprint"].contains_key("upsert_playbook"));
-        assert!(!libs["blueprint"].contains_key("resolve_inbox"));
+        assert!(libs["blueprint"].contains_key("search"));
+        assert!(libs["blueprint"].contains_key("recall_turn"));
+        assert!(!libs["blueprint"].contains_key("upsert_module"));
+        assert!(!libs["blueprint"].contains_key("patch_class_metadata"));
+        assert!(!libs["blueprint"].contains_key("upsert_relations"));
+        assert!(!libs["blueprint"].contains_key("prune_stale"));
 
         assert!(libs["io"].contains_key("read"));
         assert!(libs["io"].contains_key("search"));
@@ -219,7 +218,7 @@ mod tests {
             "blueprint".into(),
             BTreeMap::from([
                 ("inspect_session".into(), "blueprint__inspect_session".into()),
-                ("open".into(), "blueprint__open".into()),
+                ("search".into(), "blueprint__search".into()),
             ]),
         );
         filter_libraries(&mut libs);

@@ -292,6 +292,7 @@ static CURRENT_HERMITCRAB_TEACHER: std::sync::LazyLock<
     std::sync::RwLock<Option<HermitCrabTeacherRoute>>,
 > = std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
 
+#[cfg(feature = "experimental-smart-search")]
 pub(crate) fn current_hermitcrab_teacher_route() -> Option<HermitCrabTeacherRoute> {
     CURRENT_HERMITCRAB_TEACHER
         .read()
@@ -759,75 +760,15 @@ pub(super) fn credentials_path(config_path: &Path) -> std::path::PathBuf {
     config_path.with_file_name("credentials.yaml")
 }
 
-/// Copy a configuration made by DSH (`~/.dsh`, or `DSH_HOME`) into the app's
-/// own directory, once, when the app has none yet. The DSH files are left
-/// untouched and are never read again afterwards.
-pub(crate) fn import_dsh_config(target: &Path) -> anyhow::Result<Option<std::path::PathBuf>> {
-    match dsh_home() {
-        Some(home) => import_dsh_config_from(target, &home),
-        None => Ok(None),
-    }
-}
-
-pub(super) fn dsh_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("DSH_HOME")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| std::path::PathBuf::from(home).join(".dsh")))
-}
-
-/// Files that hold API keys and other secrets: the app's own and the DSH ones
-/// it imports from. Source-file tools never open them; the host reads them
-/// itself, so a model never needs their contents.
+/// Files that hold API keys and other secrets. Source-file tools never open
+/// them; the host reads them itself, so a model never needs their contents.
 pub(crate) fn secret_files() -> Vec<std::path::PathBuf> {
     let config = config_dir();
-    let mut files = vec![
+    vec![
         credentials_path(&config_path()),
         config.join(".env"),
         config.join("local_api_token"),
-    ];
-    if let Some(home) = dsh_home() {
-        files.extend([home.join(".credentials.yaml"), home.join(".env")]);
-    }
-    files
-}
-
-pub(super) fn import_dsh_config_from(target: &Path, home: &Path) -> anyhow::Result<Option<std::path::PathBuf>> {
-    let providers = target.join("providers.yml");
-    let profile = home.join("profiles").join("web");
-    let source = profile.join("cordis.patch.yml");
-    if providers.exists() || !source.is_file() {
-        return Ok(None);
-    }
-    std::fs::create_dir_all(target)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let files = [
-        (profile.join("agent-generation.yml"), "agent-generation.yml"),
-        (profile.join("skill-packages.json"), "skill-packages.json"),
-        (home.join(".credentials.yaml"), "credentials.yaml"),
-        (home.join(".env"), ".env"),
-        // Copied last: its presence marks a complete import.
-        (source, "providers.yml"),
-    ];
-    for (from, name) in files {
-        let to = target.join(name);
-        if !from.is_file() || to.exists() {
-            continue;
-        }
-        let temporary = target.join(format!(".{name}.import.tmp"));
-        std::fs::copy(&from, &temporary)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::rename(&temporary, &to)?;
-    }
-    Ok(Some(home.to_path_buf()))
+    ]
 }
 
 pub(super) fn generation_settings_path(config_path: &Path) -> std::path::PathBuf {

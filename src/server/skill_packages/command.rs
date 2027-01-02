@@ -104,8 +104,7 @@ pub async fn execute(
 ) -> Result<Value> {
     ensure!(args.is_object(), "tool arguments must be an object");
     let program = super::resolve_package_executable(root, &tool.program)?;
-    use crate::tools::process_sandbox::{self, ExecutionBoundary};
-    let mut command = process_sandbox::command(program, root, root, ExecutionBoundary::Host)?;
+    let mut command = crate::tools::process_sandbox::command(program, root);
     command
         .args(&tool.args)
         .current_dir(root)
@@ -142,7 +141,7 @@ pub async fn execute(
                     .unwrap_or_default(),
                 allow_outside_workspace: sandbox
                     .as_ref()
-                    .is_some_and(|s| s.boundary == ExecutionBoundary::Host),
+                    .is_some_and(|s| s.boundary == crate::tools::process_sandbox::ExecutionBoundary::Host),
             }
         });
         let readonly_files: Vec<String> = ctx

@@ -414,7 +414,6 @@ impl QuickAgentApp {
             code_chat: CodeChatDockState::default(),
             blueprint: BlueprintUiState {
                 zoom: 1.0,
-                view_kg_mode: true,
                 ..BlueprintUiState::default()
             },
             git: GitUiState::default(),

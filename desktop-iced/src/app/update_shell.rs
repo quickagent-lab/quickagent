@@ -1193,45 +1193,6 @@ impl QuickAgentApp {
                         },
                         Message::SshOpDone,
                     ),
-                    ConfirmAction::DeleteBlueprintGraph(gid) => Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                client
-                                    .delete_blueprint_graph(&ws, &gid)
-                                    .map(|_| "已删除蓝图画布".into())
-                                    .map_err(|e| format!("{e:#}"))
-                            })
-                            .await
-                            .unwrap_or_else(|e| Err(format!("{e}")))
-                        },
-                        Message::BlueprintActionDone,
-                    ),
-                    ConfirmAction::DeleteBlueprintPlaybook(pid) => Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                client
-                                    .delete_blueprint_playbook(&ws, &pid)
-                                    .map(|_| "已删除 Playbook".into())
-                                    .map_err(|e| format!("{e:#}"))
-                            })
-                            .await
-                            .unwrap_or_else(|e| Err(format!("{e}")))
-                        },
-                        Message::BlueprintActionDone,
-                    ),
-                    ConfirmAction::DeleteBlueprintEntity(eid) => Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                client
-                                    .delete_blueprint_entity(&ws, &eid)
-                                    .map(|_| format!("已删除蓝图实体 {eid}"))
-                                    .map_err(|e| format!("{e:#}"))
-                            })
-                            .await
-                            .unwrap_or_else(|e| Err(format!("{e}")))
-                        },
-                        Message::BlueprintActionDone,
-                    ),
                     ConfirmAction::DeleteBlueprintModule(ns) => {
                         if self.state.blueprint.selected_module_ns.as_deref() == Some(ns.as_str()) {
                             self.state.blueprint.selected_module_ns = None;

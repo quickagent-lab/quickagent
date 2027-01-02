@@ -22,10 +22,10 @@ class Harness:
     def __init__(self, directory):
         self.directory = directory
         self.agent_port, self.mcp_port = free_port(), free_port()
-        env = dict(os.environ, DSH_HOME=str(directory / 'dsh'), DSH_PROFILE='test',
+        env = dict(os.environ, GROW_CONFIG_DIR=str(directory / 'config'),
                    WORKSPACE_ROOT=str(directory / 'workspace'),
                    AGENT_BIND=f'127.0.0.1:{self.agent_port}', MCP_BIND=f'127.0.0.1:{self.mcp_port}')
-        env.pop('DSH_SKILL_PACKAGES_DIR', None)
+        env.pop('QUICKAGENT_SKILL_PACKAGES_DIR', None)
         (directory / 'workspace').mkdir(exist_ok=True)
         self.log = open(directory / 'server.log', 'ab')
         self.process = subprocess.Popen([str(ROOT / 'target/debug/codex-workspace-mcp')], env=env, cwd=ROOT,

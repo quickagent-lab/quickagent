@@ -198,6 +198,7 @@ fn guess_mime_for_path(path: &Path) -> &'static str {
     }
 }
 
+#[cfg(any(not(windows), test))]
 fn percent_decode_utf8(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -217,6 +218,7 @@ fn percent_decode_utf8(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(any(not(windows), test))]
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -228,6 +230,7 @@ fn hex_val(b: u8) -> Option<u8> {
 
 /// Parse `text/uri-list`, `x-special/gnome-copied-files`, or newline-separated
 /// local file paths from the OS clipboard into deduplicated `PathBuf`s.
+#[cfg(any(not(windows), test))]
 fn parse_clipboard_file_uris(raw: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -276,6 +279,7 @@ fn parse_clipboard_file_uris(raw: &str) -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(any(not(windows), test))]
 fn strip_leading_slash_before_drive(path: &str) -> String {
     let bytes = path.as_bytes();
     if bytes.len() >= 4
@@ -290,6 +294,7 @@ fn strip_leading_slash_before_drive(path: &str) -> String {
     }
 }
 
+#[cfg(not(windows))]
 async fn run_clipboard_cmd(program: &str, args: &[&str], max_bytes: usize) -> Option<Vec<u8>> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;

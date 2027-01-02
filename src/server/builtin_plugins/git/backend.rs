@@ -56,7 +56,7 @@ async fn run_with_mode(
 ) -> Result<Output> {
     use crate::tools::process_sandbox::{self, ExecutionBoundary};
     let boundary = process_sandbox::current_tool_sandbox().map_or(ExecutionBoundary::Host, |ctx| ctx.boundary);
-    let mut command = process_sandbox::command("git", root, root, boundary)?;
+    let mut command = process_sandbox::command("git", root);
     command.args([
         "-c",
         "core.quotepath=off",

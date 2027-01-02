@@ -144,7 +144,7 @@ fn session<'a>(state: &'a crate::server::agent_service::AgentServiceState, cance
     super::super::Session {
         agent_id: None, task_node_id: node.map(str::to_owned), plugin: None,
         state, task: "task", model: "fake", turn: 1, cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     }
 }
 
@@ -346,7 +346,7 @@ async fn agent_tools_manage_versions_and_preserve_a_conflicting_edit() -> Result
     let session = super::super::Session {
         agent_id: None, task_node_id: None, plugin: None,
         state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     };
     super::super::business_tool(&session, "node", "read_file", json!({"path":"document.txt"}), "read").await.context("read through agent")?;
     let written = super::super::business_tool(&session, "node", "write_file", json!({"path":"document.txt","content":"second"}), "write").await.context("write through agent")?;
@@ -384,7 +384,7 @@ async fn agent_reads_an_accessible_file_outside_the_workspace_and_in_full_access
     let session = super::super::Session {
         agent_id: None, task_node_id: None, plugin: None,
         state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     };
     let file = outside.join("settings.yaml").to_string_lossy().into_owned();
     let read = super::super::business_tool(&session, "node", "read_file", json!({"path":file}), "read outside").await.context("read outside")?;
@@ -433,7 +433,7 @@ async fn reading_outside_the_workspace_waits_for_approval_unless_full_access() -
         let session = super::super::Session {
             agent_id: None, task_node_id: None, plugin: None,
             state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-            ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+            ban_execution: false, scope: "main".into(), input_budget: 100_000,
         };
         let file = outside.join("settings.yaml").to_string_lossy().into_owned();
         super::super::business_tool(&session, "node", "read_file", json!({"path":"inside.txt"}), "inside").await.context("inside read needs no approval")?;
@@ -500,7 +500,7 @@ async fn auto_review_decides_clear_cases_and_hands_unclear_ones_to_the_user() ->
     let session = super::super::Session {
         agent_id: None, task_node_id: None, plugin: None,
         state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     };
     let file = outside.join("settings.yaml").to_string_lossy().into_owned();
     let count = |kind: &str| conn.query_row("SELECT count(*) FROM agent_task_events WHERE kind=?1", [kind], |r| r.get::<_, i64>(0)).unwrap();
@@ -535,7 +535,7 @@ async fn auto_review_decides_clear_cases_and_hands_unclear_ones_to_the_user() ->
     let session = super::super::Session {
         agent_id: None, task_node_id: None, plugin: None,
         state: &offline, task: "task", model: "fake", turn: 1, cancel: &cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     };
     let (failed, _) = tokio::join!(
         super::super::business_tool(&session, "node", "read_file", json!({"path":file}), "review failed"),
@@ -660,7 +660,7 @@ async fn full_access_edits_a_file_outside_the_project_in_place() -> Result<()> {
         let session = super::super::Session {
             agent_id: None, task_node_id: None, plugin: None,
             state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-            ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+            ban_execution: false, scope: "main".into(), input_budget: 100_000,
         };
         let refused = super::super::business_tool(&session, "node", "edit_file", edit("262144", "1048576"), "ro").await;
         assert!(refused.is_err(), "{refused:?}");
@@ -680,7 +680,7 @@ async fn full_access_edits_a_file_outside_the_project_in_place() -> Result<()> {
         let session = super::super::Session {
             agent_id: None, task_node_id: None, plugin: None,
             state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-            ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+            ban_execution: false, scope: "main".into(), input_budget: 100_000,
         };
         let confused = json!({
             "workspace_root": outside.to_string_lossy(),
@@ -713,7 +713,7 @@ async fn full_access_edits_a_file_outside_the_project_in_place() -> Result<()> {
     let session = super::super::Session {
         agent_id: None, task_node_id: None, plugin: None,
         state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     };
     let edited = super::super::business_tool(&session, "node", "edit_file", edit("262144", "1048576"), "edit").await?;
     assert_eq!(edited["changed"], true, "{edited}");
@@ -750,7 +750,7 @@ async fn a_command_the_task_runs_changes_its_files_as_its_own_edit() -> Result<(
     let session = super::super::Session {
         agent_id: None, task_node_id: None, plugin: None,
         state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     };
     let python = |code: &str| json!({"program":"python","args":["-c",format!("import pathlib; p = pathlib.Path('document.txt'); {code}")]});
     super::super::business_tool(&session, "node", "write_file", json!({"path":"document.txt","content":"second"}), "write").await?;
@@ -796,7 +796,7 @@ async fn what_a_background_process_changes_is_not_taken_as_the_tasks_own() -> Re
     let session = super::super::Session {
         agent_id: None, task_node_id: None, plugin: None,
         state: &state, task: "task", model: "fake", turn: 1, cancel: &cancel,
-        ban_execution: false, scope: "main".into(), parent: None, input_budget: 100_000,
+        ban_execution: false, scope: "main".into(), input_budget: 100_000,
     };
     super::super::business_tool(&session, "node", "read_file", json!({"path":"document.txt"}), "read").await?;
     let launch = json!({"project_path":".","script":"dev","background":true,"ready_url":format!("http://127.0.0.1:{port}/"),"wait_seconds":30});

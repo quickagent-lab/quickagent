@@ -460,45 +460,14 @@ pub struct SshSftpEntry {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct BlueprintPlaybookSummary {
-    pub id: String,
-    pub title: String,
-    pub trigger: String,
-    pub summary: String,
-    pub anchor_count: usize,
-    pub pinned: bool,
-    pub steps_count: usize,
-    pub steps: Vec<String>,
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Debug, Default)]
-pub struct BlueprintInboxItem {
-    pub id: String,
-    pub title: String,
-    pub kind: String,
-    pub trigger: String,
-    pub status: String,
-    pub summary: String,
-    pub anchor_files: Vec<String>,
-    pub source_task_id: Option<String>,
-    pub source_task_title: String,
-    pub created_at: String,
-    pub merged_playbook_id: Option<String>,
-    pub environment: Vec<String>,
-    pub pitfalls: Vec<String>,
-    pub verify_commands: Vec<String>,
-    pub modules_count: usize,
-    pub relations_count: usize,
-}
-
-#[derive(Clone, Debug, Default)]
 pub struct BlueprintStateSummary {
-    pub graphs: Vec<(String, String)>,
-    pub drifted_playbooks: usize,
-    pub drifted_ports: usize,
-    pub playbooks: Vec<BlueprintPlaybookSummary>,
-    pub inbox: Vec<BlueprintInboxItem>,
+    pub exists: bool,
+    pub module_count: usize,
+    pub node_count: usize,
+    pub relation_count: usize,
+    pub stale: bool,
+    pub pruned_entities: usize,
+    pub drifted_entities: usize,
 }
 
 pub const BLUEPRINT_CARD_W: f32 = 264.0;

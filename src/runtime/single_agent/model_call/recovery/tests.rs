@@ -94,7 +94,6 @@ async fn exercise(failures: usize, cancel_after_first: bool) {
         turn: 1,
         cancel: &cancel,
         scope: "main".into(),
-        parent: None,
         agent_id: None,
         task_node_id: None,
         plugin: None,

@@ -323,7 +323,7 @@ pub async fn continue_task(
     let root = state.workspace.root().to_path_buf();
     let tid = task_id.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        crate::server::builtin_plugins::blueprint::observer_daemon::pause_goal_on_user_action(
+        crate::server::builtin_plugins::observer::daemon::pause_goal_on_user_action(
             &root,
             &tid,
             "用户已手动接管主会话，自动代理已暂停。",
@@ -1591,7 +1591,7 @@ pub async fn cancel_task(
     let root = state.workspace.root().to_path_buf();
     let tid = task_id.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        crate::server::builtin_plugins::blueprint::observer_daemon::pause_goal_on_user_action(
+        crate::server::builtin_plugins::observer::daemon::pause_goal_on_user_action(
             &root,
             &tid,
             "用户已手动停止主会话，自动代理已暂停。",
@@ -1922,12 +1922,12 @@ fn spawn_supervised_task(
         let root_for_role = state.workspace.root().to_path_buf();
         let tid_for_role = task_id.clone();
         let max_rounds = tokio::task::spawn_blocking(move || {
-            if crate::server::builtin_plugins::blueprint::observer::is_observer_session(
+            if crate::server::builtin_plugins::observer::is_observer_session(
                 &root_for_role,
                 "main",
                 &tid_for_role,
             ) {
-                crate::server::builtin_plugins::blueprint::observer::OBSERVER_MAX_ROUNDS
+                crate::server::builtin_plugins::observer::OBSERVER_MAX_ROUNDS
             } else {
                 crate::runtime::single_agent::NO_ROUND_LIMIT
             }
@@ -2005,7 +2005,7 @@ fn spawn_supervised_task(
                 state.clone(),
                 task_id.clone(),
             );
-            crate::server::builtin_plugins::blueprint::observer_daemon::on_task_turn_finished(
+            crate::server::builtin_plugins::observer::daemon::on_task_turn_finished(
                 state.clone(),
                 task_id.clone(),
             );

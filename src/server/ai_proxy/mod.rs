@@ -9,12 +9,13 @@ mod settings_api;
 #[allow(unused_imports)]
 pub(crate) use config::{
     AiProxyConfig, HermitCrabTeacherRoute, apply_agent_config, catalog_view, config_dir,
-    config_path, current_hermitcrab_teacher_route, default_blueprint_archivist_mode,
-    default_hermitcrab_teacher_mode, effective_blueprint_archivist_mode,
-    effective_hermitcrab_teacher_mode, import_dsh_config, ModelReferenceUpdate,
+    config_path, default_blueprint_archivist_mode, default_hermitcrab_teacher_mode,
+    effective_blueprint_archivist_mode, effective_hermitcrab_teacher_mode, ModelReferenceUpdate,
     list_provider_pricing, load_config, plugin_catalog_view, restricted_config,
     scoped_catalog_view, secret_files, update_provider_pricing, web_search_credentials,
 };
+#[cfg(feature = "experimental-smart-search")]
+pub(crate) use config::current_hermitcrab_teacher_route;
 pub(super) use config::{agent_api, default_api_type};
 #[allow(unused_imports)]
 pub(crate) use plugin_routes::{poll_studio_actions, push_studio_action};
@@ -567,19 +568,21 @@ impl AgentServices {
             self.proxy.config_path.clone(),
         );
         #[allow(unused_mut)]
-        let mut app = if addr.ip().is_loopback() {
-            app.merge(crate::server::builtin_plugins::ssh::routes::router())
+        let mut app = app
+            .merge(crate::server::builtin_plugins::blueprint::routes::router(
+                agent_state.clone(),
+            ))
+            .merge(crate::server::builtin_plugins::observer::routes::router(
+                agent_state.clone(),
+            ));
+        if addr.ip().is_loopback() {
+            app = app
+                .merge(crate::server::builtin_plugins::ssh::routes::router())
                 .merge(crate::server::builtin_plugins::nes::routes::router())
                 .merge(crate::server::builtin_plugins::soulsmod::routes::router())
-                .merge(crate::server::builtin_plugins::blueprint::routes::router())
-                .merge(crate::server::builtin_plugins::blueprint::routes::observer_router(
-                    agent_state.clone(),
-                ))
                 .merge(direct_studio_routes(direct_studio_state))
-                .merge(import_routes)
-        } else {
-            app
-        };
+                .merge(import_routes);
+        }
         #[cfg(feature = "builtin-medical")]
         if addr.ip().is_loopback() {
             app = app.merge(crate::server::builtin_plugins::medical::routes::router());

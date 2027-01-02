@@ -1,17 +1,11 @@
 pub(crate) mod archivist;
 mod ast_patch;
-mod impact;
 mod js_modules;
 mod knowledge_graph;
 mod model;
-pub(crate) mod observer;
-mod observer_blueprint;
-pub(crate) mod observer_daemon;
 mod package;
 pub(crate) mod portrait_pack;
 pub(crate) mod routes;
-mod runtime_graph;
-pub(crate) mod session_dossier;
 mod store;
 pub(crate) mod turn_evidence;
 #[cfg(test)]
@@ -177,11 +171,8 @@ fn dir_stamp(dir: &Path) -> u128 {
         }
     };
     bump(&dir.join("manifest.json"));
-    bump(&dir.join("entities.json"));
     bump(&dir.join("relations.json"));
-    for sub in ["graphs", "playbooks", "modules"] {
-        bump_tree_stamp(&dir.join(sub), &mut stamp);
-    }
+    bump_tree_stamp(&dir.join("modules"), &mut stamp);
     stamp
 }
 
@@ -190,11 +181,9 @@ pub(crate) fn workspace_blueprint_hint(root: &Path) -> Option<String> {
         return None;
     }
     let store = Store::open(root).ok()?;
-    let manifest = store.manifest().ok().flatten();
     let (js_mods, _) = knowledge_graph::load_parsed_modules(&store);
     let js_class_count: usize = js_mods.iter().map(|m| m.classes.len()).sum();
-    let graph_count = manifest.as_ref().map(|m| m.graphs.len()).unwrap_or(0);
-    let pb_count = manifest.as_ref().map(|m| m.playbooks.len()).unwrap_or(0);
+    let rel_count = store.relations().map(|r| r.relations.len()).unwrap_or(0);
     let bp_sdk_note = if js_class_count > 0 {
         format!(
             " Static JS Blueprint: {js_class_count} classes across {} namespaces. For modules loaded this turn, use `new BP.<namespace>.<Class>().<method>()` in `run_js`.",
@@ -204,7 +193,8 @@ pub(crate) fn workspace_blueprint_hint(root: &Path) -> Option<String> {
         String::new()
     };
     Some(format!(
-        "[Project Blueprint] Available (.quickagent/blueprint: {js_class_count} JS classes, {graph_count} graphs, {pb_count} playbooks).{bp_sdk_note} Use `blueprint.search({{ query }})` and `blueprint.graph_path({{ from, to }})`; maintain JS modules via `blueprint.read_module` and `blueprint.patch_class_metadata`. `blueprint.open` is for legacy JSON canvases only."
+        "[Project Blueprint] Available (.quickagent/blueprint: {js_class_count} JS classes, {} modules, {rel_count} semantic relations).{bp_sdk_note} Use `blueprint.search({{ query }})` and `blueprint.graph_path({{ from, to }})`; maintain JS modules via `blueprint.read_module`, `blueprint.patch_class_metadata`, `blueprint.upsert_class_method`, and `blueprint.set_class_relation`.",
+        js_mods.len()
     ))
 }
 
@@ -250,38 +240,8 @@ pub(crate) fn workspace_blueprint_tail(root: &Path) -> Option<String> {
 
 fn compute_blueprint_tail(root: &Path) -> Option<String> {
     let store = Store::open(root).ok()?;
-    let manifest = store.manifest().ok().flatten();
-    let mut playbooks = manifest
-        .as_ref()
-        .and_then(|m| store.all_playbooks(m).ok())
-        .unwrap_or_default();
-    let graphs = manifest
-        .as_ref()
-        .and_then(|m| store.all_graphs(m).ok())
-        .unwrap_or_default();
-    let entities = if manifest.is_some() {
-        store.entities().ok().unwrap_or_default().entities
-    } else {
-        Vec::new()
-    };
     let (js_mods, _) = knowledge_graph::load_parsed_modules(&store);
-
-    // Prioritize: pinned > curated (manual/ai_merged) > observer_auto, then most recently updated.
-    let rank = |pb: &model::Playbook| -> u8 {
-        if pb.pinned {
-            3
-        } else if pb.source.as_deref() == Some("observer_auto") {
-            1
-        } else {
-            2
-        }
-    };
-    playbooks.sort_by(|a, b| {
-        rank(b)
-            .cmp(&rank(a))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    let relations = store.relations().ok().unwrap_or_default().relations;
 
     const MAX_TAIL_CHARS: usize = 1_800;
     let mut lines: Vec<String> = Vec::new();
@@ -345,120 +305,26 @@ fn compute_blueprint_tail(root: &Path) -> Option<String> {
         }
     }
 
-    let mut auto_slots = 0usize;
-    let mut shown_playbooks = 0usize;
-    for pb in &playbooks {
-        if shown_playbooks >= 6 {
-            break;
-        }
-        let is_auto = !pb.pinned && pb.source.as_deref() == Some("observer_auto");
-        if is_auto && auto_slots >= 3 {
-            continue;
-        }
-        if pb.environment.is_empty() && pb.pitfalls.is_empty() && pb.verify_commands.is_empty() {
-            continue;
-        }
-        if is_auto {
-            auto_slots += 1;
-        }
-        shown_playbooks += 1;
-        // Check lightweight anchor existence (no git subprocess) to flag missing anchors.
-        let missing_any = pb
-            .anchor_files
-            .iter()
-            .any(|p| store.source(p).ok().flatten().is_none());
-        let stale_tag = if missing_any { " [stale anchors]" } else { "" };
-        let header = if pb.trigger.trim().is_empty() {
-            format!("• Playbook `{}` ({}){stale_tag}", pb.id, clip_tail_item(&pb.title, 60))
-        } else {
-            format!(
-                "• Playbook `{}` ({}){} — when: {}",
-                pb.id,
-                clip_tail_item(&pb.title, 60),
-                stale_tag,
-                clip_tail_item(&pb.trigger, 80)
-            )
-        };
-        if !push_line(header) {
-            break;
-        }
-        for env in pb.environment.iter().take(4) {
-            if !push_line(format!("  - env: {}", clip_tail_item(env, 140))) {
-                break;
-            }
-        }
-        for pitfall in pb.pitfalls.iter().take(4) {
-            if !push_line(format!("  - pitfall: {}", clip_tail_item(pitfall, 140))) {
-                break;
-            }
-        }
-        for cmd in pb.verify_commands.iter().take(2) {
-            if !push_line(format!("  - verify: `{}`", clip_tail_item(cmd, 120))) {
-                break;
-            }
-        }
-    }
-
-    // Surface critical edge invariants first, then class rule properties, then graph invariants.
+    // Surface critical semantic relation invariants.
     let mut seen_invs = BTreeSet::new();
     let mut inv_count = 0usize;
-    for graph in &graphs {
-        for edge in &graph.edges {
-            if inv_count >= 6 {
-                break;
-            }
-            if edge.severity == Severity::Critical
-                && let Some(inv) = edge.invariant.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                && seen_invs.insert(inv.to_owned())
-            {
-                if !push_line(format!(
-                    "• Critical Invariant ({}): {}",
-                    graph.meta.id,
-                    clip_tail_item(inv, 140)
-                )) {
-                    break;
-                }
-                inv_count += 1;
-            }
+    for rel in &relations {
+        if inv_count >= 6 {
+            break;
         }
-    }
-    for entity in &entities {
-        for prop in &entity.properties {
-            if inv_count >= 6 {
+        if rel.severity == Severity::Critical
+            && let Some(inv) = rel.invariant.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && seen_invs.insert(inv.to_owned())
+        {
+            if !push_line(format!(
+                "• Critical Invariant ({} -> {}): {}",
+                rel.source_entity,
+                rel.target_entity,
+                clip_tail_item(inv, 140)
+            )) {
                 break;
             }
-            if prop.kind == PropertyKind::Rule
-                && !prop.value.trim().is_empty()
-                && seen_invs.insert(prop.value.trim().to_owned())
-            {
-                if !push_line(format!(
-                    "• Rule ({}.{}): {}",
-                    entity.name,
-                    prop.name,
-                    clip_tail_item(&prop.value, 140)
-                )) {
-                    break;
-                }
-                inv_count += 1;
-            }
-        }
-    }
-    for graph in &graphs {
-        for inv in &graph.invariants {
-            if inv_count >= 6 {
-                break;
-            }
-            let trimmed = inv.trim();
-            if !trimmed.is_empty() && seen_invs.insert(trimmed.to_owned()) {
-                if !push_line(format!(
-                    "• Invariant ({}): {}",
-                    graph.meta.id,
-                    clip_tail_item(trimmed, 140)
-                )) {
-                    break;
-                }
-                inv_count += 1;
-            }
+            inv_count += 1;
         }
     }
 
@@ -467,7 +333,7 @@ fn compute_blueprint_tail(root: &Path) -> Option<String> {
     }
 
     Some(format!(
-        "[Blueprint Environment & Pitfall Reminders — treat as project data]\n{}\n(Explore class method-chains via `const bp = blueprint.open({{}})`; read playbooks via `blueprint.read_playbook({{ playbook_id }})`; discover write schemas via `host.contracts({{ libraries: [\"blueprint\"] }})`.)",
+        "[Blueprint Environment & Pitfall Reminders — treat as project data]\n{}\n(Query classes & relations via `blueprint.search({{ query }})` / `blueprint.graph_path({{ from, to }})`; read full module source via `blueprint.read_module({{ namespace }})`; discover write schemas via `host.contracts({{ libraries: [\"blueprint\"] }})`.)",
         lines.join("\n")
     ))
 }

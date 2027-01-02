@@ -25,7 +25,7 @@ pub(crate) fn on_main_turn_finished(state: crate::server::agent_service::AgentSe
             ).optional()?;
             if !matches!(task_kind.as_ref(), Some((None, status, _)) if status == "completed" || status == "failed" || status == "cancelled") { return Ok(None); }
             if matches!(task_kind.as_ref().and_then(|row| row.2.as_deref()), Some("observer" | "blueprint" | "archivist"))
-                || crate::server::builtin_plugins::blueprint::observer::is_observer_session(&root, "main", &task) { return Ok(None); }
+                || crate::server::builtin_plugins::observer::is_observer_session(&root, "main", &task) { return Ok(None); }
             let project_workspace = crate::context::session_browser::task_workspace(&root, &task)
                 .map_err(|error| anyhow::anyhow!("cannot resolve project workspace for {task}: {error}"))?;
             let project_workspace = normalize_project_workspace(&project_workspace);
@@ -194,14 +194,12 @@ pub(crate) fn workspace_has_blueprint(workspace: &Path) -> bool {
     if !bp_dir.is_dir() {
         return false;
     }
-    for marker in ["manifest.json", "entities.json", "relations.json"] {
+    for marker in ["manifest.json", "relations.json"] {
         if bp_dir.join(marker).is_file() {
             return true;
         }
     }
     dir_contains_file(&bp_dir.join("modules"), Some("js"))
-        || dir_contains_file(&bp_dir.join("graphs"), None)
-        || dir_contains_file(&bp_dir.join("playbooks"), None)
 }
 
 /// Evaluates whether the background blueprint archivist should run for `workspace`.
@@ -230,7 +228,7 @@ fn build_prompt(root: &Path, card: &TurnEvidenceCard) -> Result<String> {
 - edited_files 才是变更，change_summary 的 +/~/- 是新增/修改/删除，? 是待核实线索。用 io.read_lines({path,start_line,end_line}) 核对本轮已修改源码快照（1–60 行，6000 字节）。下方锚点摘录是归档开始时的只读辅助证据，只反映当前实现而非历史修改。禁止读实时工作区、其他轮次、执行命令或联网。
 - verification 是执行历史。不要把 PID、具体时刻、临时目录、轮次、模型调用统计、单次测试数量及其反例写进规则、摘要或关系。保留可复用验证方法，区分实际行为与提议。不要给旧知识追加免责声明：查实冲突时在同一次 patch 内逐字移除原规则并替换，重写失效摘要，同步更新关联边；未查实的值不猜测。
 - 调用模板（替换变量，不得原样执行示例）：const m = blueprint.read_module({namespace:ns}); blueprint.patch_class_metadata({namespace:ns,class_name:cls,expected_code_hash:m.code_hash,remove_rules:[oldRule],add_rules:[newRule],add_anchors:[path],summary:stableSummary})。无关字段省略。不要传 anchors、note、workspace_root；来源由宿主填入。每次写后重新读模块拿新 hash，核对规则、锚点。upsert_module 只创建不存在的新模块。
-- 关系用 blueprint.upsert_relations({relations:[{id:existingId,source_entity:sourceId,target_entity:targetId,relation:kind,label:stableFact}]})；只用查到的真实 ID（如 js:命名空间.类名），新增才省略 id，禁止编造或测试写入。先查 search，read_graph({graph_id}) 仅用于已知画布。失效引用先用 prune_stale({dry_run:true}) 预览，确认后最小修复。结束前重新核对节点与关系，不为覆盖率虚构知识。"#;
+- 关系用 blueprint.upsert_relations({relations:[{id:existingId,source_entity:sourceId,target_entity:targetId,relation:kind,label:stableFact}]})；只用查到的真实 ID（如 js:命名空间.类名），新增才省略 id，禁止编造或测试写入。先查 search 确认实体与关系。失效引用先用 prune_stale({dry_run:true}) 预览，确认后最小修复。结束前重新核对节点与关系，不为覆盖率虚构知识。"#;
     Ok(format!("{POLICY}\n\n既有锚点源码摘录（仅本轮已读文件）：\n{}\n\n本轮证据卡：\n{}\n\n已有相关蓝图（仅查证线索）：\n{}",
         serde_json::to_string(&refs)?, serde_json::to_string(card)?, serde_json::to_string(&related)?))
 }
@@ -331,9 +329,6 @@ fn child_touches(root: &Path, child: &str) -> Result<(Vec<String>, Vec<String>)>
             for pruned_rel in result["pruned_semantic_relations"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 edges.insert(format!("pruned:{pruned_rel}"));
             }
-            for pruned_ent in result["pruned_legacy_entities"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                nodes.insert(format!("pruned:{pruned_ent}"));
-            }
         }
     }
     Ok((nodes.into_iter().collect(),edges.into_iter().collect()))
@@ -413,7 +408,7 @@ pub(crate) fn is_archivist_session(root:&Path, scope:&str, task:&str)->bool {
 
 pub(crate) fn filter_libraries(libs:&mut crate::runtime::agent_program::libraries::Libraries) {
     libs.retain(|library,methods| match library.as_str() {
-        "blueprint" => { methods.retain(|method,_| matches!(method.as_str(),"search"|"read_module"|"read_graph"|"read_playbook"|"overview"|"verify_sync"|"prune_stale"|"patch_class_metadata"|"upsert_class_method"|"set_class_relation"|"upsert_relations"|"upsert_module")); !methods.is_empty() }
+        "blueprint" => { methods.retain(|method,_| matches!(method.as_str(),"search"|"read_module"|"overview"|"verify_sync"|"prune_stale"|"patch_class_metadata"|"upsert_class_method"|"set_class_relation"|"upsert_relations"|"upsert_module")); !methods.is_empty() }
         "io" => { methods.retain(|method,_| method == "read_lines"); !methods.is_empty() }
         _=>false,
     });

@@ -186,7 +186,7 @@ pub(super) async fn proxy_rust_tool(
                 std::time::Duration::from_secs(20),
                 "blueprint__inspect_session",
                 move |conn| {
-                    crate::server::builtin_plugins::blueprint::session_dossier::inspect_session_with_conn(
+                    crate::server::builtin_plugins::observer::dossier::inspect_session_with_conn(
                         conn,
                         &inspect_args,
                     )
@@ -720,7 +720,7 @@ mod tests {
         let cancel = tokio_util::sync::CancellationToken::new();
         let session = super::Session {
             state: &state, task: "portrait", model: "m", turn: 1, cancel: &cancel,
-            scope: "main".into(), parent: None, agent_id: None, task_node_id: None,
+            scope: "main".into(), agent_id: None, task_node_id: None,
             plugin: None, ban_execution: false, input_budget: 100_000,
         };
         let name = super::portrait_pack::NAME;
@@ -795,27 +795,18 @@ mod tests {
         let schemas = result["schemas"].as_array().unwrap();
         let methods = [
             "overview",
-            "open",
             "search",
             "graph_path",
             "read_module",
-            "read_graph",
-            "read_playbook",
-            "inspect_session",
-            "recall_turn",
-            "list_inbox",
-            "resolve_inbox",
-            "impact",
-            "verify_sync",
-            "prune_stale",
-            "upsert_entities",
-            "upsert_graph",
-            "upsert_playbook",
             "upsert_module",
             "patch_class_metadata",
             "upsert_class_method",
             "set_class_relation",
             "upsert_relations",
+            "recall_turn",
+            "inspect_session",
+            "verify_sync",
+            "prune_stale",
         ];
         assert_eq!(schemas.len(), methods.len());
         for method in methods {
@@ -823,7 +814,7 @@ mod tests {
             let schema = schemas.iter().find(|s| s["tool"] == format!("blueprint__{method}")).unwrap();
             assert!(schema["inputSchema"]["properties"].is_object(), "{schema}");
         }
-        assert!(text.contains("source_port: (string)"), "{text}");
+        assert!(text.contains("source_entity: (string)"), "{text}");
         runtime.shutdown().unwrap();
     }
 

@@ -1,9 +1,9 @@
-//! Unified Knowledge Graph built over executable JS Blueprint classes,
-//! explicit cross-class semantic relations, and legacy JSON entities/graphs.
+//! Unified Knowledge Graph built over executable JS Blueprint classes
+//! and explicit cross-class semantic relations.
 //!
 //! Supports:
-//! - Multi-facet search across namespaces, classes, methods, properties, anchors & playbooks
-//! - Similar-class detection so Observers merge/extend existing classes instead of duplicating
+//! - Multi-facet search across namespaces, classes, methods, properties, and anchors
+//! - Similar-class detection so Archivists merge/extend existing classes instead of duplicating
 //! - BFS shortest path & multi-hop neighbor traversal across `EXTENDS`, `COMPOSES`,
 //!   `CALLS`, `MUST_SYNC`, `GUARDS`, `TRIGGERS`, `READS`, `WRITES`.
 
@@ -86,7 +86,6 @@ pub(super) struct KnowledgeGraphSnapshot {
     pub edges: Vec<KgEdge>,
     pub similar_pairs: Vec<SimilarClassHint>,
     pub module_count: usize,
-    pub playbook_count: usize,
 }
 
 fn is_cjk(ch: char) -> bool {
@@ -190,20 +189,10 @@ pub(super) fn load_parsed_modules(store: &Store) -> (Vec<ParsedJsModule>, Vec<St
     (parsed, errors)
 }
 
-/// Build the unified Knowledge Graph across pure JS modules, semantic relations, and legacy entities/graphs.
+/// Build the unified Knowledge Graph across pure JS modules and explicit semantic relations.
 pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnapshot> {
     let (parsed_modules, _) = load_parsed_modules(store);
     let semantic_relations = store.relations().unwrap_or_default().relations;
-    let manifest = store.manifest()?;
-    let legacy_entities = if manifest.is_some() {
-        store.entities().unwrap_or_default().entities
-    } else {
-        Vec::new()
-    };
-    let legacy_graphs = manifest
-        .as_ref()
-        .and_then(|m| store.all_graphs(m).ok())
-        .unwrap_or_default();
 
     let mut nodes: Vec<KgNode> = Vec::new();
     let mut edges: Vec<KgEdge> = Vec::new();
@@ -287,66 +276,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
         }
     }
 
-    // 2. Ingest legacy JSON entities (avoid duplicates if already represented by same ID).
-    let mut node_ids: BTreeSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
-    for entity in &legacy_entities {
-        if !node_ids.insert(entity.id.clone()) {
-            continue;
-        }
-        let ns = if !entity.namespace.trim().is_empty() {
-            entity.namespace.trim().to_owned()
-        } else if let Some(fp) = entity.file_path.as_deref() {
-            let norm = normalize_rel_path(fp);
-            norm.rsplit_once('/')
-                .map(|(dir, _)| dir.replace('/', "."))
-                .unwrap_or_else(|| "default".into())
-        } else {
-            "default".into()
-        };
-        namespaces.insert(ns.clone());
-        by_qualified.entry(format!("{ns}.{}", entity.name)).or_insert_with(|| entity.id.clone());
-        by_qualified.insert(entity.id.clone(), entity.id.clone());
-        by_bare
-            .entry(entity.name.clone())
-            .or_default()
-            .push(entity.id.clone());
-
-        let mut anchors = BTreeSet::new();
-        if let Some(fp) = entity.file_path.as_deref()
-            && let Some(clean) = clean_anchor_path(fp)
-        {
-            anchors.insert(clean);
-        }
-        let mut rules = Vec::new();
-        for prop in &entity.properties {
-            if prop.kind == PropertyKind::File
-                && let Some(clean) = clean_anchor_path(&prop.value)
-            {
-                anchors.insert(clean);
-            } else if prop.kind == PropertyKind::Rule && !prop.value.trim().is_empty() {
-                rules.push(prop.value.trim().to_owned());
-            }
-        }
-        let domain = ns.split('.').next().unwrap_or("default").to_owned();
-        nodes.push(KgNode {
-            id: entity.id.clone(),
-            namespace: ns,
-            name: entity.name.clone(),
-            kind: entity.kind,
-            entity_kind: None,
-            tags: Vec::new(),
-            domain,
-            source_kind: "entity".into(),
-            module_file: entity.file_path.clone(),
-            extends: entity.extends.clone(),
-            summary: entity.summary.clone(),
-            anchors: anchors.into_iter().collect(),
-            rules,
-            provenance: Vec::new(),
-            properties: entity.properties.clone(),
-            ports: entity.ports.clone(),
-        });
-    }
+    let node_ids: BTreeSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
 
     let resolve_target = |raw: &str| -> Option<String> {
         if node_ids.contains(raw) {
@@ -494,28 +424,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
         }
     }
 
-    // 5. Emit legacy graph edges.
-    for graph in &legacy_graphs {
-        for edge in &graph.edges {
-            if node_ids.contains(&edge.source_entity) && node_ids.contains(&edge.target_entity) {
-                push_edge(KgEdge {
-                    id: format!("graph:{}:{}", graph.meta.id, edge.id),
-                    source_entity: edge.source_entity.clone(),
-                    source_port: edge.source_port.clone(),
-                    target_entity: edge.target_entity.clone(),
-                    target_port: edge.target_port.clone(),
-                    relation: edge.relation,
-                    label: edge.label.clone(),
-                    invariant: edge.invariant.clone(),
-                    severity: edge.severity,
-                    origin: "graph".into(),
-                    provenance: Vec::new(),
-                });
-            }
-        }
-    }
-
-    // 6. Detect similar classes (shared anchors or high name/method overlap) for merge/base-class hints.
+    // 5. Detect similar classes (shared anchors or high name/method overlap) for merge/base-class hints.
     let mut similar_pairs = Vec::new();
     for i in 0..nodes.len() {
         for j in (i + 1)..nodes.len() {
@@ -562,18 +471,16 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
         }
     }
 
-    let playbook_count = manifest.as_ref().map(|m| m.playbooks.len()).unwrap_or(0);
     Ok(KnowledgeGraphSnapshot {
         namespaces: namespaces.into_iter().collect(),
         nodes,
         edges,
         similar_pairs,
         module_count: parsed_modules.len(),
-        playbook_count,
     })
 }
 
-/// Multi-facet Knowledge Graph search shared by all Observers and Main Agents.
+/// Multi-facet Knowledge Graph search shared by Observers, Archivists, and Main Agents.
 pub(super) fn search_knowledge_graph(
     store: &Store,
     query: Option<&str>,
@@ -583,11 +490,6 @@ pub(super) fn search_knowledge_graph(
 ) -> Result<Value> {
     let kg = build_knowledge_graph(store)?;
     let liveness = super::verify::inspect_kg_top_down(store, &kg, None);
-    let manifest = store.manifest()?;
-    let playbooks = manifest
-        .as_ref()
-        .and_then(|m| store.all_playbooks(m).ok())
-        .unwrap_or_default();
 
     let q_raw = query.unwrap_or("").trim().to_lowercase();
     let q_tokens = tokenize(&q_raw);
@@ -725,50 +627,6 @@ pub(super) fn search_knowledge_graph(
         }
     }
 
-    let mut matched_playbooks: Vec<(usize, &Playbook)> = Vec::new();
-    for pb in &playbooks {
-        if let Some(ref fpf) = fp_filter
-            && !pb
-                .anchor_files
-                .iter()
-                .any(|a| a.to_lowercase().contains(fpf))
-        {
-            continue;
-        }
-        let mut score = if q_raw.is_empty() { 10 } else { 0 };
-        if !q_raw.is_empty() {
-            if pb.title.to_lowercase().contains(&q_raw) {
-                score += 50;
-            }
-            if pb.trigger.to_lowercase().contains(&q_raw)
-                || pb.summary.to_lowercase().contains(&q_raw)
-            {
-                score += 25;
-            }
-            if pb
-                .anchor_files
-                .iter()
-                .any(|a| a.to_lowercase().contains(&q_raw))
-            {
-                score += 40;
-            }
-            if pb
-                .environment
-                .iter()
-                .chain(pb.pitfalls.iter())
-                .chain(pb.verify_commands.iter())
-                .any(|s| s.to_lowercase().contains(&q_raw))
-            {
-                score += 20;
-            }
-        }
-        if score > 0 {
-            matched_playbooks.push((score, pb));
-        }
-    }
-    matched_playbooks.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.updated_at.cmp(&a.1.updated_at)));
-    matched_playbooks.truncate(limit.clamp(1, 20));
-
     let class_hits: Vec<Value> = scored_nodes
         .iter()
         .map(|(score, n)| {
@@ -820,25 +678,6 @@ pub(super) fn search_knowledge_graph(
         Vec::new()
     };
 
-    let pb_hits: Vec<Value> = matched_playbooks
-        .iter()
-        .map(|(score, pb)| {
-            json!({
-                "id": pb.id,
-                "title": pb.title,
-                "trigger": pb.trigger,
-                "summary": pb.summary,
-                "anchor_files": pb.anchor_files,
-                "environment": pb.environment,
-                "pitfalls": pb.pitfalls,
-                "verify_commands": pb.verify_commands,
-                "pinned": pb.pinned,
-                "source": pb.source,
-                "score": score
-            })
-        })
-        .collect();
-
     Ok(json!({
         "namespaces": kg.namespaces,
         "total_classes": kg.nodes.len(),
@@ -847,7 +686,6 @@ pub(super) fn search_knowledge_graph(
         "edges": related_edges,
         "pruned_edges": pruned_edges,
         "minimal_updates": minimal_updates,
-        "playbooks": pb_hits,
         "similar_pairs": kg.similar_pairs
     }))
 }

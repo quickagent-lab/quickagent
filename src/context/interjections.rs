@@ -22,6 +22,7 @@ pub fn schema(conn: &Connection) -> Result<()> {
 
 /// Record an interjection for a running task; fails once the task is idle so
 /// the caller sends an ordinary message instead.
+#[cfg(test)]
 pub fn submit(root: &std::path::Path, task: &str, text: &str) -> Result<i64> {
     submit_parts(root, task, text, &[], None, None)
 }

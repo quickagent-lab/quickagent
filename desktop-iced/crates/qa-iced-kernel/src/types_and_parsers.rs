@@ -569,8 +569,6 @@ pub struct BlueprintKgResponse {
     pub modules: Vec<BlueprintModule>,
     #[serde(default)]
     pub module_errors: Vec<String>,
-    #[serde(default)]
-    pub primary_graph_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -597,8 +595,6 @@ pub struct KgGraph {
     pub similar_pairs: Vec<SimilarClassHint>,
     #[serde(default)]
     pub module_count: usize,
-    #[serde(default)]
-    pub playbook_count: usize,
 }
 
 #[allow(dead_code)]
@@ -799,7 +795,6 @@ pub fn parse_blueprint_module(raw: &Value) -> BlueprintModule {
 pub fn parse_blueprint_kg_response(
     raw: &Value,
     persisted_coords: &std::collections::HashMap<String, (f32, f32)>,
-    primary_graph_id: Option<String>,
 ) -> BlueprintKgResponse {
     let kg_val = &raw["kg"];
     let str_vec = |v: &Value| -> Vec<String> {
@@ -949,7 +944,6 @@ pub fn parse_blueprint_kg_response(
         .as_u64()
         .map(|v| v as usize)
         .unwrap_or(modules.len());
-    let playbook_count = kg_val["playbook_count"].as_u64().unwrap_or(0) as usize;
 
     BlueprintKgResponse {
         kg: KgGraph {
@@ -958,11 +952,9 @@ pub fn parse_blueprint_kg_response(
             edges,
             similar_pairs,
             module_count,
-            playbook_count,
         },
         modules,
         module_errors,
-        primary_graph_id,
     }
 }
 

@@ -90,7 +90,6 @@ async fn desktop_write_requires_a_fresh_human_decision_in_ask_and_auto_review() 
             cancel: &cancel,
             ban_execution: false,
             scope: "main".into(),
-            parent: None,
             input_budget: 100_000,
         };
         let raw = super::super::business_tool(

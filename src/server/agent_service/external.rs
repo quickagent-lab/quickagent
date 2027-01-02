@@ -511,7 +511,7 @@ pub async fn create_external_session(
         )?;
         tx.commit()?;
         let goal_state = if let Some(goal) = goal_text {
-            let link = crate::server::builtin_plugins::blueprint::observer_daemon::apply_goal_action(
+            let link = crate::server::builtin_plugins::observer::daemon::apply_goal_action(
                 &insert_root,
                 &insert_id,
                 "start",
@@ -804,7 +804,7 @@ pub async fn external_run_js(
                     state.clone(),
                     task_id.clone(),
                 );
-                crate::server::builtin_plugins::blueprint::observer_daemon::on_task_turn_finished(
+                crate::server::builtin_plugins::observer::daemon::on_task_turn_finished(
                     state.clone(),
                     task_id.clone(),
                 );
@@ -899,7 +899,7 @@ pub async fn external_finish_turn(
             );
         }
         if input.trigger_observer {
-            crate::server::builtin_plugins::blueprint::observer_daemon::on_task_turn_finished(
+            crate::server::builtin_plugins::observer::daemon::on_task_turn_finished(
                 state.clone(),
                 task_id.clone(),
             );
@@ -966,7 +966,7 @@ fn read_inbox_snapshot(
     let mut conn = open_db(root)?;
     ensure_inbox_schema(&conn)?;
     crate::context::interjections::schema(&conn)?;
-    let _ = crate::server::builtin_plugins::blueprint::observer_daemon::ensure_schema(&conn);
+    let _ = crate::server::builtin_plugins::observer::daemon::ensure_schema(&conn);
 
     let row: Option<(String, Option<String>)> = conn
         .query_row(
@@ -1038,7 +1038,7 @@ fn read_inbox_snapshot(
     };
     tx.commit()?;
 
-    let link = crate::server::builtin_plugins::blueprint::observer_daemon::load_link(root, task_id)
+    let link = crate::server::builtin_plugins::observer::daemon::load_link(root, task_id)
         .unwrap_or_default();
     let (observer_status, observer_latest_reply, observer_latest_seq) =
         if let Some(obs_id) = link.observer_task_id.as_deref() {
@@ -1071,7 +1071,7 @@ fn read_inbox_snapshot(
     let post_turn_pending = link
         .observer_task_id
         .as_deref()
-        .is_some_and(crate::server::builtin_plugins::blueprint::observer_daemon::is_observer_post_turn_pending);
+        .is_some_and(crate::server::builtin_plugins::observer::daemon::is_observer_post_turn_pending);
     let observer_settled = !post_turn_pending
         && match observer_status.as_deref() {
             Some("running") => false,
@@ -1456,7 +1456,7 @@ mod tests {
         assert!(!snap_before.has_new_observer_update);
 
         // Once post-turn sync completes, `last_applied_seq` advances to 10 and snapshot wakes cleanly.
-        crate::server::builtin_plugins::blueprint::observer_daemon::handle_observer_turn_finished_sync(
+        crate::server::builtin_plugins::observer::daemon::handle_observer_turn_finished_sync(
             dir.path(),
             obs_id,
             &task_id,

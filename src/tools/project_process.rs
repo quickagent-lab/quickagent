@@ -1043,10 +1043,8 @@ async fn effective_npm_script_shell(
     npm: &Path,
     dir: &Path,
     cancel: &tokio_util::sync::CancellationToken,
-    root: &Path,
-    boundary: crate::tools::process_sandbox::ExecutionBoundary,
 ) -> Result<Option<String>> {
-    let mut command = crate::tools::process_sandbox::command(external_runtime_path(node)?, root, dir, boundary)?;
+    let mut command = crate::tools::process_sandbox::command(external_runtime_path(node)?, dir);
     command
         .arg(external_runtime_path(npm)?)
         .args(["config", "get", "script-shell"])

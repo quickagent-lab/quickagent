@@ -35,7 +35,7 @@ use super::*;
     #[test]
     fn web_search_credentials_are_explicit_independent_and_preserved_by_other_settings_edits() {
         let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
-        let path = root.join("profiles/web/cordis.patch.yml");
+        let path = root.join("providers.yml");
         write_yaml_atomic(&path,&json!([
             {"id":"llm-pi-ai","config":{"providers":{
                 "main":{"baseURL":"https://main.example/v1","api":"openai-completions","apiKeyEnv":"MAIN_KEY","models":[{"id":"main-model"}]},
@@ -83,40 +83,9 @@ use super::*;
     }
 
     #[test]
-    fn a_dsh_configuration_is_copied_once_and_left_untouched() {
-        let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
-        let home = root.join("dsh");
-        let target = root.join("grow");
-        std::fs::create_dir_all(home.join("profiles/web")).unwrap();
-        std::fs::write(home.join("profiles/web/cordis.patch.yml"), "- id: llm-pi-ai\n").unwrap();
-        std::fs::write(home.join("profiles/web/agent-generation.yml"), "bash_path: /bin/bash\n").unwrap();
-        std::fs::write(home.join("profiles/web/skill-packages.json"), "[]").unwrap();
-        std::fs::write(home.join(".credentials.yaml"), "version: 1\n").unwrap();
-        std::fs::write(home.join("settings.yaml"), "dsh only").unwrap();
-        assert_eq!(import_dsh_config_from(&target, &home).unwrap(), Some(home.clone()));
-        for (name, content) in [("providers.yml", "- id: llm-pi-ai\n"), ("agent-generation.yml", "bash_path: /bin/bash\n"), ("skill-packages.json", "[]"), ("credentials.yaml", "version: 1\n")] {
-            assert_eq!(std::fs::read_to_string(target.join(name)).unwrap(), content, "{name}");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                assert_eq!(std::fs::metadata(target.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
-            }
-        }
-        assert!(!target.join("settings.yaml").exists() && !target.join(".env").exists());
-        assert!(std::fs::read_dir(&target).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
-        std::fs::write(target.join("providers.yml"), "- id: changed\n").unwrap();
-        std::fs::write(home.join("profiles/web/cordis.patch.yml"), "- id: newer dsh\n").unwrap();
-        assert_eq!(import_dsh_config_from(&target, &home).unwrap(), None, "imported only once");
-        assert_eq!(std::fs::read_to_string(target.join("providers.yml")).unwrap(), "- id: changed\n");
-        assert_eq!(std::fs::read_to_string(home.join(".credentials.yaml")).unwrap(), "version: 1\n", "DSH files stay as they were");
-        assert_eq!(import_dsh_config_from(&root.join("empty"), &root.join("no-dsh")).unwrap(), None);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn retired_role_settings_are_not_executed_or_exposed_and_saved_files_survive() {
         let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
-        let path = root.join("profiles/web/cordis.patch.yml");
+        let path = root.join("providers.yml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_yaml_atomic(&path,&json!([
             {"id":"llm-pi-ai","config":{"providers":{"test":{"baseURL":"http://localhost:1/v1","api":"openai-completions","models":[{"id":"m"}]}}}},
@@ -155,7 +124,7 @@ use super::*;
             "codex-image-config-{}",
             crate::media::visual_artifacts::new_id()
         ));
-        let path = root.join("profiles/web/cordis.patch.yml");
+        let path = root.join("providers.yml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut patch = json!([{"id":"llm-pi-ai","config":{"providers":{"test":{"baseURL":"https://first.example/v1","api":"openai-completions","models":[{"id":"m"}]}}}},
             {"id":"agent-default-model","config":{"provider":"test","model":"m"}}]);
@@ -214,7 +183,7 @@ use super::*;
     #[test]
     fn pwsh_settings_preserve_unchanged_without_probe_and_allow_clear() {
         let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
-        let path = root.join("profiles/web/cordis.patch.yml");
+        let path = root.join("providers.yml");
         let selected = root.join("not-installed/pwsh.exe");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_yaml_atomic(&path, &json!([])).unwrap();
@@ -242,7 +211,7 @@ use super::*;
     #[test]
     fn bash_settings_roundtrip_preserve_omitted_clear_and_reject_invalid() {
         let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
-        let path = root.join("profiles/web/cordis.patch.yml");
+        let path = root.join("providers.yml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_yaml_atomic(&path, &json!([])).unwrap();
         write_yaml_atomic(&credentials_path(&path), &json!({"version":1,"refs":{},"records":{}})).unwrap();
@@ -292,7 +261,7 @@ use super::*;
     #[test]
     fn dedicated_model_settings_roundtrip_preserve_omitted_and_clear_explicitly() {
         let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
-        let path = root.join("profiles/web/cordis.patch.yml");
+        let path = root.join("providers.yml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_yaml_atomic(&path,&json!([{"id":"llm-pi-ai","config":{"providers":{"test":{"baseURL":"http://localhost:1/v1","api":"openai-completions","models":[{"id":"m","maxTokens":65536}],"contextRequestOptions":{"m":{"chat_template_kwargs":{"enable_thinking":false}}}}}}},{"id":"agent-default-model","config":{"provider":"test","model":"m"}}])).unwrap();
         write_yaml_atomic(
@@ -416,7 +385,7 @@ use super::*;
     #[test]
     fn model_entry_declared_levels_reach_the_catalog_and_the_settings_view() {
         let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
-        let path = root.join("profiles/web/cordis.patch.yml");
+        let path = root.join("providers.yml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_yaml_atomic(&path, &json!([
             {"id":"llm-pi-ai","config":{"providers":{

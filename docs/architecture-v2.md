@@ -137,7 +137,7 @@ QuickAgent 将“缓存命中率”视为一等架构指标：
 | `process` | `exec_command / write_stdin / kill_session / run_program / run_project_script` | 跨平台入口权限与审批、托管进程会话、超时与进程组清理 |
 
 ### 纵深安全与可恢复性
-- **五档权限模型**（`ReadOnly / WorkspaceWrite / Ask / AutoReview / FullAccess`）：由 `ToolRegistry` 统一裁决；`ReadOnly` 拦截全部 `tracks_mutation == true` 的工具；`Ask / AutoReview` 对命令、浏览器、校验与 Git 写操作触发用户审批；
+- **三档交互权限 + 内部受限子任务角色**：桌面端暴露 `Ask / AutoReview / FullAccess` 三档交互权限，内核另保留只读观察者（`ReadOnly`）与后台蓝图归档（`WorkspaceWrite`）内部角色，由 `ToolRegistry` 统一裁决；`ReadOnly` 拦截全部 `tracks_mutation == true` 的工具；`Ask / AutoReview` 对命令、浏览器、校验与 Git 写操作触发用户审批；
 - **托管文件防冲突（`managed_files`）**：每次读/写记录内容哈希 baseline，若外部修改了文件则阻止盲覆写；删/移目录时递归清理子路径 baseline；
 - **全量变更追踪与无损撤销（`workspace_changes`）**：单文件写、跨文件 `apply_edits`、`rename_path`（双端快照）与 `delete_path(recursive: true)`（子树快照）均纳入回合变更日志，支持一键撤销；
 - **跨层接线守卫（`tool_wiring_invariants.rs`）**：测试阶段挂载真实生产 `ToolCatalogPlugin`，永久锁死“生产注册完备性 + `ReadOnly` 拦截所有变更工具 + `.d.ts` 声明完整 + 跨层策略一致”。

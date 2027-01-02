@@ -512,7 +512,6 @@ async fn run_virtual_loop(
         cancel: parent_session.cancel,
         ban_execution: parent_session.ban_execution,
         scope: format!("virtual:{}:{}", spec.fn_name, spec.action_id),
-        parent: Some(parent_session.scope.clone()),
         input_budget: target.input_budget,
     };
 
@@ -1070,7 +1069,6 @@ mod tests {
             cancel,
             ban_execution: false,
             scope: "main".to_owned(),
-            parent: None,
             input_budget,
         }
     }

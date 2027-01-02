@@ -154,13 +154,6 @@ pub(super) fn assistant_messages(root: &Path, task_id: &str) -> Vec<String> {
     .collect()
 }
 
-pub(super) fn split_stable_prefix(user_content: &str) -> &str {
-    user_content
-        .split("\n\n// === EPHEMERAL_PEEK")
-        .next()
-        .unwrap_or(user_content)
-}
-
 /// Concatenate all non-system messages (`user`, `assistant`, `tool`) in a wire request
 /// for quick content assertions in tests.
 pub(super) fn all_messages_text(body: &Value) -> String {

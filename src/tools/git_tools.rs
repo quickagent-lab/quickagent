@@ -101,7 +101,6 @@ pub fn mutation_paths(root: &Path, args: &Value) -> Result<Vec<(String, PathBuf)
 async fn git(
     workspace: &Workspace,
     argv: Vec<String>,
-    boundary: ExecutionBoundary,
     cancel: &CancellationToken,
 ) -> Result<String> {
     let name = argv.first().cloned().unwrap_or_default();
@@ -118,11 +117,10 @@ async fn git(
         .map(str::to_owned)
         .chain(argv)
         .collect::<Vec<_>>();
-    let result = crate::tools::program_execution::execute_with_boundary(
+    let result = crate::tools::program_execution::execute_cancellable(
         workspace,
         &json!({"program":"git","args":args,"timeout_seconds":45,"max_output_bytes":262144}),
         cancel,
-        boundary,
     )
     .await?;
     let err = result["stderr"]
@@ -185,7 +183,6 @@ pub async fn execute(
     let top = git(
         workspace,
         argv(&["rev-parse", "--show-toplevel"]),
-        boundary,
         cancel,
     )
     .await?;
@@ -208,7 +205,6 @@ pub async fn execute(
         let output = git(
             workspace,
             argv(&["blame", "--line-porcelain", "-L", &range, "--", &path]),
-            boundary,
             cancel,
         )
         .await?;
@@ -220,14 +216,12 @@ pub async fn execute(
     let git_dir = git(
         workspace,
         argv(&["rev-parse", "--absolute-git-dir"]),
-        boundary,
         cancel,
     )
     .await?;
     let common = git(
         workspace,
         argv(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-        boundary,
         cancel,
     )
     .await?;
@@ -251,7 +245,7 @@ pub async fn execute(
             } else {
                 &["restore", "--worktree"]
             };
-            let restored = git(workspace, with_paths(opts, &paths), boundary, cancel).await;
+            let restored = git(workspace, with_paths(opts, &paths), cancel).await;
             if staged {
                 restored.context(MetadataMayHaveChanged)?;
             } else {
@@ -286,16 +280,15 @@ pub async fn execute(
                 "finish the in-progress Git operation before committing explicit paths"
             );
             let (add, commit) = commit_commands(message, &paths);
-            git(workspace, add, boundary, cancel)
+            git(workspace, add, cancel)
                 .await
                 .context(MetadataMayHaveChanged)?;
-            git(workspace, commit, boundary, cancel)
+            git(workspace, commit, cancel)
                 .await
                 .context(MetadataMayHaveChanged)?;
             let commit = git(
                 workspace,
                 argv(&["rev-parse", "HEAD"]),
-                boundary,
                 &CancellationToken::new(),
             )
             .await
@@ -317,7 +310,6 @@ pub async fn execute(
                     "-z",
                     "HEAD",
                 ]),
-                boundary,
                 &CancellationToken::new(),
             )
             .await

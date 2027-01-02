@@ -53,11 +53,7 @@ impl EmbeddedKernel {
             std::fs::create_dir_all(&options.workspace_root)?;
             let workspace = Arc::new(Workspace::new(options.workspace_root)?);
             let config_path = options.config_path.unwrap_or_else(|| {
-                let dir = ai_proxy::config_dir();
-                if let Err(error) = ai_proxy::import_dsh_config(&dir) {
-                    tracing::warn!(%error, "could not import the DSH configuration");
-                }
-                dir.join("providers.yml")
+                ai_proxy::config_dir().join("providers.yml")
             });
             Ok::<_, anyhow::Error>((workspace, std::path::absolute(config_path)?))
         }).await??;

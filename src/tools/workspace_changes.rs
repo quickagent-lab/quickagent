@@ -1338,13 +1338,13 @@ pub async fn execute_tracked(
             .await?;
     let boundary = crate::tools::process_sandbox::ExecutionBoundary::for_mode(state.permission_mode);
     let result = if crate::tools::project_process::is_tool(&name) {
-        crate::tools::project_process::execute_with_boundary(&workspace, &name, args.clone(), &cancel, boundary).await
+        crate::tools::project_process::execute_cancellable(&workspace, &name, args.clone(), &cancel).await
     } else if crate::tools::git_tools::is_tool(&name) {
         crate::tools::git_tools::execute(&workspace,&name,&args,boundary,&cancel).await
     } else if crate::tools::verify_tools::is_tool(&name) {
         crate::tools::verify_tools::execute(&workspace, &name, &args, &cancel, boundary).await
     } else if crate::tools::program_execution::is_tool(&name) {
-        crate::tools::program_execution::execute_with_boundary(&workspace, &args, &cancel, boundary).await
+        crate::tools::program_execution::execute_cancellable(&workspace, &args, &cancel).await
     } else {
         // A started blocking file commit cannot be aborted. Await completion
         // before recording its after-image or releasing the mutation lock.

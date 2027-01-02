@@ -10,10 +10,6 @@ use crate::server::plugin_protocol::{Origin, PromptProfile, ToolPermission};
 use crate::server::plugin_runtime::{PluginContext, ScopeId};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-#[cfg(test)]
-use super::load;
-#[cfg(test)]
-use std::path::Path;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -40,15 +36,6 @@ impl Registry {
     #[cfg(test)]
     pub(crate) fn use_test_settings_path(&self, path: PathBuf) {
         self.test_settings_path.set(path).unwrap();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mount_test_manifest(&self, path: &Path) -> String {
-        let mut package = load(path).unwrap();
-        package.scope = Some(99);
-        let id = package.manifest.id.clone();
-        self.entries.write().unwrap().insert(id.clone(), package);
-        id
     }
 
     pub fn is_remote(&self, id: &str) -> bool {

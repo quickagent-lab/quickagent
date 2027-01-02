@@ -387,12 +387,7 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
             ) => {
                 let was_node_drag = state.dragging_node.take().is_some();
                 let was_pan = state.panning.take().is_some();
-                if was_node_drag {
-                    return Some(
-                        canvas::Action::publish(Message::BlueprintCommitLayout).and_capture(),
-                    );
-                }
-                if was_pan {
+                if was_node_drag || was_pan {
                     return Some(canvas::Action::capture());
                 }
             }

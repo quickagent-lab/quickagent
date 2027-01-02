@@ -250,7 +250,7 @@ pub async fn execute(
         .collect::<Vec<_>>();
     let raw = crate::tools::program_execution::execute_allowlisted(workspace, &json!({
         "program":program,"args":argv,"project_path":cwd,"timeout_seconds":args["timeout_secs"].as_u64().unwrap_or(120),"max_output_bytes":RAW_LIMIT
-    }), cancel, boundary, PROGRAMS, RAW_LIMIT).await?;
+    }), cancel, PROGRAMS, RAW_LIMIT).await?;
     let mut value = if testing {
         tests(ecosystem, &raw, limit)
     } else {
