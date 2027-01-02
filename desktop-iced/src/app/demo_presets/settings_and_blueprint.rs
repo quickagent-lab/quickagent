@@ -578,11 +578,24 @@ impl QuickAgentApp {
                         self.state.blueprint.inspector_mode = BlueprintInspectorMode::Entities;
                         self.state.blueprint.node_source = "export class BlueprintStore extends WorkspaceStore {\n  static anchors = [\n    'src/server/builtin_plugins/blueprint/store.rs:18',\n    'src/server/builtin_plugins/blueprint/routes.rs:95',\n  ];\n  static rules = ['落盘前必须 SWC 校验并保留撤销快照'];\n  graph = new KnowledgeGraph();\n\n  async applyChanges(modules) {\n    this.validateSwcModules(modules);\n    return this.graph.rebuild();\n  }\n}".into();
                         let sample_module_code = "import { WorkspaceStore } from './core/store.js';\nimport { KnowledgeGraph } from './plugin/kg.js';\n\n/**\n * 蓝图持久化与原子校验仓库\n */\nexport class BlueprintStore extends WorkspaceStore {\n  static anchors = [\n    'src/server/builtin_plugins/blueprint/store.rs:18',\n    'src/server/builtin_plugins/blueprint/routes.rs:95',\n  ];\n  static rules = [\n    '落盘前必须通过 SWC 语法校验',\n  ];\n\n  graph = new KnowledgeGraph();\n  schemaVersion = 2;\n\n  async applyChanges(modules) {\n    return this.graph.indexModules(modules);\n  }\n}\n";
-                        self.state.blueprint.selected_module_ns = Some("plugin.blueprint".into());
-                        self.state.blueprint.module_ns = "plugin.blueprint".into();
-                        self.state.blueprint.module_code = sample_module_code.into();
-                        self.state.blueprint.module_editor =
-                            iced::widget::text_editor::Content::with_text(sample_module_code);
+                        let sample_desktop_skill_code = "/**\n * 微信快捷发送消息\n *\n * 个人桌面操控技能（由 desktop.save_skill 自动生成）\n */\nexport class WechatReplySkill {\n  static summary = \"微信快捷发送消息\";\n  static anchors = [\"desktop://WeChat\"];\n  static rules = [\n    \"步骤 1: 激活微信窗口并聚焦搜索框 (Ctrl+F)\",\n    \"步骤 2: 粘贴目标联系人 {{contact}} 并按回车进入会话\",\n    \"步骤 3: 粘贴消息内容 {{message}} 并按回车发送\",\n    \"执行前确认桌面权限已开启且目标窗口未处于锁定状态\",\n  ];\n\n  async run(params = {}) {\n    const wins = desktop.list_windows({ filter: \"WeChat\" });\n    const wid = wins.windows?.[0]?.window_id;\n    return desktop.act({ window_id: wid, steps: [/* 3 步参数化桌面动作 */] });\n  }\n}\n";
+                        if mode_tag == "blueprint_modules" {
+                            self.state.blueprint.selected_module_ns =
+                                Some("user.desktop.wechat_reply".into());
+                            self.state.blueprint.module_ns = "user.desktop.wechat_reply".into();
+                            self.state.blueprint.module_code = sample_desktop_skill_code.into();
+                            self.state.blueprint.module_editor =
+                                iced::widget::text_editor::Content::with_text(
+                                    sample_desktop_skill_code,
+                                );
+                        } else {
+                            self.state.blueprint.selected_module_ns =
+                                Some("plugin.blueprint".into());
+                            self.state.blueprint.module_ns = "plugin.blueprint".into();
+                            self.state.blueprint.module_code = sample_module_code.into();
+                            self.state.blueprint.module_editor =
+                                iced::widget::text_editor::Content::with_text(sample_module_code);
+                        }
                         self.state.blueprint.module_error.clear();
                         self.state.blueprint.summary = Some(BlueprintStateSummary {
                             exists: true,
@@ -756,6 +769,39 @@ impl QuickAgentApp {
                                     KgNode { id: "concept-pricing".into(), name: "折扣规则".into(), namespace: "decision.pricing".into(), kind: "concept".into(), entity_kind: Some("policy".into()), tags: vec!["pricing".into(), "approval".into()], domain: "decision".into(), summary: "折扣超过阈值时需要负责人审批".into(), anchors: vec!["https://docs.example.test/discount-policy".into()], x: Some(36.0), y: Some(402.0), ..Default::default() },
                                     KgNode { id: "doc-contract".into(), name: "客户合同".into(), namespace: "docs.sales".into(), kind: "document".into(), entity_kind: Some("document".into()), tags: vec!["sales".into()], domain: "docs".into(), anchors: vec!["doc://contracts/customer-v2".into()], summary: "客户续约条款与折扣上限".into(), x: Some(346.0), y: Some(402.0), ..Default::default() },
                                     KgNode { id: "decision-discount".into(), name: "季度定价决策".into(), namespace: "decision.q4".into(), kind: "decision".into(), entity_kind: Some("decision".into()), tags: vec!["q4".into()], domain: "decision".into(), summary: "采用分级折扣并每季度复核".into(), anchors: vec!["https://example.test/pricing".into()], x: Some(36.0), y: Some(532.0), ..Default::default() },
+                                    KgNode {
+                                        id: "wechat-reply-skill".into(),
+                                        name: "WechatReplySkill".into(),
+                                        namespace: "user.desktop.wechat_reply".into(),
+                                        kind: "skill".into(),
+                                        entity_kind: Some("skill".into()),
+                                        tags: vec!["desktop".into(), "personal".into()],
+                                        domain: "desktop".into(),
+                                        source_kind: "js".into(),
+                                        module_file: Some("user/desktop/wechat_reply.js".into()),
+                                        extends: None,
+                                        summary: "微信快捷发送消息".into(),
+                                        anchors: vec!["desktop://WeChat".into()],
+                                        rules: vec![
+                                            "步骤 1: 激活微信窗口并聚焦搜索框 (Ctrl+F)".into(),
+                                            "步骤 2: 粘贴目标联系人 {{contact}} 并按回车进入会话".into(),
+                                            "步骤 3: 粘贴消息内容 {{message}} 并按回车发送".into(),
+                                            "执行前确认桌面权限已开启且目标窗口未处于锁定状态".into(),
+                                        ],
+                                        properties: Vec::new(),
+                                        ports: vec![KgPort {
+                                            id: "run".into(),
+                                            name: "run".into(),
+                                            direction: "in".into(),
+                                            signature: "run({ contact, message })".into(),
+                                            summary: "执行已保存的微信发送消息桌面流程".into(),
+                                            line_start: 16,
+                                            line_end: 24,
+                                        }],
+                                        provenance: Vec::new(),
+                                        x: Some(346.0),
+                                        y: Some(532.0),
+                                    },
                                 ],
                                 edges: vec![
                                     KgEdge {
@@ -810,9 +856,15 @@ impl QuickAgentApp {
                                     reason: "共享蓝图路由锚点文件，建议复查职责边界".into(),
                                     shared_anchors: vec!["src/server/builtin_plugins/blueprint/routes.rs".into()],
                                 }],
-                                module_count: 3,
+                                module_count: 4,
                             },
                             modules: vec![
+                                BlueprintModule {
+                                    namespace: "user.desktop.wechat_reply".into(),
+                                    rel_file: "user/desktop/wechat_reply.js".into(),
+                                    code: sample_desktop_skill_code.into(),
+                                    class_names: vec!["WechatReplySkill".into()],
+                                },
                                 BlueprintModule {
                                     namespace: "plugin.blueprint".into(),
                                     rel_file: "plugin/blueprint.js".into(),

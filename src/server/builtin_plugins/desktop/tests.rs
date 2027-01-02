@@ -287,7 +287,7 @@ async fn desktop_opt_in_mount_contracts_permissions_and_stop() -> Result<()> {
     skill_packages::set_enabled(&runtime, registry, "desktop", true, false)?;
     let definitions = registry.tools(&registry.enabled());
     let libs = namespace();
-    assert_eq!(libs["desktop"].len(), 9);
+    assert_eq!(libs["desktop"].len(), 11);
     // Legacy computer-use tools must be completely gone.
     for removed in [
         "desktop__read_tree",
@@ -300,24 +300,33 @@ async fn desktop_opt_in_mount_contracts_permissions_and_stop() -> Result<()> {
         assert!(!catalog.contains(removed), "legacy tool {removed} should be removed");
     }
     let decls = declarations::headers(&libs, &definitions);
-    assert!(decls.contains("capture") && decls.contains("pin_anchor") && decls.contains("act"));
+    assert!(
+        decls.contains("capture")
+            && decls.contains("pin_anchor")
+            && decls.contains("act")
+            && decls.contains("save_skill")
+            && decls.contains("list_skills")
+    );
     let header = declarations::static_library_header(&libs);
     assert!(header.contains("desktop"));
     assert!(!header.contains("pin_anchor"));
 
     for tool in definitions {
         let name = tool["function"]["name"].as_str().unwrap();
-        let execution = !matches!(
+        let read_only = matches!(
             name,
             "desktop__list_windows"
                 | "desktop__capture"
                 | "desktop__pin_anchor"
                 | "desktop__locate_anchor"
                 | "desktop__clipboard_read"
+                | "desktop__list_skills"
         );
+        let workspace_write = name == "desktop__save_skill";
+        let execution = !read_only && !workspace_write;
         for (mode, allowed, approval) in [
-            (PermissionMode::ReadOnly, !execution, false),
-            (PermissionMode::WorkspaceWrite, !execution, false),
+            (PermissionMode::ReadOnly, read_only, false),
+            (PermissionMode::WorkspaceWrite, read_only || workspace_write, false),
             (PermissionMode::Ask, true, execution),
             (PermissionMode::AutoReview, true, execution),
             (PermissionMode::FullAccess, true, false),

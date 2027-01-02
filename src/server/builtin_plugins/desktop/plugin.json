@@ -14,6 +14,8 @@
     "desktop__clipboard_read",
     "desktop__clipboard_write",
     "desktop__notify",
-    "desktop__open_app"
+    "desktop__open_app",
+    "desktop__save_skill",
+    "desktop__list_skills"
   ]
 }

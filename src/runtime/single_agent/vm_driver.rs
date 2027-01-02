@@ -97,6 +97,8 @@ fn is_blueprint_write_tool(name: &str) -> bool {
             | "blueprint.set_class_relation"
             | "blueprint.patch_class_metadata"
             | "blueprint.prune_stale"
+            | "desktop__save_skill"
+            | "desktop.save_skill"
     )
 }
 

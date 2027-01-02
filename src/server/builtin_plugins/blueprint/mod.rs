@@ -40,6 +40,36 @@ pub(crate) fn workspace_has_blueprint(root: &Path) -> bool {
     has_js_modules_dir(&root.join(".quickagent/blueprint/modules"))
 }
 
+/// Validate with SWC and save an executable JS module under `<root>/.quickagent/blueprint/modules/`.
+pub(crate) fn upsert_js_module_file(root: &Path, namespace: &str, code: &str) -> anyhow::Result<String> {
+    let store = Store::open(root)?;
+    let parsed = store.upsert_js_module(namespace, code)?;
+    Ok(parsed.rel_file)
+}
+
+/// List parsed Blueprint JS modules whose namespace starts with `prefix` (e.g. `user.desktop.`).
+pub(crate) fn list_modules_by_prefix(root: &Path, prefix: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+    let store = Store::open(root)?;
+    let (modules, _) = knowledge_graph::load_parsed_modules(&store);
+    let mut out = Vec::new();
+    for m in modules {
+        if !m.namespace.starts_with(prefix) {
+            continue;
+        }
+        for cls in m.classes {
+            out.push(serde_json::json!({
+                "namespace": m.namespace,
+                "class_name": cls.name,
+                "title": if cls.summary.is_empty() { cls.name.clone() } else { cls.summary.clone() },
+                "tags": cls.tags,
+                "steps": cls.rules,
+                "usage": format!("new BP.{}.{}().run({{}})", m.namespace, cls.name),
+            }));
+        }
+    }
+    Ok(out)
+}
+
 fn has_js_modules_dir(dir: &Path) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return false;

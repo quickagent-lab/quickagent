@@ -42,6 +42,11 @@ Minimize LLM round-trips across any desktop application (chat apps, browsers, ID
    - For repeated clicks across resized/dragged windows, pin reusable anchors/landmarks from `snapshot_id` (`desktop.pin_anchor`) and target them via `anchor` / `landmark + offset_x/offset_y`.
    - Use `paste: true` on `type` for fast, IME-proof Unicode or multi-line text (uses native clipboard APIs on Windows, Linux, and macOS).
 
+## Save & Replay Personal Desktop Skills (`BP.user.desktop.*`)
+
+- Before automating a recurring desktop workflow, check `desktop.list_skills({})` (or loaded `BP.user.desktop.*` methods) — if a saved skill matches, invoke `new BP.user.desktop.<id>.<Class>().run({ ... })` directly instead of rediscovering coordinates from scratch.
+- Once a multi-step desktop workflow succeeds (or when the user asks to save it for reuse), call `desktop.save_skill({ id, title, app_query, open_app?, params?, steps_zh?, actions })`. It persists as an executable `BP.user.desktop.<id>` class, hot-reloads immediately in this turn, and appears in the user's Personal Skill Cards for one-click replay or natural-language refinement.
+
 ## Safety & Platform Rules
 
 - In Ask and AutoReview modes, `desktop.act`, `desktop.clipboard_write`, `desktop.notify`, and `desktop.open_app` require a fresh human approval.

@@ -276,6 +276,37 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         ]
         .spacing(4);
 
+        let record_desktop_skill_prompt = "我想把一段常用的电脑桌面操作保存成可复用的个人桌面技能（BP.user.desktop.*）。请先简短问我想自动化什么操作以及需要哪些可变参数，演示验证无误后调用 desktop.save_skill 保存到我的个人技能库。".to_owned();
+        mcol = mcol.push(
+            button(
+                row![
+                    ui_icon(UiIcon::Plus, 12.0, brand_deep),
+                    text("录制桌面技能")
+                        .size(11.4)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                    space::horizontal(),
+                    text("AI 引导")
+                        .size(10.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([6, 9])
+            .style(flat_button(
+                p.brand_soft,
+                p.bg_tint_hover,
+                brand_deep,
+                8.0.into(),
+            ))
+            .on_press(Message::BlueprintAgentSend(Some(record_desktop_skill_prompt))),
+        );
+
         if let Some(kg) = &app.blueprint.kg {
             if kg.modules.is_empty() {
                 mcol = mcol.push(
@@ -288,18 +319,26 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 for m in &kg.modules {
                     let active = tab == BlueprintTab::Modules
                         && app.blueprint.selected_module_ns.as_deref() == Some(m.namespace.as_str());
+                    let (badge_label, display_ns) = if let Some(rest) = m.namespace.strip_prefix("user.desktop.") {
+                        ("桌面", rest.to_string())
+                    } else if let Some(rest) = m.namespace.strip_prefix("user.") {
+                        ("个人", rest.to_string())
+                    } else {
+                        ("JS", m.namespace.clone())
+                    };
                     mcol = mcol.push(
                         button(
                             row![
                                 container(
-                                    text("JS")
+                                    text(badge_label)
                                         .size(9.0)
-                                        .font(mono_font())
+                                        .font(semibold_font())
+                                        .shaping(text::Shaping::Advanced)
                                         .color(brand_deep),
                                 )
-                                .padding([1, 4])
+                                .padding([1, 5])
                                 .style(move |_| flat_surface(p.brand_soft, 4.0.into())),
-                                text(m.namespace.clone())
+                                text(display_ns)
                                     .size(11.4)
                                     .font(mono_font())
                                     .wrapping(text::Wrapping::None)
@@ -896,16 +935,63 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                         }
 
                         if !node.rules.is_empty() {
-                            let mut rcol = column![].spacing(3);
+                            let mut step_rules: Vec<String> = Vec::new();
+                            let mut other_rules: Vec<String> = Vec::new();
                             for rule in &node.rules {
-                                rcol = rcol.push(
-                                    text(format!("· 约束：{rule}"))
-                                        .size(11.2)
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(ink2),
-                                );
+                                let trimmed = rule.trim();
+                                if let Some(rest) = strip_step_rule_prefix(trimmed) {
+                                    step_rules.push(rest);
+                                } else {
+                                    other_rules.push(trimmed.to_owned());
+                                }
                             }
-                            ccol = ccol.push(rcol);
+
+                            if !step_rules.is_empty() {
+                                let mut scol = column![
+                                    typo::eyebrow("执行步骤", p),
+                                ]
+                                .spacing(5);
+                                for (idx, step_desc) in step_rules.iter().enumerate() {
+                                    scol = scol.push(
+                                        container(
+                                            row![
+                                                container(
+                                                    text(format!("{}", idx + 1))
+                                                        .size(10.0)
+                                                        .font(mono_font())
+                                                        .color(brand_deep),
+                                                )
+                                                .padding([1, 6])
+                                                .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+                                                text(step_desc.clone())
+                                                    .size(11.4)
+                                                    .shaping(text::Shaping::Advanced)
+                                                    .color(ink1)
+                                                    .width(Length::Fill),
+                                            ]
+                                            .spacing(8)
+                                            .align_y(Alignment::Center),
+                                        )
+                                        .padding([6, 10])
+                                        .width(Length::Fill)
+                                        .style(move |_| flat_surface(p.bg_paper, 8.0.into())),
+                                    );
+                                }
+                                ccol = ccol.push(scol);
+                            }
+
+                            if !other_rules.is_empty() {
+                                let mut rcol = column![].spacing(3);
+                                for rule in &other_rules {
+                                    rcol = rcol.push(
+                                        text(format!("· 约束：{rule}"))
+                                            .size(11.2)
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(ink2),
+                                    );
+                                }
+                                ccol = ccol.push(rcol);
+                            }
                         }
 
                         ro_col = ro_col.push(
@@ -1176,5 +1262,32 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// Parses step rule lines produced by `desktop.save_skill` (e.g. `步骤 1: 粘贴文本` / `Step 1: ...`)
+/// so the Read-Only Module view renders them as a numbered step card list.
+fn strip_step_rule_prefix(rule: &str) -> Option<String> {
+    let rest = rule
+        .strip_prefix("步骤")
+        .or_else(|| rule.strip_prefix("Step"))
+        .or_else(|| rule.strip_prefix("step"))?;
+    let rest = rest.trim_start();
+    let digit_end = rest
+        .char_indices()
+        .take_while(|(_, ch)| ch.is_ascii_digit())
+        .last()
+        .map(|(idx, ch)| idx + ch.len_utf8())?;
+    let after_num = rest[digit_end..].trim_start();
+    let body = after_num
+        .strip_prefix(':')
+        .or_else(|| after_num.strip_prefix('：'))
+        .or_else(|| after_num.strip_prefix('.'))
+        .unwrap_or(after_num)
+        .trim();
+    if body.is_empty() {
+        None
+    } else {
+        Some(body.to_owned())
+    }
 }
 

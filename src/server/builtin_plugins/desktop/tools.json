@@ -327,5 +327,58 @@
         "target"
       ]
     }
+  },
+  {
+    "name": "desktop__save_skill",
+    "description": "Save a verified desktop automation sequence as a reusable personal BP.user.desktop.<id> JS skill with Chinese step descriptions and {{param}} placeholders. Hot-reloads immediately in the same turn and persists across all chats and projects.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Short ASCII snake_case skill ID (e.g. 'wechat_send_report', 'excel_export_monthly')"
+        },
+        "title": {
+          "type": "string",
+          "description": "Human-friendly Chinese title shown on the personal skill card"
+        },
+        "app_query": {
+          "type": "string",
+          "description": "Optional window title/class query to auto-locate the target window"
+        },
+        "open_app": {
+          "type": "string",
+          "description": "Optional app or URL target to launch via desktop.open_app if the window is not open"
+        },
+        "params": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional list of parameter names referenced via {{param}} inside action text"
+        },
+        "steps_zh": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional human-readable Chinese step list displayed on the read-only skill card"
+        },
+        "actions": {
+          "type": "array",
+          "items": { "type": "object" },
+          "minItems": 1,
+          "maxItems": 32,
+          "description": "The verified desktop.act action sequence (supports {{param}} templates in text)"
+        }
+      },
+      "required": ["id", "title", "actions"]
+    }
+  },
+  {
+    "name": "desktop__list_skills",
+    "description": "List saved personal desktop automation skills under BP.user.desktop.* with their Chinese titles, step summaries, and invocation signatures.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
   }
 ]

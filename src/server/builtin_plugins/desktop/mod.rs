@@ -32,6 +32,7 @@ mod portal;
 #[cfg(target_os = "macos")]
 mod macos;
 mod ruler;
+mod skills;
 #[cfg(test)]
 pub(crate) mod tests;
 mod vision_match;
@@ -51,7 +52,9 @@ pub(crate) fn permission(name: &str) -> Option<ToolPermission> {
         | "desktop__capture"
         | "desktop__pin_anchor"
         | "desktop__locate_anchor"
-        | "desktop__clipboard_read" => ReadOnly,
+        | "desktop__clipboard_read"
+        | "desktop__list_skills" => ReadOnly,
+        "desktop__save_skill" => WorkspaceWrite,
         "desktop__act"
         | "desktop__clipboard_write"
         | "desktop__notify"
@@ -687,6 +690,19 @@ impl<B: DesktopBackend> Desktop<B> {
         let window_id = guard::optional_id(args)?;
 
         match name {
+            "desktop__list_skills" => {
+                let root = root.to_path_buf();
+                return tokio::task::spawn_blocking(move || skills::list_skills(&root))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+            "desktop__save_skill" => {
+                let root = root.to_path_buf();
+                let args = args.clone();
+                return tokio::task::spawn_blocking(move || skills::save_skill(&root, &args))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
             "desktop__list_windows" => {
                 let mut windows = self.backend.windows().await?;
                 if let Some(q) = args["query"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
