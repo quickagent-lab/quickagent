@@ -1,5 +1,7 @@
 package com.quickagent.quickagent_mobile
 
+import android.media.AudioManager
+import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -7,6 +9,11 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var quickBoxBridge: QuickBoxBridge? = null
     private var emuAudioBridge: EmuAudioBridge? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -17,7 +24,7 @@ class MainActivity : FlutterActivity() {
             "com.quickagent.mobile/quickbox"
         ).setMethodCallHandler(bridge)
 
-        val audioBridge = EmuAudioBridge()
+        val audioBridge = EmuAudioBridge(applicationContext)
         emuAudioBridge = audioBridge
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

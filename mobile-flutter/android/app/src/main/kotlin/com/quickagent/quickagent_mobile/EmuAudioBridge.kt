@@ -1,20 +1,37 @@
 package com.quickagent.quickagent_mobile
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import kotlin.math.max
+import kotlin.math.tanh
 
 /**
- * Low-latency 44.1 kHz mono 16-bit PCM AudioTrack bridge for NES/GBA emulation.
- * Uses WRITE_NON_BLOCKING so the 60fps Dart frame ticker never stalls if audio buffers fill.
+ * 44.1 kHz stereo 16-bit PCM AudioTrack bridge for NES/GBA emulation.
+ *
+ * Uses USAGE_MEDIA + CONTENT_TYPE_MUSIC + CHANNEL_OUT_STEREO (matching regular media
+ * apps on MIUI/HyperOS so dual stereo speakers and system loudness/EQ pipelines stay active
+ * instead of falling into the quiet mono low-latency fast-track bypass), requests media
+ * AudioFocus, and applies a clean +9 dB soft-limited gain boost so raw un-mastered retro
+ * chip audio matches modern Android app loudness without harsh digital clipping.
  */
-class EmuAudioBridge : MethodChannel.MethodCallHandler {
+class EmuAudioBridge(private val context: Context) : MethodChannel.MethodCallHandler {
+    companion object {
+        // Raw NES/GBA APU output sits around -16..-20 dBFS; 2.8x (+8.9 dB) through tanh
+        // lifts normal gameplay cleanly to commercial media loudness without clipping peaks.
+        private const val PCM_GAIN = 2.8
+    }
+
     private var track: AudioTrack? = null
     private var muted: Boolean = false
+    private var focusRequest: AudioFocusRequest? = null
+    private var stereoScratch = ShortArray(4096)
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -29,10 +46,29 @@ class EmuAudioBridge : MethodChannel.MethodCallHandler {
             }
             "write" -> {
                 val pcm = call.argument<ByteArray>("pcm")
-                if (pcm != null && pcm.isNotEmpty() && !muted) {
+                if (pcm != null && pcm.size >= 2 && !muted) {
                     val t = track
                     if (t != null && t.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                        t.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+                        val monoSamples = pcm.size / 2
+                        val stereoCount = monoSamples * 2
+                        if (stereoScratch.size < stereoCount) {
+                            stereoScratch = ShortArray(stereoCount)
+                        }
+                        val out = stereoScratch
+                        var bi = 0
+                        var oi = 0
+                        while (bi + 1 < pcm.size) {
+                            val lo = pcm[bi].toInt() and 0xFF
+                            val hi = pcm[bi + 1].toInt()
+                            val sample = (hi shl 8) or lo
+                            val norm = (sample / 32768.0) * PCM_GAIN
+                            val limited = (tanh(norm) * 32000.0).toInt().coerceIn(-32767, 32767).toShort()
+                            out[oi] = limited
+                            out[oi + 1] = limited
+                            bi += 2
+                            oi += 2
+                        }
+                        t.write(out, 0, oi, AudioTrack.WRITE_NON_BLOCKING)
                     }
                 }
                 result.success(null)
@@ -45,7 +81,8 @@ class EmuAudioBridge : MethodChannel.MethodCallHandler {
                         t.setVolume(0.0f)
                         t.flush()
                     } else {
-                        t.setVolume(1.0f)
+                        requestMediaFocus()
+                        t.setVolume(AudioTrack.getMaxVolume())
                     }
                 }
                 result.success(null)
@@ -58,39 +95,73 @@ class EmuAudioBridge : MethodChannel.MethodCallHandler {
         }
     }
 
+    private fun mediaAttributes(): AudioAttributes {
+        return AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+    }
+
+    private fun requestMediaFocus() {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(mediaAttributes())
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .build()
+                    .also { focusRequest = it }
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun abandonMediaFocus() {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+                focusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun startAudio(sampleRate: Int) {
         stopAudio()
+        if (!muted) {
+            requestMediaFocus()
+        }
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(2048)
-        // ~60–90ms buffer (roughly 4–5 video frames of 44.1kHz mono i16) to absorb UI jitter cleanly
-        val bufBytes = max(minBuf * 2, 735 * 2 * 5)
-
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_GAME)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
+        ).coerceAtLeast(4096)
+        // ~65–85ms stereo buffer (44.1kHz stereo i16 = 4 bytes/sample -> ~2940 bytes/frame)
+        val bufBytes = max(minBuf * 2, 735 * 4 * 4)
 
         val format = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setSampleRate(sampleRate)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
             .build()
 
-        val builder = AudioTrack.Builder()
-            .setAudioAttributes(attrs)
+        val audioTrack = AudioTrack.Builder()
+            .setAudioAttributes(mediaAttributes())
             .setAudioFormat(format)
             .setBufferSizeInBytes(bufBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-        }
-
-        val audioTrack = builder.build()
-        audioTrack.setVolume(if (muted) 0.0f else 1.0f)
+        audioTrack.setVolume(if (muted) 0.0f else AudioTrack.getMaxVolume())
         audioTrack.play()
         track = audioTrack
     }
@@ -108,5 +179,6 @@ class EmuAudioBridge : MethodChannel.MethodCallHandler {
             } catch (_: Exception) {
             }
         }
+        abandonMediaFocus()
     }
 }
