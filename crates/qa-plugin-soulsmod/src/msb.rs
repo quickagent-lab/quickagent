@@ -24,7 +24,11 @@ use crate::{
     bhd5::EldenVfs,
     bnd4::Bnd4Archive,
     dcx::{DcxCodec, ExternalToolchain, clean_path_display, compress_dcx, decompress_dcx},
-    flver::Flver2Mesh,
+    flver::Flver2SceneMesh,
+    tpf::{
+        EncodedGlbTexture, fetch_albedo_texture_for_glb, heuristic_pbr_for_material,
+        normalize_material_stem,
+    },
 };
 
 pub const REGION_TYPE_HORSE_RIDE_OVERRIDE: u32 = 53;
@@ -946,7 +950,7 @@ pub fn batch_process_maps(
 }
 
 // =========================================================================
-// Zero-Unpack Studio3D Map Scene Exporter (MapPiece FLVER2 + Region Cubes)
+// Zero-Unpack Studio3D Textured PBR Map Exporter (FLVER2 + MATBIN + TPF/DDS -> GLB/OBJ)
 // =========================================================================
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -961,6 +965,12 @@ pub struct MapStudio3dExportReport {
     pub enemy_markers_added: usize,
     pub total_vertices: usize,
     pub total_triangles: usize,
+    #[serde(default)]
+    pub textures_embedded: usize,
+    #[serde(default)]
+    pub materials_count: usize,
+    #[serde(default)]
+    pub companion_tile_merged: Option<String>,
     pub scale_applied: f32,
     pub world_center_offset: [f32; 3],
     pub bbox_min: [f32; 3],
@@ -968,7 +978,6 @@ pub struct MapStudio3dExportReport {
 }
 
 fn map_piece_vfs_path(map_id: &str, model_name: &str) -> Option<String> {
-    // e.g. map_id = "m28_00_00_00", model_name = "m000000" -> "map/m28/m28_00_00_00/m28_00_00_00_000000.mapbnd.dcx"
     let area = map_id.split('_').next()?;
     let suffix = model_name.strip_prefix('m').unwrap_or(model_name);
     Some(format!(
@@ -977,7 +986,6 @@ fn map_piece_vfs_path(map_id: &str, model_name: &str) -> Option<String> {
 }
 
 fn asset_vfs_path(model_name: &str) -> Option<String> {
-    // e.g. "AEG007_425" -> "asset/aeg/aeg007/aeg007_425.geombnd.dcx"
     let low = model_name.trim().to_ascii_lowercase();
     if !low.starts_with("aeg") {
         return None;
@@ -986,7 +994,29 @@ fn asset_vfs_path(model_name: &str) -> Option<String> {
     Some(format!("asset/aeg/{group}/{low}.geombnd.dcx"))
 }
 
-fn load_flver_from_vfs(vfs: &EldenVfs, vpath: &str, tc: &ExternalToolchain) -> Option<Flver2Mesh> {
+fn parse_overworld_parent_tile(map_id: &str) -> Option<(String, [f32; 3])> {
+    // e.g. "m60_43_31_00" -> parent "m60_21_15_01", shift (-128, 0, -128)
+    let parts: Vec<&str> = map_id.split('_').collect();
+    if parts.len() != 4 || parts[3] != "00" {
+        return None;
+    }
+    let area = parts[0];
+    if area != "m60" && area != "m61" {
+        return None;
+    }
+    let xx: u32 = parts[1].parse().ok()?;
+    let yy: u32 = parts[2].parse().ok()?;
+    let parent_id = format!("{area}_{:02}_{:02}_01", xx / 2, yy / 2);
+    let qx = if xx % 2 == 0 { -128.0 } else { 128.0 };
+    let qz = if yy % 2 == 0 { -128.0 } else { 128.0 };
+    Some((parent_id, [qx, 0.0, qz]))
+}
+
+fn load_flver_scene_from_vfs(
+    vfs: &EldenVfs,
+    vpath: &str,
+    tc: &ExternalToolchain,
+) -> Option<Flver2SceneMesh> {
     let (bnd_bytes, _) = vfs.read_file(vpath).ok()?;
     let (decomp, _) = if crate::dcx::is_dcx(&bnd_bytes) {
         decompress_dcx(&bnd_bytes, tc).ok()?
@@ -994,7 +1024,7 @@ fn load_flver_from_vfs(vfs: &EldenVfs, vpath: &str, tc: &ExternalToolchain) -> O
         (bnd_bytes, DcxCodec::Dflt)
     };
     if decomp.starts_with(b"FLVER\0") {
-        return Flver2Mesh::parse(&decomp).ok();
+        return Flver2SceneMesh::parse(&decomp).ok();
     }
     let bnd = Bnd4Archive::parse(&decomp).ok()?;
     let fentry = bnd
@@ -1009,25 +1039,7 @@ fn load_flver_from_vfs(vfs: &EldenVfs, vpath: &str, tc: &ExternalToolchain) -> O
     } else {
         fentry.data.clone()
     };
-    Flver2Mesh::parse(&inner).ok()
-}
-
-fn mesh_bbox_diag(mesh: &Flver2Mesh) -> f32 {
-    if mesh.vertices.is_empty() {
-        return 0.0;
-    }
-    let mut lo = [f32::INFINITY; 3];
-    let mut hi = [f32::NEG_INFINITY; 3];
-    for v in &mesh.vertices {
-        for k in 0..3 {
-            lo[k] = lo[k].min(v[k]);
-            hi[k] = hi[k].max(v[k]);
-        }
-    }
-    let dx = hi[0] - lo[0];
-    let dy = hi[1] - lo[1];
-    let dz = hi[2] - lo[2];
-    (dx * dx + dy * dy + dz * dz).sqrt()
+    Flver2SceneMesh::parse(&inner).ok()
 }
 
 fn transform_point(p: [f32; 3], pos: [f32; 3], rot_deg: [f32; 3], scale: [f32; 3]) -> [f32; 3] {
@@ -1055,14 +1067,41 @@ fn transform_point(p: [f32; 3], pos: [f32; 3], rot_deg: [f32; 3], scale: [f32; 3
     [x3 + pos[0], y3 + pos[1], z3 + pos[2]]
 }
 
-fn push_box_geometry(
-    verts: &mut Vec<[f32; 3]>,
-    tris: &mut Vec<[u32; 3]>,
+fn transform_normal(n: [f32; 3], rot_deg: [f32; 3]) -> [f32; 3] {
+    let v = transform_point(n, [0.0, 0.0, 0.0], rot_deg, [1.0, 1.0, 1.0]);
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len > 1e-6 && len.is_finite() {
+        [v[0] / len, v[1] / len, v[2] / len]
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
+#[derive(Default)]
+struct MaterialBucket {
+    name: String,
+    shader: String,
+    albedo_stem: Option<String>,
+    base_color: [f32; 4],
+    metallic: f32,
+    roughness: f32,
+    alpha_masked: bool,
+    alpha_blend: bool,
+    double_sided: bool,
+    is_marker: bool,
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+fn push_box_to_bucket(
+    bucket: &mut MaterialBucket,
     pos: [f32; 3],
     rot: [f32; 3],
     dims: [f32; 3],
 ) {
-    let base = verts.len() as u32;
+    let base = bucket.positions.len() as u32;
     let hx = dims[0].abs().max(0.5) * 0.5;
     let hz = dims[1].abs().max(0.5) * 0.5;
     let hy = dims[2].abs().max(0.5);
@@ -1077,7 +1116,11 @@ fn push_box_geometry(
         [-hx, hy, hz],
     ];
     for c in corners {
-        verts.push(transform_point(c, pos, rot, [1.0, 1.0, 1.0]));
+        bucket
+            .positions
+            .push(transform_point(c, pos, rot, [1.0, 1.0, 1.0]));
+        bucket.normals.push([0.0, 1.0, 0.0]);
+        bucket.uvs.push([0.0, 0.0]);
     }
     let idx = [
         [0, 1, 2],
@@ -1094,20 +1137,36 @@ fn push_box_geometry(
         [3, 4, 0],
     ];
     for [a, b, c] in idx {
-        tris.push([base + a, base + b, base + c]);
+        bucket.triangles.push([base + a, base + b, base + c]);
     }
 }
 
-/// Stream a map's `.msb.dcx` + `MapPiece` & `Asset (AEG)` `FLVER2` meshes on demand via `EldenVfs`
-/// (zero 62GB UXM unpack!) and emit a clean, camera-framed Wavefront `.obj` for QuickAgent Studio3D.
+fn is_vegetation_aeg(model_name: &str) -> bool {
+    let low = model_name.to_ascii_lowercase();
+    low.starts_with("aeg800")
+        || low.starts_with("aeg801")
+        || low.starts_with("aeg802")
+        || low.starts_with("aeg803")
+        || low.starts_with("aeg804")
+        || low.starts_with("aeg805")
+        || low.starts_with("aeg806")
+        || low.starts_with("aeg001")
+        || low.starts_with("aeg002")
+        || low.starts_with("aeg003")
+}
+
+/// Stream a map's `.msb.dcx` + `MapPiece` & `Asset (AEG)` `FLVER2` meshes + real Elden Ring
+/// `MATBIN` / `TPF` / `DDS` PBR albedo textures on demand via `EldenVfs` (zero 62GB UXM unpack!)
+/// and emit either a **textured binary glTF 2.0 `.glb`** (recommended for Studio3D!) or `.obj`.
 ///
-/// - `max_assets`: max architectural `AEG` instances to stream (prioritizing large structures `>= 1.8m`).
-/// - `fit_extent`: if `> 0.0`, centers XZ to `(0, 0)`, grounds `min_y = 0`, and uniformly scales
-///   the map to fit within `fit_extent` meters (e.g. `14.0`) for instant tabletop PBR viewing in Studio3D.
+/// - For overworld `_00` tiles (e.g. `m60_43_31_00` Castle Morne), automatically merges major
+///   castle/cliff architectural AEG structures from its parent `_01` tile (`m60_21_15_01`) aligned
+///   in shared world coordinates so cliffs, ramparts, grassy ground, courtyard, and SpeedTree trees
+///   all appear together in one seamless textured scene!
 pub fn export_map_scene_for_studio3d(
     vfs: &EldenVfs,
     map_id: &str,
-    out_obj: &Path,
+    out_path: &Path,
     max_map_pieces: usize,
     max_assets: usize,
     include_regions: bool,
@@ -1119,7 +1178,39 @@ pub fn export_map_scene_for_studio3d(
     let (msb_bytes, msb_src) = vfs.read_file(&msb_rel)?;
     let doc = MsbeDocument::from_dcx_bytes(&msb_bytes, tc)?;
 
-    // 1. Collect unique MapPiece & Asset model names and decode them in parallel via rayon!
+    // Optional parent _01 overworld companion tile for giant fortress keep / sea-cliff AEG structures
+    let mut companion_tile_merged: Option<String> = None;
+    let mut companion_aeg_parts: Vec<MsbePart> = Vec::new();
+    if max_assets > 0 {
+        if let Some((parent_id, q_offset)) = parse_overworld_parent_tile(map_id) {
+            let parent_rel = format!("map/mapstudio/{parent_id}.msb.dcx");
+            if let Ok((p_bytes, _)) = vfs.read_file(&parent_rel) {
+                if let Ok(p_doc) = MsbeDocument::from_dcx_bytes(&p_bytes, tc) {
+                    let mut added = 0usize;
+                    for mut p in p_doc
+                        .parts
+                        .into_iter()
+                        .filter(|p| p.part_type == PART_TYPE_ASSET)
+                    {
+                        let dx = (p.position[0] - q_offset[0]).abs();
+                        let dz = (p.position[2] - q_offset[2]).abs();
+                        // Keep parent _01 castle/cliff structures overlapping this _00 tile
+                        if dx <= 185.0 && dz <= 185.0 {
+                            p.position[0] -= q_offset[0];
+                            p.position[2] -= q_offset[2];
+                            companion_aeg_parts.push(p);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        companion_tile_merged = Some(parent_id);
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Collect unique MapPiece & Asset model names and decode FLVER2s in parallel via rayon
     let mut unique_mappiece_models: Vec<String> = doc
         .parts
         .iter()
@@ -1130,7 +1221,12 @@ pub fn export_map_scene_for_studio3d(
     unique_mappiece_models.dedup();
 
     let mut asset_model_counts: HashMap<String, usize> = HashMap::new();
-    for p in doc.parts.iter().filter(|p| p.part_type == PART_TYPE_ASSET) {
+    for p in doc
+        .parts
+        .iter()
+        .filter(|p| p.part_type == PART_TYPE_ASSET)
+        .chain(companion_aeg_parts.iter())
+    {
         if let Some(ref mn) = p.model_name {
             if mn.to_ascii_lowercase().starts_with("aeg") {
                 *asset_model_counts.entry(mn.clone()).or_insert(0) += 1;
@@ -1138,35 +1234,163 @@ pub fn export_map_scene_for_studio3d(
         }
     }
     let mut unique_asset_models: Vec<String> = asset_model_counts.keys().cloned().collect();
-    unique_asset_models.sort();
-    // Cap unique AEG model decodes to keep export snappy while capturing full castle architecture
-    let max_unique_aeg = if max_assets == 0 { 0 } else { 260usize };
+    unique_asset_models.sort_by(|a, b| {
+        // Prioritize trees/foliage and repeated castle architecture first
+        let av = is_vegetation_aeg(a);
+        let bv = is_vegetation_aeg(b);
+        bv.cmp(&av)
+            .then_with(|| asset_model_counts[b].cmp(&asset_model_counts[a]))
+            .then_with(|| a.cmp(b))
+    });
+    let max_unique_aeg = if max_assets == 0 { 0 } else { 320usize };
     unique_asset_models.truncate(max_unique_aeg);
 
-    let mappiece_meshes: HashMap<String, Flver2Mesh> = unique_mappiece_models
+    let mappiece_meshes: HashMap<String, Flver2SceneMesh> = unique_mappiece_models
         .par_iter()
         .filter_map(|mname| {
             let vpath = map_piece_vfs_path(map_id, mname)?;
-            let mesh = load_flver_from_vfs(vfs, &vpath, tc)?;
+            let mesh = load_flver_scene_from_vfs(vfs, &vpath, tc)?;
             Some((mname.clone(), mesh))
         })
         .collect();
 
-    let asset_meshes: HashMap<String, (Flver2Mesh, f32)> = unique_asset_models
+    let asset_meshes: HashMap<String, (Flver2SceneMesh, f32)> = unique_asset_models
         .par_iter()
         .filter_map(|mname| {
             let vpath = asset_vfs_path(mname)?;
-            let mesh = load_flver_from_vfs(vfs, &vpath, tc)?;
-            let diag = mesh_bbox_diag(&mesh);
+            let mesh = load_flver_scene_from_vfs(vfs, &vpath, tc)?;
+            let diag = mesh.bbox_diagonal();
             Some((mname.clone(), (mesh, diag)))
         })
         .collect();
 
-    let mut groups: Vec<(&'static str, Vec<[f32; 3]>, Vec<[u32; 3]>)> = Vec::new();
+    // Load cached Elden Ring MATBIN library (15k+ materials -> exact AET albedo texture & UV scale)
+    let is_glb = out_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("glb"));
+    let matbin_lib = if is_glb {
+        Some(vfs.matbin_library(tc))
+    } else {
+        None
+    };
 
-    // Group 1: MapPieces (primary terrain / structural shell)
-    let mut mp_v = Vec::new();
-    let mut mp_t = Vec::new();
+    let mut buckets: BTreeMap<String, MaterialBucket> = BTreeMap::new();
+
+    let mut append_flver_instance = |mesh: &Flver2SceneMesh,
+                                     part: &MsbePart,
+                                     model_tag: &str,
+                                     force_double_sided: bool| {
+        for sm in &mesh.submeshes {
+            let mat_stem = if !sm.mtd_path.trim().is_empty() {
+                normalize_material_stem(&sm.mtd_path)
+            } else {
+                normalize_material_stem(&sm.material_name)
+            };
+            let mb = matbin_lib.and_then(|lib| {
+                lib.lookup(&sm.mtd_path)
+                    .or_else(|| lib.lookup(&sm.material_name))
+            });
+            let albedo_stem = sm
+                .albedo_tex_hint
+                .as_deref()
+                .map(normalize_material_stem)
+                .filter(|s| !s.is_empty() && !s.contains("systex") && !s.contains("dummy"))
+                .or_else(|| mb.and_then(|m| m.albedo_tex_stem.clone()));
+
+            let mut uv_scale = mb.map(|m| m.uv_scale).unwrap_or([1.0, 1.0]);
+            // Elden Ring 256m terrain MapPieces use [0..1] tile UVs tiled ~24-28x in the Mb4 shader
+            let mat_low = mat_stem.to_ascii_lowercase();
+            let is_terrain_grass = mat_low.contains("field_") && mat_low.contains("grass");
+            let is_terrain_beach = mat_low.contains("field_") && mat_low.contains("beach") && !mat_low.contains("wall");
+            if is_terrain_grass {
+                uv_scale = [28.0, 28.0];
+            } else if is_terrain_beach {
+                uv_scale = [22.0, 22.0];
+            }
+            let shader = mb.map(|m| m.shader_name.as_str()).unwrap_or("");
+            let is_veg = sm.is_speedtree || is_vegetation_aeg(model_tag);
+            let alpha_masked = mb.map(|m| m.alpha_masked).unwrap_or(false)
+                || (is_veg
+                    && (mat_low.contains("leaf")
+                        || mat_low.contains("foliage")
+                        || mat_low.contains("branch")
+                        || mat_low.contains("bush")
+                        || mat_low.contains("grass")
+                        || mat_low.contains("ivy")
+                        || mat_low.contains("frond")
+                        || mat_low.contains("[a]")));
+            let double_sided = force_double_sided
+                || !sm.cull_backfaces
+                || is_veg
+                || alpha_masked
+                || mb.map(|m| m.double_sided).unwrap_or(false);
+
+            let bucket_key = if let Some(ref ast) = albedo_stem {
+                format!(
+                    "tex_{}_{}_{}",
+                    ast,
+                    if is_terrain_grass { "grass" } else if is_terrain_beach { "beach" } else if is_veg { "veg" } else { "std" },
+                    if alpha_masked { "mask" } else { "op" }
+                )
+            } else {
+                format!("mat_{}", if mat_stem.is_empty() { "default" } else { &mat_stem })
+            };
+
+            let bucket = buckets.entry(bucket_key.clone()).or_insert_with(|| {
+                let (fallback_rgba, met, rough, heur_ds) =
+                    heuristic_pbr_for_material(&format!("{mat_stem} {model_tag}"), shader);
+                let base_color = if is_terrain_grass {
+                    // Sunlit Weeping Peninsula olive-moss grass biome tint over real ER ground albedo
+                    [0.54, 0.76, 0.38, 1.0]
+                } else if is_terrain_beach {
+                    [0.86, 0.80, 0.68, 1.0]
+                } else if is_veg && albedo_stem.is_some() {
+                    // Slightly lift dark SpeedTree foliage albedo for natural outdoor daylight readability
+                    [0.92, 1.0, 0.84, 1.0]
+                } else if albedo_stem.is_some() {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    fallback_rgba
+                };
+                MaterialBucket {
+                    name: if mat_stem.is_empty() {
+                        bucket_key
+                    } else {
+                        mat_stem.clone()
+                    },
+                    shader: shader.to_owned(),
+                    albedo_stem: albedo_stem.clone(),
+                    base_color,
+                    metallic: if albedo_stem.is_some() { 0.03 } else { met },
+                    roughness: if albedo_stem.is_some() { 0.87 } else { rough },
+                    alpha_masked,
+                    alpha_blend: false,
+                    double_sided: double_sided || heur_ds,
+                    is_marker: false,
+                    ..Default::default()
+                }
+            });
+
+            let base_v = bucket.positions.len() as u32;
+            for vi in 0..sm.positions.len() {
+                let wp = transform_point(sm.positions[vi], part.position, part.rotation, part.scale);
+                let wn = transform_normal(sm.normals[vi], part.rotation);
+                let uv = [
+                    sm.uvs[vi][0] * uv_scale[0],
+                    sm.uvs[vi][1] * uv_scale[1],
+                ];
+                bucket.positions.push(wp);
+                bucket.normals.push(wn);
+                bucket.uvs.push(uv);
+            }
+            for &[a, b, c] in &sm.triangles {
+                bucket.triangles.push([base_v + a, base_v + b, base_v + c]);
+            }
+        }
+    };
+
+    // Group 1: MapPieces (high-detail terrain / structural ground shell)
     let mut pieces_loaded = 0usize;
     for part in doc
         .parts
@@ -1180,68 +1404,106 @@ pub fn export_map_scene_for_studio3d(
         let Some(mesh) = mappiece_meshes.get(mname) else {
             continue;
         };
-        let base = mp_v.len() as u32;
-        for v in &mesh.vertices {
-            mp_v.push(transform_point(*v, part.position, part.rotation, part.scale));
-        }
-        for [a, b, c] in &mesh.triangles {
-            mp_t.push([base + a, base + b, base + c]);
-        }
+        append_flver_instance(mesh, part, mname, true);
         pieces_loaded += 1;
     }
-    if !mp_t.is_empty() {
-        groups.push(("ER_MapPieces_Terrain", mp_v, mp_t));
-    }
 
-    // Group 2: Architectural AEG Assets (prioritize largest structures so walls/arches/towers render first!)
-    let mut aeg_v = Vec::new();
-    let mut aeg_t = Vec::new();
+    // Group 2: Architectural AEG + SpeedTree Trees (primary tile + parent _01 fortress companion!)
     let mut asset_instances_loaded = 0usize;
-    let max_aeg_tris = 180_000usize;
+    let max_arch_tris = 1_150_000usize;
+    let max_veg_tris = 160_000usize;
+
     if max_assets > 0 {
-        let mut ranked_assets: Vec<(&MsbePart, f32)> = doc
+        // Deduplicate companion _01 parts that already exist at the same position in primary _00
+        let primary_aegs: Vec<&MsbePart> = doc
             .parts
             .iter()
             .filter(|p| p.part_type == PART_TYPE_ASSET)
-            .filter_map(|p| {
-                let mn = p.model_name.as_ref()?;
-                let (_, diag) = asset_meshes.get(mn)?;
-                let max_s = p.scale[0].abs().max(p.scale[1].abs()).max(p.scale[2].abs()).max(0.1);
-                Some((p, diag * max_s))
+            .collect();
+        let dedup_companion: Vec<&MsbePart> = companion_aeg_parts
+            .iter()
+            .filter(|cp| {
+                !primary_aegs.iter().any(|pp| {
+                    pp.model_name == cp.model_name
+                        && (pp.position[0] - cp.position[0]).abs() < 4.0
+                        && (pp.position[2] - cp.position[2]).abs() < 4.0
+                })
             })
             .collect();
-        ranked_assets.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        for (part, _size) in ranked_assets.into_iter().take(max_assets) {
-            let Some(ref mn) = part.model_name else {
+        let mut arch_ranked: Vec<(&MsbePart, f32)> = Vec::new();
+        let mut veg_ranked: Vec<(&MsbePart, f32)> = Vec::new();
+
+        for p in primary_aegs.into_iter().chain(dedup_companion.into_iter()) {
+            let Some(mn) = p.model_name.as_ref() else {
                 continue;
             };
-            let Some((mesh, _)) = asset_meshes.get(mn) else {
+            let Some((_, diag)) = asset_meshes.get(mn) else {
                 continue;
             };
-            if aeg_t.len() + mesh.triangles.len() > max_aeg_tris && asset_instances_loaded >= 40 {
+            if *diag <= 0.15 || !diag.is_finite() {
                 continue;
             }
-            let base = aeg_v.len() as u32;
-            for v in &mesh.vertices {
-                aeg_v.push(transform_point(*v, part.position, part.rotation, part.scale));
+            let max_s = p.scale[0]
+                .abs()
+                .max(p.scale[1].abs())
+                .max(p.scale[2].abs())
+                .clamp(0.1, 25.0);
+            let score = *diag * max_s;
+            if is_vegetation_aeg(mn) {
+                veg_ranked.push((p, score));
+            } else {
+                arch_ranked.push((p, score));
             }
-            for [a, b, c] in &mesh.triangles {
-                aeg_t.push([base + a, base + b, base + c]);
+        }
+        arch_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        veg_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        // Dedicated budget 1: Castle architecture, cliffs, walls, towers, bridges
+        let veg_reserve = (max_assets / 4).clamp(32, 85).min(veg_ranked.len());
+        let arch_limit = max_assets.saturating_sub(veg_reserve);
+        let mut arch_loaded = 0usize;
+        let mut arch_tris = 0usize;
+        for (part, _score) in arch_ranked {
+            if arch_loaded >= arch_limit {
+                break;
             }
+            let Some(ref mn) = part.model_name else { continue };
+            let Some((mesh, _)) = asset_meshes.get(mn) else { continue };
+            let mtris = mesh.total_triangles();
+            if arch_tris + mtris > max_arch_tris && arch_loaded >= 110 {
+                continue;
+            }
+            append_flver_instance(mesh, part, mn, false);
+            arch_tris += mtris;
+            arch_loaded += 1;
+            asset_instances_loaded += 1;
+        }
+
+        // Dedicated budget 2: SpeedTree trees, cypresses, bushes & foliage (guaranteed!)
+        let mut veg_loaded = 0usize;
+        let mut veg_tris = 0usize;
+        for (part, _score) in veg_ranked {
+            if veg_loaded >= veg_reserve && asset_instances_loaded >= max_assets {
+                break;
+            }
+            if veg_loaded >= 90 {
+                break;
+            }
+            let Some(ref mn) = part.model_name else { continue };
+            let Some((mesh, _)) = asset_meshes.get(mn) else { continue };
+            let mtris = mesh.total_triangles();
+            if veg_tris + mtris > max_veg_tris && veg_loaded >= 24 {
+                continue;
+            }
+            append_flver_instance(mesh, part, mn, true);
+            veg_tris += mtris;
+            veg_loaded += 1;
             asset_instances_loaded += 1;
         }
     }
-    if !aeg_t.is_empty() {
-        groups.push(("ER_Architecture_AEG", aeg_v, aeg_t));
-    }
 
-    // Group 3: Riding & Fast-Travel Restriction Cubes ONLY (never emit huge opaque
-    // EnvironmentMapEffectBox / MufflingBox volumes that would engulf the castle geometry!)
-    let mut nohorse_v = Vec::new();
-    let mut nohorse_t = Vec::new();
-    let mut other_reg_v = Vec::new();
-    let mut other_reg_t = Vec::new();
+    // Group 3: Riding & Fast-Travel Restriction Cubes ONLY (translucent crimson glass so they never block view!)
     let mut regions_added = 0usize;
     if include_regions {
         for r in &doc.regions {
@@ -1257,54 +1519,81 @@ pub fn export_map_scene_for_studio3d(
             } else {
                 [2.5, 2.5, 2.5]
             };
-            if is_nohorse {
-                push_box_geometry(&mut nohorse_v, &mut nohorse_t, r.position, r.rotation, dims);
+            let key = if is_nohorse {
+                "zz_ER_HorseRideOverride_Cubes"
             } else {
-                push_box_geometry(&mut other_reg_v, &mut other_reg_t, r.position, r.rotation, dims);
-            }
+                "zz_ER_FastTravel_Regions"
+            };
+            let bucket = buckets.entry(key.to_owned()).or_insert_with(|| MaterialBucket {
+                name: key.trim_start_matches("zz_").to_owned(),
+                base_color: if is_nohorse {
+                    [0.92, 0.20, 0.16, 0.30]
+                } else {
+                    [0.24, 0.56, 0.92, 0.28]
+                },
+                metallic: 0.0,
+                roughness: 0.35,
+                alpha_blend: true,
+                double_sided: true,
+                is_marker: true,
+                ..Default::default()
+            });
+            push_box_to_bucket(bucket, r.position, r.rotation, dims);
             regions_added += 1;
         }
     }
-    if !nohorse_t.is_empty() {
-        groups.push(("ER_HorseRideOverride_Cubes", nohorse_v, nohorse_t));
-    }
-    if !other_reg_t.is_empty() {
-        groups.push(("ER_Map_Regions", other_reg_v, other_reg_t));
-    }
 
-    // Group 4: Enemy / Boss Spawn Markers
-    let mut enemy_v = Vec::new();
-    let mut enemy_t = Vec::new();
+    // Group 4: Enemy / Boss Spawn Markers (only when explicitly requested)
     let mut enemies_added = 0usize;
     if include_enemies {
+        let mut eb = MaterialBucket {
+            name: "ER_Enemy_Spawns".into(),
+            base_color: [0.95, 0.58, 0.14, 0.88],
+            metallic: 0.1,
+            roughness: 0.45,
+            double_sided: true,
+            is_marker: true,
+            ..Default::default()
+        };
         for p in doc.parts.iter().filter(|p| p.part_type == PART_TYPE_ENEMY) {
-            push_box_geometry(&mut enemy_v, &mut enemy_t, p.position, p.rotation, [1.2, 1.2, 2.4]);
+            push_box_to_bucket(&mut eb, p.position, p.rotation, [1.0, 1.0, 2.2]);
             enemies_added += 1;
         }
-    }
-    if !enemy_t.is_empty() {
-        groups.push(("ER_Enemy_Spawns", enemy_v, enemy_t));
+        if !eb.triangles.is_empty() {
+            buckets.insert("zz_ER_Enemy_Spawns".into(), eb);
+        }
     }
 
-    // Compute raw world bounding box (preferring MapPiece + AEG geometry so far outlier triggers don't skew framing)
+    // Compute robust outlier-proof world bounding box from real map geometry
     let mut raw_min = [f32::INFINITY; 3];
     let mut raw_max = [f32::NEG_INFINITY; 3];
-    for (gname, verts, _) in &groups {
-        if *gname == "ER_MapPieces_Terrain" || *gname == "ER_Architecture_AEG" {
-            for v in verts {
-                for k in 0..3 {
-                    raw_min[k] = raw_min[k].min(v[k]);
-                    raw_max[k] = raw_max[k].max(v[k]);
+    for b in buckets.values().filter(|b| !b.is_marker) {
+        for &[i0, i1, i2] in &b.triangles {
+            for idx in [i0 as usize, i1 as usize, i2 as usize] {
+                let v = b.positions[idx];
+                if v[0].is_finite()
+                    && v[1].is_finite()
+                    && v[2].is_finite()
+                    && v[0].abs() < 10_000.0
+                    && v[1].abs() < 10_000.0
+                    && v[2].abs() < 10_000.0
+                {
+                    for k in 0..3 {
+                        raw_min[k] = raw_min[k].min(v[k]);
+                        raw_max[k] = raw_max[k].max(v[k]);
+                    }
                 }
             }
         }
     }
     if !raw_min[0].is_finite() {
-        for (_, verts, _) in &groups {
-            for v in verts {
-                for k in 0..3 {
-                    raw_min[k] = raw_min[k].min(v[k]);
-                    raw_max[k] = raw_max[k].max(v[k]);
+        for b in buckets.values() {
+            for v in &b.positions {
+                if v[0].is_finite() && v[1].is_finite() && v[2].is_finite() {
+                    for k in 0..3 {
+                        raw_min[k] = raw_min[k].min(v[k]);
+                        raw_max[k] = raw_max[k].max(v[k]);
+                    }
                 }
             }
         }
@@ -1329,53 +1618,95 @@ pub fn export_map_scene_for_studio3d(
         1.0
     };
 
-    let mut obj = String::with_capacity(4 * 1024 * 1024);
-    let _ = writeln!(
-        obj,
-        "# QuickAgent AI Smithbox Zero-Unpack Map Export: {map_id} (scale={scale_applied:.5})"
-    );
-    let mut v_base = 0usize;
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
     let mut total_verts = 0usize;
     let mut total_tris = 0usize;
     let mut out_min = [f32::INFINITY; 3];
     let mut out_max = [f32::NEG_INFINITY; 3];
+    let mut textures_embedded = 0usize;
+    let materials_count = buckets.values().filter(|b| !b.triangles.is_empty()).count();
 
-    for (gname, verts, tris) in groups {
-        let _ = writeln!(obj, "o {gname}");
-        for v in &verts {
-            let p = if fit_extent > 0.0 {
-                [
-                    (v[0] - world_center_offset[0]) * scale_applied,
-                    (v[1] - world_center_offset[1]) * scale_applied,
-                    (v[2] - world_center_offset[2]) * scale_applied,
-                ]
-            } else {
-                *v
-            };
-            for k in 0..3 {
-                out_min[k] = out_min[k].min(p[k]);
-                out_max[k] = out_max[k].max(p[k]);
+    if is_glb {
+        // Stream & decode all unique Elden Ring AET DDS albedo textures in parallel via rayon!
+        let mut tex_jobs: Vec<(String, bool)> = Vec::new();
+        let mut seen_stems: HashMap<String, bool> = HashMap::new();
+        for b in buckets.values().filter(|b| !b.triangles.is_empty()) {
+            if let Some(ref stem) = b.albedo_stem {
+                let entry = seen_stems.entry(stem.clone()).or_insert(false);
+                if b.alpha_masked {
+                    *entry = true;
+                }
             }
-            let _ = writeln!(obj, "v {:.4} {:.4} {:.4}", p[0], p[1], p[2]);
         }
-        for [a, b, c] in &tris {
-            let _ = writeln!(
-                obj,
-                "f {} {} {}",
-                v_base + *a as usize + 1,
-                v_base + *b as usize + 1,
-                v_base + *c as usize + 1
-            );
+        for (stem, need_alpha) in seen_stems {
+            tex_jobs.push((stem, need_alpha));
         }
-        v_base += verts.len();
-        total_verts += verts.len();
-        total_tris += tris.len();
-    }
 
-    if let Some(parent) = out_obj.parent() {
-        fs::create_dir_all(parent)?;
+        let decoded_textures: HashMap<String, EncodedGlbTexture> = tex_jobs
+            .par_iter()
+            .filter_map(|(stem, need_alpha)| {
+                let enc = fetch_albedo_texture_for_glb(vfs, stem, *need_alpha, 256, tc)?;
+                Some((stem.clone(), enc))
+            })
+            .collect();
+
+        let (v_cnt, t_cnt, tex_cnt, mn, mx) = write_buckets_as_glb(
+            &buckets,
+            &decoded_textures,
+            map_id,
+            world_center_offset,
+            scale_applied,
+            fit_extent > 0.0,
+            out_path,
+        )?;
+        total_verts = v_cnt;
+        total_tris = t_cnt;
+        textures_embedded = tex_cnt;
+        out_min = mn;
+        out_max = mx;
+    } else {
+        let mut obj = String::with_capacity(4 * 1024 * 1024);
+        let _ = writeln!(
+            obj,
+            "# QuickAgent AI Smithbox Zero-Unpack Map Export: {map_id} (scale={scale_applied:.5})"
+        );
+        let mut v_base = 0usize;
+        for b in buckets.values().filter(|b| !b.triangles.is_empty()) {
+            let _ = writeln!(obj, "o {}", b.name);
+            for v in &b.positions {
+                let p = if fit_extent > 0.0 {
+                    [
+                        (v[0] - world_center_offset[0]) * scale_applied,
+                        (v[1] - world_center_offset[1]) * scale_applied,
+                        (v[2] - world_center_offset[2]) * scale_applied,
+                    ]
+                } else {
+                    *v
+                };
+                for k in 0..3 {
+                    out_min[k] = out_min[k].min(p[k]);
+                    out_max[k] = out_max[k].max(p[k]);
+                }
+                let _ = writeln!(obj, "v {:.4} {:.4} {:.4}", p[0], p[1], p[2]);
+            }
+            for [a, b_i, c] in &b.triangles {
+                let _ = writeln!(
+                    obj,
+                    "f {} {} {}",
+                    v_base + *a as usize + 1,
+                    v_base + *b_i as usize + 1,
+                    v_base + *c as usize + 1
+                );
+            }
+            v_base += b.positions.len();
+            total_verts += b.positions.len();
+            total_tris += b.triangles.len();
+        }
+        fs::write(out_path, &obj)?;
     }
-    fs::write(out_obj, &obj)?;
 
     if !out_min[0].is_finite() {
         out_min = [0.0; 3];
@@ -1384,7 +1715,7 @@ pub fn export_map_scene_for_studio3d(
 
     Ok(MapStudio3dExportReport {
         map_id: map_id.to_owned(),
-        obj_path: clean_path_display(out_obj),
+        obj_path: clean_path_display(out_path),
         msb_source: format!("{msb_src:?}"),
         map_pieces_loaded: pieces_loaded,
         asset_models_decoded: asset_meshes.len(),
@@ -1393,9 +1724,317 @@ pub fn export_map_scene_for_studio3d(
         enemy_markers_added: enemies_added,
         total_vertices: total_verts,
         total_triangles: total_tris,
+        textures_embedded,
+        materials_count,
+        companion_tile_merged,
         scale_applied,
         world_center_offset,
         bbox_min: out_min,
         bbox_max: out_max,
     })
+}
+
+fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn write_buckets_as_glb(
+    buckets: &BTreeMap<String, MaterialBucket>,
+    decoded_textures: &HashMap<String, EncodedGlbTexture>,
+    map_id: &str,
+    center: [f32; 3],
+    scale: f32,
+    apply_fit: bool,
+    out_glb: &Path,
+) -> Result<(usize, usize, usize, [f32; 3], [f32; 3])> {
+    use serde_json::{Value, json};
+
+    let mut bin: Vec<u8> = Vec::with_capacity(8 * 1024 * 1024);
+    let mut buffer_views: Vec<Value> = Vec::new();
+    let mut accessors: Vec<Value> = Vec::new();
+    let mut materials: Vec<Value> = Vec::new();
+    let mut meshes: Vec<Value> = Vec::new();
+    let mut nodes: Vec<Value> = Vec::new();
+    let mut root_nodes: Vec<usize> = Vec::new();
+    let mut images: Vec<Value> = Vec::new();
+    let mut textures: Vec<Value> = Vec::new();
+    let mut embedded_tex_index: HashMap<String, (usize, bool)> = HashMap::new();
+
+    let push_bytes = |bin: &mut Vec<u8>, bytes: &[u8]| -> (usize, usize) {
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let off = bin.len();
+        bin.extend_from_slice(bytes);
+        (off, bytes.len())
+    };
+
+    let mut total_verts = 0usize;
+    let mut total_tris = 0usize;
+    let mut out_min = [f32::INFINITY; 3];
+    let mut out_max = [f32::NEG_INFINITY; 3];
+
+    for b in buckets.values() {
+        if b.triangles.is_empty() || b.positions.is_empty() {
+            continue;
+        }
+        // Compact referenced vertices only (drops unreferenced LOD1/2 VB vertices & tightens GLB bbox!)
+        let mut remap: Vec<u32> = vec![u32::MAX; b.positions.len()];
+        let mut compact_indices: Vec<u32> = Vec::with_capacity(b.triangles.len() * 3);
+        let mut compact_orig: Vec<usize> = Vec::new();
+        for &[a, b_i, c] in &b.triangles {
+            for idx in [a as usize, b_i as usize, c as usize] {
+                if idx >= b.positions.len() {
+                    continue;
+                }
+                if remap[idx] == u32::MAX {
+                    remap[idx] = compact_orig.len() as u32;
+                    compact_orig.push(idx);
+                }
+                compact_indices.push(remap[idx]);
+            }
+        }
+        let v_count = compact_orig.len();
+        let i_count = compact_indices.len();
+        if v_count == 0 || i_count < 3 {
+            continue;
+        }
+
+        let mut pos_bytes = Vec::with_capacity(v_count * 12);
+        let mut norm_bytes = Vec::with_capacity(v_count * 12);
+        let mut uv_bytes = Vec::with_capacity(v_count * 8);
+        let mut idx_bytes = Vec::with_capacity(i_count * 4);
+        let mut min_p = [f32::INFINITY; 3];
+        let mut max_p = [f32::NEG_INFINITY; 3];
+
+        for &vi in &compact_orig {
+            let v = b.positions[vi];
+            let p = if apply_fit {
+                [
+                    (v[0] - center[0]) * scale,
+                    (v[1] - center[1]) * scale,
+                    (v[2] - center[2]) * scale,
+                ]
+            } else {
+                v
+            };
+            let p = [
+                if p[0].is_finite() { p[0] } else { 0.0 },
+                if p[1].is_finite() { p[1] } else { 0.0 },
+                if p[2].is_finite() { p[2] } else { 0.0 },
+            ];
+            for k in 0..3 {
+                min_p[k] = min_p[k].min(p[k]);
+                max_p[k] = max_p[k].max(p[k]);
+                out_min[k] = out_min[k].min(p[k]);
+                out_max[k] = out_max[k].max(p[k]);
+                pos_bytes.extend_from_slice(&p[k].to_le_bytes());
+            }
+            let n = b.normals[vi];
+            for k in 0..3 {
+                let nf = if n[k].is_finite() { n[k] } else if k == 1 { 1.0 } else { 0.0 };
+                norm_bytes.extend_from_slice(&nf.to_le_bytes());
+            }
+            let uv = b.uvs[vi];
+            let u = if uv[0].is_finite() { uv[0] } else { 0.0 };
+            let vv = if uv[1].is_finite() { uv[1] } else { 0.0 };
+            uv_bytes.extend_from_slice(&u.to_le_bytes());
+            uv_bytes.extend_from_slice(&vv.to_le_bytes());
+        }
+        for idx in compact_indices {
+            idx_bytes.extend_from_slice(&idx.to_le_bytes());
+        }
+
+        let (p_off, p_len) = push_bytes(&mut bin, &pos_bytes);
+        let p_bv = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": p_off, "byteLength": p_len, "target": 34962 }));
+        let p_acc = accessors.len();
+        accessors.push(json!({
+            "bufferView": p_bv,
+            "componentType": 5126,
+            "count": v_count,
+            "type": "VEC3",
+            "min": min_p,
+            "max": max_p,
+        }));
+
+        let (n_off, n_len) = push_bytes(&mut bin, &norm_bytes);
+        let n_bv = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": n_off, "byteLength": n_len, "target": 34962 }));
+        let n_acc = accessors.len();
+        accessors.push(json!({
+            "bufferView": n_bv,
+            "componentType": 5126,
+            "count": v_count,
+            "type": "VEC3",
+        }));
+
+        let (u_off, u_len) = push_bytes(&mut bin, &uv_bytes);
+        let u_bv = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": u_off, "byteLength": u_len, "target": 34962 }));
+        let u_acc = accessors.len();
+        accessors.push(json!({
+            "bufferView": u_bv,
+            "componentType": 5126,
+            "count": v_count,
+            "type": "VEC2",
+        }));
+
+        let (i_off, i_len) = push_bytes(&mut bin, &idx_bytes);
+        let i_bv = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": i_off, "byteLength": i_len, "target": 34963 }));
+        let i_acc = accessors.len();
+        accessors.push(json!({
+            "bufferView": i_bv,
+            "componentType": 5125,
+            "count": i_count,
+            "type": "SCALAR",
+        }));
+
+        // Resolve optional embedded Elden Ring DDS -> JPEG/PNG texture
+        let mut tex_slot: Option<(usize, bool)> = None;
+        if let Some(ref stem) = b.albedo_stem {
+            if let Some(&existing) = embedded_tex_index.get(stem) {
+                tex_slot = Some(existing);
+            } else if let Some(enc) = decoded_textures.get(stem) {
+                let (img_off, img_len) = push_bytes(&mut bin, &enc.bytes);
+                let img_bv = buffer_views.len();
+                buffer_views.push(json!({ "buffer": 0, "byteOffset": img_off, "byteLength": img_len }));
+                let img_idx = images.len();
+                images.push(json!({
+                    "bufferView": img_bv,
+                    "mimeType": enc.mime_type,
+                    "name": stem,
+                }));
+                let t_idx = textures.len();
+                textures.push(json!({ "source": img_idx }));
+                embedded_tex_index.insert(stem.clone(), (t_idx, enc.has_alpha_cutout));
+                tex_slot = Some((t_idx, enc.has_alpha_cutout));
+            }
+        }
+
+        // Convert sRGB tint/fallback colors to glTF linear baseColorFactor
+        let (base_lin, has_tex_alpha) = if let Some((_, has_a)) = tex_slot {
+            let c = b.base_color;
+            (
+                [
+                    srgb_to_linear(c[0].clamp(0.0, 1.0)),
+                    srgb_to_linear(c[1].clamp(0.0, 1.0)),
+                    srgb_to_linear(c[2].clamp(0.0, 1.0)),
+                    c[3].clamp(0.0, 1.0),
+                ],
+                has_a,
+            )
+        } else {
+            let (fallback, _, _, _) = heuristic_pbr_for_material(&b.name, &b.shader);
+            let c = if b.is_marker { b.base_color } else { fallback };
+            (
+                [
+                    srgb_to_linear(c[0].clamp(0.0, 1.0)),
+                    srgb_to_linear(c[1].clamp(0.0, 1.0)),
+                    srgb_to_linear(c[2].clamp(0.0, 1.0)),
+                    c[3].clamp(0.0, 1.0),
+                ],
+                false,
+            )
+        };
+
+        let mat_idx = materials.len();
+        let mut pbr = json!({
+            "baseColorFactor": base_lin,
+            "metallicFactor": b.metallic.clamp(0.0, 1.0),
+            "roughnessFactor": b.roughness.clamp(0.05, 1.0),
+        });
+        if let Some((t_idx, _)) = tex_slot {
+            pbr["baseColorTexture"] = json!({ "index": t_idx });
+        }
+        let mut mat = json!({
+            "name": b.name,
+            "pbrMetallicRoughness": pbr,
+            "doubleSided": b.double_sided || has_tex_alpha,
+        });
+        if b.alpha_blend || base_lin[3] < 0.99 {
+            mat["alphaMode"] = json!("BLEND");
+        } else if has_tex_alpha {
+            mat["alphaMode"] = json!("MASK");
+            mat["alphaCutoff"] = json!(0.42);
+        }
+        materials.push(mat);
+
+        let mesh_idx = meshes.len();
+        meshes.push(json!({
+            "name": b.name,
+            "primitives": [{
+                "attributes": {
+                    "POSITION": p_acc,
+                    "NORMAL": n_acc,
+                    "TEXCOORD_0": u_acc,
+                },
+                "indices": i_acc,
+                "material": mat_idx,
+            }]
+        }));
+
+        let node_idx = nodes.len();
+        nodes.push(json!({ "name": b.name, "mesh": mesh_idx }));
+        root_nodes.push(node_idx);
+
+        total_verts += v_count;
+        total_tris += b.triangles.len();
+    }
+
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+
+    let mut doc = json!({
+        "asset": { "version": "2.0", "generator": "QuickAgent SoulsMod Studio (Zero-Unpack Elden Ring PBR)" },
+        "scene": 0,
+        "scenes": [{ "name": map_id, "nodes": root_nodes }],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials,
+        "accessors": accessors,
+        "bufferViews": buffer_views,
+        "buffers": [{ "byteLength": bin.len() }],
+    });
+    if !images.is_empty() {
+        doc["images"] = Value::Array(images);
+        doc["textures"] = Value::Array(textures);
+    }
+
+    let mut json_bytes = serde_json::to_vec(&doc)?;
+    while json_bytes.len() % 4 != 0 {
+        json_bytes.push(b' ');
+    }
+
+    const GLB_MAGIC: u32 = 0x4654_6C67;
+    const GLB_VERSION: u32 = 2;
+    const CHUNK_JSON: u32 = 0x4E4F_534A;
+    const CHUNK_BIN: u32 = 0x004E_4942;
+
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+    out.extend_from_slice(&GLB_VERSION.to_le_bytes());
+    out.extend_from_slice(&(total_len as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+    out.extend_from_slice(&bin);
+
+    fs::write(out_glb, &out)?;
+    Ok((
+        total_verts,
+        total_tris,
+        embedded_tex_index.len(),
+        out_min,
+        out_max,
+    ))
 }

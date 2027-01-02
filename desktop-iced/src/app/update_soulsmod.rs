@@ -605,11 +605,14 @@ impl QuickAgentApp {
                             state.import_asset_request = state.import_asset_request.wrapping_add(1);
                             let request = state.import_asset_request;
                             let doc_gen = state.document_generation;
-                            return self.update_studio3d(Studio3DMessage::ImportAssetPath {
+                            let task = self.update_studio3d(Studio3DMessage::ImportAssetPath {
                                 request,
                                 doc_gen,
                                 path: Some(obj_path),
                             });
+                            // Clear active selection so XYZ gizmo arrows don't clutter the panoramic map view
+                            self.state.studio3d.scene.select_one(None);
+                            return task;
                         }
                     }
                     Err(e) => {
@@ -858,16 +861,16 @@ impl QuickAgentApp {
                 st.last_error = None;
                 st.map_id = map_id.clone();
                 st.status_text = format!(
-                    "正在零解包流式解码 {map_id} 地形 + AEG 建筑 FLVER2 并送入 Studio3D…"
+                    "正在零解包流式解码 {map_id} 地形 + 建筑 + 树木 + PBR 贴图并送入 Studio3D…"
                 );
                 let payload = json!({
                     "action": "msb_export_studio3d",
                     "map_id": map_id,
                     "max_map_pieces": 24,
-                    "max_assets": 220,
+                    "max_assets": 420,
                     "include_regions": true,
-                    "include_enemies": true,
-                    "fit_extent": 14.0,
+                    "include_enemies": false,
+                    "fit_extent": 18.0,
                     "vanilla_dir": st.vanilla_dir,
                     "mod_a_dir": st.mod_a_dir,
                     "output_dir": st.output_dir,
@@ -892,22 +895,33 @@ impl QuickAgentApp {
                             let mid = v["map_id"].as_str().unwrap_or("");
                             let aeg = v["asset_instances_loaded"].as_u64().unwrap_or(0);
                             let tris = v["total_triangles"].as_u64().unwrap_or(0);
+                            let texs = v["textures_embedded"].as_u64().unwrap_or(0);
                             self.state.soulsmod_studio.last_exported_obj = Some(obj_path.clone());
                             self.state.soulsmod_studio.status_text = format!(
-                                "地图 {mid} 已零解包送入 Studio3D（{aeg} 建筑实例 · {tris} 三角面）"
+                                "地图 {mid} 已零解包送入 Studio3D（{aeg} 建筑/树木 · {texs} 张真实贴图 · {tris} 面）"
                             );
                             self.state.active_dock = ActiveDock::Studio3D;
                             self.state.last_office_dock = Some(ActiveDock::Studio3D);
                             self.state.studio_home_slot = None;
+                            // Clear default "工位实验室 · 原木日光" office room before importing the Elden Ring world!
+                            let _ = self.update_studio3d(Studio3DMessage::Edit(
+                                qa_3d_core::Edit::NewScene {
+                                    title: Some(format!("艾尔登法环 · {mid}")),
+                                },
+                            ));
+                            self.state.studio3d.scene.show_grid = false;
                             let state = &mut self.state.studio3d;
                             state.import_asset_request = state.import_asset_request.wrapping_add(1);
                             let request = state.import_asset_request;
                             let doc_gen = state.document_generation;
-                            return self.update_studio3d(Studio3DMessage::ImportAssetPath {
+                            let task = self.update_studio3d(Studio3DMessage::ImportAssetPath {
                                 request,
                                 doc_gen,
                                 path: Some(obj_path),
                             });
+                            // Clear active selection so XYZ gizmo arrows don't clutter the panoramic map view
+                            self.state.studio3d.scene.select_one(None);
+                            return task;
                         }
                     }
                     Err(e) => {

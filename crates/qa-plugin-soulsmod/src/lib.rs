@@ -14,6 +14,7 @@ pub mod msb;
 pub mod pipeline;
 pub mod regulation;
 pub mod routes;
+pub mod tpf;
 pub mod workspace;
 
 pub use workspace::{SoulsModSnapshot, SoulsModWorkspace, global_workspace};
@@ -758,5 +759,68 @@ end"#;
         assert_eq!(after.horse_block_regions, 0, "all HorseRideOverride Block cubes must be cleared");
         assert_eq!(after.collision_disable_torrent_count, 0, "all Collision.DisableTorrent must be cleared");
         let _ = std::fs::remove_dir_all(&tmp_out);
+    }
+
+    #[test]
+    fn tpf_bc1_and_textured_castle_morne_glb_when_present() {
+        // 1. Offline pure-Rust synthetic BC1 4x4 DDS decode unit test (always runs on CI!)
+        let mut dds = vec![0u8; 128 + 8];
+        dds[0..4].copy_from_slice(b"DDS ");
+        dds[12..16].copy_from_slice(&4u32.to_le_bytes()); // height
+        dds[16..20].copy_from_slice(&4u32.to_le_bytes()); // width
+        dds[28..32].copy_from_slice(&1u32.to_le_bytes()); // mips
+        dds[80..84].copy_from_slice(&0x4u32.to_le_bytes()); // DDPF_FOURCC
+        dds[84..88].copy_from_slice(b"DXT1");
+        // c0 = pure green (0x07E0), c1 = pure red (0xF800) -> opaque 4-color block
+        dds[128..130].copy_from_slice(&0xF800u16.to_le_bytes());
+        dds[130..132].copy_from_slice(&0x07E0u16.to_le_bytes());
+        dds[132..136].copy_from_slice(&0x5555_0000u32.to_le_bytes()); // top 8 red, bottom 8 green
+        let decoded = tpf::decode_dds_to_rgba(&dds, 256).expect("decode synthetic DXT1 DDS");
+        assert_eq!((decoded.width, decoded.height), (4, 4));
+        assert_eq!(&decoded.rgba[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&decoded.rgba[8 * 4..8 * 4 + 4], &[0, 255, 0, 255]);
+
+        // 2. Live zero-unpack Castle Morne (m60_43_31_00 + m60_21_15_01) textured GLB export!
+        let game_dir = std::path::Path::new(r"E:\SteamLibrary\steamapps\common\ELDEN RING\Game");
+        if !game_dir.join("eldenring.exe").is_file() || !game_dir.join("Data0.bhd").is_file() {
+            return;
+        }
+        let mod_a = std::path::Path::new(r"D:\downloads\ConvergenceER-3.0.4\ConvergenceER");
+        let vfs = bhd5::EldenVfs::mount(game_dir, mod_a.is_dir().then_some(mod_a), None).unwrap();
+        let tc = dcx::discover_toolchain(&[game_dir.to_path_buf()]);
+        let out_glb = std::env::temp_dir().join("qa_test_castle_morne_textured.glb");
+        let t0 = std::time::Instant::now();
+        let rep = msb::export_map_scene_for_studio3d(
+            &vfs,
+            "m60_43_31_00",
+            &out_glb,
+            24,
+            320,
+            true,
+            false,
+            18.0,
+            &tc,
+        )
+        .expect("export textured Castle Morne GLB");
+        let glb_mb = std::fs::metadata(&out_glb).unwrap().len() as f64 / (1024.0 * 1024.0);
+        println!(
+            "CASTLE MORNE TEXTURED GLB ({} ms, {:.2} MB): companion={:?} pieces={} aeg_inst={} mats={} texs={} tris={} scale={:.5} bbox={:?}..{:?}",
+            t0.elapsed().as_millis(),
+            glb_mb,
+            rep.companion_tile_merged,
+            rep.map_pieces_loaded,
+            rep.asset_instances_loaded,
+            rep.materials_count,
+            rep.textures_embedded,
+            rep.total_triangles,
+            rep.scale_applied,
+            rep.bbox_min,
+            rep.bbox_max
+        );
+        assert_eq!(rep.companion_tile_merged.as_deref(), Some("m60_21_15_01"));
+        assert!(rep.textures_embedded >= 15, "expected >=15 real Elden Ring PBR textures embedded, got {}", rep.textures_embedded);
+        assert!(rep.scale_applied > 0.01 && rep.scale_applied < 1.0, "bbox must not be squashed by outlier vertices: scale={}", rep.scale_applied);
+        assert!(rep.total_triangles > 40_000, "expected rich Castle Morne geometry");
+        let _ = std::fs::remove_file(&out_glb);
     }
 }

@@ -11,6 +11,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 use serde_json::Value;
 
 const ICONIC_MAPS: &[(&str, &str, &str)] = &[
+    ("m60_43_31_00", "摩恩城 (Castle Morne · 全纹理)", "啜泣半岛 · 含草地/城堡/树木"),
     ("m28_00_00_00", "米德拉府邸 (癫火之王别墅)", "DLC · 黄金树幽影"),
     ("m61_47_35_00", "谷底森林 (癫火空白深渊)", "DLC · 黄金树幽影"),
     ("m10_00_00_00", "史东薇尔城 (Stormveil)", "本体 · 禁马高发区"),

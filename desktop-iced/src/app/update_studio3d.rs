@@ -1106,11 +1106,24 @@ impl QuickAgentApp {
                             self.state.last_office_dock = Some(ActiveDock::Studio3D);
                             self.state.studio_home_slot = None;
                         }
-                        if let Some(import_path) = actions.iter().rev().find_map(|a| {
-                            (a["action"].as_str() == Some("import_asset"))
-                                .then(|| a["params"]["path"].as_str().map(ToOwned::to_owned))
-                                .flatten()
-                        }) {
+                        if let Some((import_path, clear_scene, scene_title)) =
+                            actions.iter().rev().find_map(|a| {
+                                (a["action"].as_str() == Some("import_asset"))
+                                    .then(|| {
+                                        let p = a["params"]["path"].as_str().map(ToOwned::to_owned)?;
+                                        let clear = a["params"]["clear_scene"].as_bool().unwrap_or(false);
+                                        let title = a["params"]["scene_title"].as_str().map(ToOwned::to_owned);
+                                        Some((p, clear, title))
+                                    })
+                                    .flatten()
+                            })
+                        {
+                            if clear_scene {
+                                let _ = self.update_studio3d(Studio3DMessage::Edit(
+                                    Edit::NewScene { title: scene_title },
+                                ));
+                                self.state.studio3d.scene.show_grid = false;
+                            }
                             let state = &mut self.state.studio3d;
                             state.import_asset_request = state.import_asset_request.wrapping_add(1);
                             let request = state.import_asset_request;

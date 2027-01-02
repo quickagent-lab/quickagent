@@ -11,6 +11,7 @@ axum = "0.8"
 base64 = "0.22"
 chrono = "0.4"
 flate2 = "1"
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg"] }
 libloading = "0.8"
 num-bigint = "0.4"
 quick-xml = "0.41"

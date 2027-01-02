@@ -401,12 +401,15 @@ pub(crate) async fn execute_tool(
             notify_ui("sync_state", false, json!({ "source": name }));
             if open_3d {
                 if let Some(obj_path) = res["obj_path"].as_str() {
+                    let mid = res["map_id"].as_str().unwrap_or("EldenRing");
                     push_studio_action(
                         "studio3d",
                         "import_asset",
                         json!({
                             "path": obj_path,
                             "focus": true,
+                            "clear_scene": true,
+                            "scene_title": format!("艾尔登法环 · {mid}"),
                             "source": "soulsmod_map",
                         }),
                     );

@@ -13,6 +13,7 @@ use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::UNIX_EPOCH,
 };
 
@@ -254,6 +255,7 @@ pub struct EldenVfs {
     bdt_paths: Vec<(String, PathBuf)>,
     archive_infos: Vec<ArchiveMountInfo>,
     index: HashMap<u64, BhdEntry>,
+    matbin_cache: OnceLock<crate::tpf::MatbinLibrary>,
 }
 
 fn read_u32_le(data: &[u8], off: usize) -> Result<u32> {
@@ -390,7 +392,14 @@ impl EldenVfs {
             bdt_paths,
             archive_infos,
             index,
+            matbin_cache: OnceLock::new(),
         })
+    }
+
+    /// Lazily load and cache Elden Ring's `allmaterial.matbinbnd.dcx` (+ DLC) material-to-texture library.
+    pub fn matbin_library(&self, tc: &crate::dcx::ExternalToolchain) -> &crate::tpf::MatbinLibrary {
+        self.matbin_cache
+            .get_or_init(|| crate::tpf::MatbinLibrary::load_from_vfs(self, tc))
     }
 
     pub fn status(&self) -> VfsStatus {
