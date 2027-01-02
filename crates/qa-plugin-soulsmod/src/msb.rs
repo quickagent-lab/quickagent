@@ -1015,6 +1015,7 @@ fn parse_overworld_parent_tile(map_id: &str) -> Option<(String, [f32; 3])> {
 fn load_flver_scene_from_vfs(
     vfs: &EldenVfs,
     vpath: &str,
+    prefer_lod: u8,
     tc: &ExternalToolchain,
 ) -> Option<Flver2SceneMesh> {
     let (bnd_bytes, _) = vfs.read_file(vpath).ok()?;
@@ -1024,7 +1025,7 @@ fn load_flver_scene_from_vfs(
         (bnd_bytes, DcxCodec::Dflt)
     };
     if decomp.starts_with(b"FLVER\0") {
-        return Flver2SceneMesh::parse(&decomp).ok();
+        return Flver2SceneMesh::parse_with_lod(&decomp, prefer_lod).ok();
     }
     let bnd = Bnd4Archive::parse(&decomp).ok()?;
     let fentry = bnd
@@ -1039,7 +1040,7 @@ fn load_flver_scene_from_vfs(
     } else {
         fentry.data.clone()
     };
-    Flver2SceneMesh::parse(&inner).ok()
+    Flver2SceneMesh::parse_with_lod(&inner, prefer_lod).ok()
 }
 
 fn transform_point(p: [f32; 3], pos: [f32; 3], rot_deg: [f32; 3], scale: [f32; 3]) -> [f32; 3] {
@@ -1150,9 +1151,6 @@ fn is_vegetation_aeg(model_name: &str) -> bool {
         || low.starts_with("aeg804")
         || low.starts_with("aeg805")
         || low.starts_with("aeg806")
-        || low.starts_with("aeg001")
-        || low.starts_with("aeg002")
-        || low.starts_with("aeg003")
 }
 
 /// Stream a map's `.msb.dcx` + `MapPiece` & `Asset (AEG)` `FLVER2` meshes + real Elden Ring
@@ -1242,14 +1240,14 @@ pub fn export_map_scene_for_studio3d(
             .then_with(|| asset_model_counts[b].cmp(&asset_model_counts[a]))
             .then_with(|| a.cmp(b))
     });
-    let max_unique_aeg = if max_assets == 0 { 0 } else { 320usize };
+    let max_unique_aeg = if max_assets == 0 { 0 } else { 600usize };
     unique_asset_models.truncate(max_unique_aeg);
 
     let mappiece_meshes: HashMap<String, Flver2SceneMesh> = unique_mappiece_models
         .par_iter()
         .filter_map(|mname| {
             let vpath = map_piece_vfs_path(map_id, mname)?;
-            let mesh = load_flver_scene_from_vfs(vfs, &vpath, tc)?;
+            let mesh = load_flver_scene_from_vfs(vfs, &vpath, 0, tc)?;
             Some((mname.clone(), mesh))
         })
         .collect();
@@ -1258,7 +1256,10 @@ pub fn export_map_scene_for_studio3d(
         .par_iter()
         .filter_map(|mname| {
             let vpath = asset_vfs_path(mname)?;
-            let mesh = load_flver_scene_from_vfs(vfs, &vpath, tc)?;
+            // Use LOD2 (fallback LOD1 -> LOD0) on AEG architecture so 1,000+ castle walls, cliffs,
+            // courtyards & trees load together without hitting triangle caps!
+            let lod = if is_vegetation_aeg(mname) { 0 } else { 2 };
+            let mesh = load_flver_scene_from_vfs(vfs, &vpath, lod, tc)?;
             let diag = mesh.bbox_diagonal();
             Some((mname.clone(), (mesh, diag)))
         })
@@ -1372,6 +1373,87 @@ pub fn export_map_scene_for_studio3d(
                 }
             });
 
+            if is_terrain_grass {
+                // Split heightfield grass mesh by slope so vertical cliff skirts NEVER show
+                // stretched green stripes — flat plateaus get lush grass, steep drops (>= 47 deg)
+                // get triplanar-projected grey-brown basalt cliff rock!
+                let grass_key = format!("tex_{}_grass_op", albedo_stem.as_deref().unwrap_or("grass"));
+                let cliff_key = "tex_aet030_000_a_cliff_op".to_owned();
+
+                let mut flat_tris = Vec::new();
+                let mut steep_tris = Vec::new();
+                for &[a, b_i, c] in &sm.triangles {
+                    let p0 = transform_point(sm.positions[a as usize], part.position, part.rotation, part.scale);
+                    let p1 = transform_point(sm.positions[b_i as usize], part.position, part.rotation, part.scale);
+                    let p2 = transform_point(sm.positions[c as usize], part.position, part.rotation, part.scale);
+                    let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+                    let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+                    let gx = e1[1] * e2[2] - e1[2] * e2[1];
+                    let gy = e1[2] * e2[0] - e1[0] * e2[2];
+                    let gz = e1[0] * e2[1] - e1[1] * e2[0];
+                    let glen = (gx * gx + gy * gy + gz * gz).sqrt().max(1e-6);
+                    let slope_y = (gy / glen).abs();
+                    if slope_y >= 0.68 {
+                        flat_tris.push([a, b_i, c]);
+                    } else {
+                        steep_tris.push([a, b_i, c]);
+                    }
+                }
+
+                if !flat_tris.is_empty() {
+                    let gb = buckets.entry(grass_key).or_insert_with(|| MaterialBucket {
+                        name: "Field_01_Grass_Plateau".into(),
+                        shader: shader.to_owned(),
+                        albedo_stem: albedo_stem.clone(),
+                        base_color: [0.54, 0.74, 0.38, 1.0],
+                        metallic: 0.02,
+                        roughness: 0.92,
+                        alpha_masked: false,
+                        alpha_blend: false,
+                        double_sided: true,
+                        is_marker: false,
+                        ..Default::default()
+                    });
+                    let base_v = gb.positions.len() as u32;
+                    for vi in 0..sm.positions.len() {
+                        gb.positions.push(transform_point(sm.positions[vi], part.position, part.rotation, part.scale));
+                        gb.normals.push(transform_normal(sm.normals[vi], part.rotation));
+                        gb.uvs.push([sm.uvs[vi][0] * 28.0, sm.uvs[vi][1] * 28.0]);
+                    }
+                    for [a, b_i, c] in flat_tris {
+                        gb.triangles.push([base_v + a, base_v + b_i, base_v + c]);
+                    }
+                }
+
+                if !steep_tris.is_empty() {
+                    let cb = buckets.entry(cliff_key).or_insert_with(|| MaterialBucket {
+                        name: "Field_01_Cliff_Rock".into(),
+                        shader: shader.to_owned(),
+                        albedo_stem: Some("aet030_000_a".into()),
+                        base_color: [0.76, 0.73, 0.68, 1.0],
+                        metallic: 0.02,
+                        roughness: 0.90,
+                        alpha_masked: false,
+                        alpha_blend: false,
+                        double_sided: true,
+                        is_marker: false,
+                        ..Default::default()
+                    });
+                    let base_v = cb.positions.len() as u32;
+                    for vi in 0..sm.positions.len() {
+                        let wp = transform_point(sm.positions[vi], part.position, part.rotation, part.scale);
+                        cb.positions.push(wp);
+                        cb.normals.push(transform_normal(sm.normals[vi], part.rotation));
+                        // World-space side-projected UV eliminates vertical cliff stretching completely!
+                        cb.uvs.push([(wp[0] + wp[2]) * 0.08, wp[1] * 0.08]);
+                    }
+                    for [a, b_i, c] in steep_tris {
+                        cb.triangles.push([base_v + a, base_v + b_i, base_v + c]);
+                    }
+                }
+                continue;
+            }
+
             let base_v = bucket.positions.len() as u32;
             for vi in 0..sm.positions.len() {
                 let wp = transform_point(sm.positions[vi], part.position, part.rotation, part.scale);
@@ -1410,8 +1492,8 @@ pub fn export_map_scene_for_studio3d(
 
     // Group 2: Architectural AEG + SpeedTree Trees (primary tile + parent _01 fortress companion!)
     let mut asset_instances_loaded = 0usize;
-    let max_arch_tris = 1_150_000usize;
-    let max_veg_tris = 160_000usize;
+    let max_arch_tris = 1_050_000usize;
+    let max_veg_tris = 180_000usize;
 
     if max_assets > 0 {
         // Deduplicate companion _01 parts that already exist at the same position in primary _00
@@ -1438,32 +1520,44 @@ pub fn export_map_scene_for_studio3d(
             let Some(mn) = p.model_name.as_ref() else {
                 continue;
             };
-            let Some((_, diag)) = asset_meshes.get(mn) else {
+            // Skip distant skybox/vfx/placeholder dummy placements far outside map vertical bounds
+            if p.position[1].abs() > 350.0 || p.position[0].abs() > 450.0 || p.position[2].abs() > 450.0 {
+                continue;
+            }
+            let Some((mesh, diag)) = asset_meshes.get(mn) else {
                 continue;
             };
-            if *diag <= 0.15 || !diag.is_finite() {
+            if *diag <= 0.15 || !diag.is_finite() || *diag > 350.0 {
                 continue;
             }
             let max_s = p.scale[0]
                 .abs()
                 .max(p.scale[1].abs())
                 .max(p.scale[2].abs())
-                .clamp(0.1, 25.0);
-            let score = *diag * max_s;
+                .clamp(0.1, 15.0);
+            let world_diag = *diag * max_s;
+            if world_diag > 380.0 {
+                continue;
+            }
             if is_vegetation_aeg(mn) {
-                veg_ranked.push((p, score));
+                veg_ranked.push((p, world_diag));
             } else {
-                arch_ranked.push((p, score));
+                // Rank by visual footprint efficiency so all walls/cliffs/towers/arches load
+                // before any single ultra-dense 50k-tri prop burns the budget!
+                let tris = mesh.total_triangles().max(100) as f32;
+                let eff_score = world_diag / (tris / 2000.0).max(1.0).powf(0.35);
+                arch_ranked.push((p, eff_score));
             }
         }
         arch_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         veg_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         // Dedicated budget 1: Castle architecture, cliffs, walls, towers, bridges
-        let veg_reserve = (max_assets / 4).clamp(32, 85).min(veg_ranked.len());
+        let veg_reserve = (max_assets / 6).clamp(40, 120).min(veg_ranked.len());
         let arch_limit = max_assets.saturating_sub(veg_reserve);
         let mut arch_loaded = 0usize;
         let mut arch_tris = 0usize;
+        let mut per_heavy_model_count: HashMap<String, usize> = HashMap::new();
         for (part, _score) in arch_ranked {
             if arch_loaded >= arch_limit {
                 break;
@@ -1471,7 +1565,15 @@ pub fn export_map_scene_for_studio3d(
             let Some(ref mn) = part.model_name else { continue };
             let Some((mesh, _)) = asset_meshes.get(mn) else { continue };
             let mtris = mesh.total_triangles();
-            if arch_tris + mtris > max_arch_tris && arch_loaded >= 110 {
+            // Prevent one ultra-dense non-LOD model (>15k tris) from consuming 400k+ tris across dozens of copies
+            if mtris > 15_000 {
+                let c = per_heavy_model_count.entry(mn.clone()).or_insert(0);
+                if *c >= 12 {
+                    continue;
+                }
+                *c += 1;
+            }
+            if arch_tris + mtris > max_arch_tris && arch_loaded >= 80 {
                 continue;
             }
             append_flver_instance(mesh, part, mn, false);
@@ -1487,13 +1589,13 @@ pub fn export_map_scene_for_studio3d(
             if veg_loaded >= veg_reserve && asset_instances_loaded >= max_assets {
                 break;
             }
-            if veg_loaded >= 90 {
+            if veg_loaded >= 120 {
                 break;
             }
             let Some(ref mn) = part.model_name else { continue };
             let Some((mesh, _)) = asset_meshes.get(mn) else { continue };
             let mtris = mesh.total_triangles();
-            if veg_tris + mtris > max_veg_tris && veg_loaded >= 24 {
+            if veg_tris + mtris > max_veg_tris && veg_loaded >= 35 {
                 continue;
             }
             append_flver_instance(mesh, part, mn, true);

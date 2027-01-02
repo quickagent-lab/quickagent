@@ -1326,7 +1326,7 @@ impl SoulsModWorkspace {
                     .trim_end_matches(".msb.dcx")
                     .to_owned();
                 let max_pieces = payload["max_map_pieces"].as_u64().unwrap_or(24) as usize;
-                let max_assets = payload["max_assets"].as_u64().unwrap_or(320) as usize;
+                let max_assets = payload["max_assets"].as_u64().unwrap_or(1200) as usize;
                 let include_regions = payload["include_regions"].as_bool().unwrap_or(true);
                 let include_enemies = payload["include_enemies"].as_bool().unwrap_or(false);
                 let fit_extent = payload["fit_extent"].as_f64().unwrap_or(18.0) as f32;
