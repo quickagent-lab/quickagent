@@ -460,6 +460,15 @@ pub struct SshSftpEntry {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct SshRemoteFileRead {
+    pub path: String,
+    pub text: String,
+    pub size: u64,
+    pub exists: bool,
+    pub permissions: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct BlueprintStateSummary {
     pub exists: bool,
     pub module_count: usize,

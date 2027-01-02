@@ -84,7 +84,7 @@ impl QuickAgentApp {
                     Some("ssh") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Ssh)));
                     }
-                    Some("ssh_terminal" | "ssh_ai_terminal" | "ssh_server_modal") => {
+                    Some("ssh_terminal" | "ssh_ai_terminal" | "ssh_file_editor" | "ssh_server_modal") => {
                         let show_modal = shot_state.as_deref() == Some("ssh_server_modal");
                         self.state.active_dock = ActiveDock::Ssh;
                         self.state.ssh.tab = Some(SshTab::Terminal);
@@ -143,6 +143,29 @@ impl QuickAgentApp {
                                 text: "● rag-api.service - QuickAgent RAG Go Backend\n   Loaded: loaded (/etc/systemd/system/rag-api.service; enabled)\n   Active: active (running) since Mon 2026-11-30 09:12:41 CST; 10h ago\n   Memory: 248.6M (peak: 312.0M)".into(),
                             },
                         ];
+                        if shot_state == Some("ssh_file_editor") {
+                            let server = "srv-prod-201";
+                            self.state.ssh.open_human_tab(server);
+                            self.state.ssh.sftp_dir = "/etc/nginx".into();
+                            self.state.ssh.sftp_entries = vec![
+                                SshSftpEntry { name: "conf.d".into(), kind: "directory".into(), size: None },
+                                SshSftpEntry { name: "sites-enabled".into(), kind: "directory".into(), size: None },
+                                SshSftpEntry { name: "nginx.conf".into(), kind: "file".into(), size: Some(1248) },
+                                SshSftpEntry { name: "mime.types".into(), kind: "file".into(), size: Some(5349) },
+                                SshSftpEntry { name: "deploy.sh".into(), kind: "file".into(), size: Some(612) },
+                            ];
+                            let sample_nginx = "user www-data;\nworker_processes auto;\npid /run/nginx.pid;\n\nevents {\n    worker_connections 2048;\n    multi_accept on;\n}\n\nhttp {\n    include       /etc/nginx/mime.types;\n    default_type  application/octet-stream;\n\n    sendfile on;\n    keepalive_timeout 65;\n    gzip on;\n\n    upstream quickagent_api {\n        server 127.0.0.1:8088;\n        keepalive 32;\n    }\n\n    server {\n        listen 80;\n        server_name api.quickagent.local;\n\n        location / {\n            proxy_pass http://quickagent_api;\n            proxy_http_version 1.1;\n            proxy_set_header Host $host;\n            proxy_set_header Connection \"\";\n        }\n    }\n}\n";
+                            let (tab_key, _) = self.state.ssh.open_or_focus_file_tab(server, "/etc/nginx/nginx.conf");
+                            if let Some(ft) = self.state.ssh.file_tabs.iter_mut().find(|t| t.tab_key == tab_key) {
+                                ft.loading = false;
+                                ft.code = qa_editor_core::CodeDocument::new("/etc/nginx/nginx.conf", sample_nginx);
+                                ft.saved_text = sample_nginx.to_owned();
+                                ft.exists_on_remote = true;
+                                ft.permissions = Some(0o644);
+                                ft.dirty = false;
+                                ft.focused = true;
+                            }
+                        }
                         if shot_state == Some("ssh_ai_terminal") {
                             let task = "demo-ssh";
                             let server = "srv-prod-201";

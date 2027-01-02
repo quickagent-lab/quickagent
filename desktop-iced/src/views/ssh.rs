@@ -715,6 +715,59 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         );
     }
 
+    for ft in &app.ssh.file_tabs {
+        let is_active = active_tab_key == Some(ft.tab_key.as_str());
+        let file_name = ft
+            .path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&ft.path);
+        let tab_label = if ft.dirty {
+            format!("{file_name} ●")
+        } else {
+            file_name.to_owned()
+        };
+        tabs_row = tabs_row.push(
+            container(
+                row![
+                    button(
+                        row![
+                            material_file_icon(file_name, 13.0),
+                            text(tab_label)
+                                .size(11.5)
+                                .font(if is_active { semibold_font() } else { ui_font() })
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(if is_active { ink1 } else { ink2 }),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 7])
+                    .style(ghost_button(ink2, ink1))
+                    .on_press(Message::SshSelectTermTab(ft.tab_key.clone())),
+                    button(ui_icon(UiIcon::Close, 10.0, ink3))
+                        .padding([2, 4])
+                        .style(ghost_button(ink3, coral))
+                        .on_press(Message::SshCloseTermTab(ft.tab_key.clone())),
+                ]
+                .spacing(1)
+                .align_y(Alignment::Center),
+            )
+            .style(move |_| {
+                flat_surface(
+                    if is_active {
+                        p.brand_soft
+                    } else {
+                        p.bg_tint_solid
+                    },
+                    8.0.into(),
+                )
+            }),
+        );
+    }
+
     let new_term_btn: Element<'a, Message> = if let Some(srv) = active_srv {
         button(
             text("＋ 新建终端")
@@ -815,13 +868,30 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     .on_press(Message::SshOpenWebTerminal);
 
     let active_ai_tab = app.ssh.active_ai_tab_info();
+    let active_file_tab = app.ssh.active_file_tab();
     let active_human = app.ssh.active_human_tab();
 
     let (term_tools_bar, term_canvas, bottom_input_opt): (
         Element<'a, Message>,
         Element<'a, Message>,
         Option<Element<'a, Message>>,
-    ) = if let Some((ai_key, _tid, sid)) = active_ai_tab {
+    ) = if let Some(ft) = active_file_tab {
+        let srv_name = app
+            .ssh
+            .servers
+            .iter()
+            .find(|s| s.id == ft.server_id)
+            .map(|s| s.name.as_str())
+            .unwrap_or("SSH");
+        let (tools, canvas) = crate::views::ssh_editor::view_ssh_file_editor(
+            ft,
+            srv_name,
+            app.editor.font_size,
+            is_dark,
+            p,
+        );
+        (tools, canvas, None)
+    } else if let Some((ai_key, _tid, sid)) = active_ai_tab {
         let cards = app
             .ssh
             .ai_cards_by_tab
@@ -1161,7 +1231,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         tp,
                         Some(shell_spans("ls -la", is_dark, tp.foreground, mono_font())),
                     ),
-                    text("输入远程命令并回车执行（支持 cd 持久切换目录、Git 分支状态、ANSI 彩色高亮与历史命令）；\n右侧 AI 操作远端主机时，将按「跟随 AI 操作」自动切主机、同步 SFTP 并在 AI 实时终端标签展示卡片流。")
+                    text("输入远程命令并回车执行（支持 cd 持久切换目录、Git 分支状态、ANSI 彩色高亮与历史命令）；\n编辑远程文件直接点击右侧「SFTP 文件」，或在下方输入 `vim <文件名>` 自动用内置代码编辑器打开并 Ctrl+S 保存回远端。")
                         .size(11.5)
                         .font(mono_font())
                         .shaping(text::Shaping::Advanced)
@@ -1186,7 +1256,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 column![
                     prompt_widget,
                     row![
-                        text_input("输入远程命令并回车执行…", &app.ssh.term_input)
+                        text_input("输入远程命令，或直接输入 vim <文件> 用内置编辑器打开…", &app.ssh.term_input)
                             .on_input(Message::SshTermInputChanged)
                             .on_submit(Message::SshTermRun)
                             .font(mono_font())
@@ -1397,9 +1467,11 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 .width(Length::Fill),
             );
         } else {
+            let active_open_path = app.ssh.active_file_tab().map(|ft| ft.path.as_str());
             for e in &app.ssh.sftp_entries {
                 let next_path = join_remote_posix(dir_now, &e.name);
                 let is_dir = e.kind == "dir" || e.kind == "directory";
+                let is_editing = !is_dir && active_open_path == Some(next_path.as_str());
                 let mut erow = row![
                     button(
                         row![
@@ -1412,17 +1484,25 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                                 .size(11.5)
                                 .font(mono_font())
                                 .wrapping(text::Wrapping::None)
-                                .color(if is_dir { ink1 } else { ink2 })
+                                .color(if is_editing {
+                                    brand_deep
+                                } else if is_dir {
+                                    ink1
+                                } else {
+                                    ink2
+                                })
                                 .width(Length::Fill),
                             text(if is_dir {
                                 String::new()
+                            } else if is_editing {
+                                "编辑中".into()
                             } else {
                                 fmt_sftp_size(e.size)
                             })
                             .size(10.0)
                             .font(mono_font())
                             .wrapping(text::Wrapping::None)
-                            .color(ink3),
+                            .color(if is_editing { brand_deep } else { ink3 }),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
@@ -1430,7 +1510,11 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .width(Length::Fill)
                     .padding([4, 5])
                     .style(flat_button(
-                        Color::TRANSPARENT,
+                        if is_editing {
+                            p.brand_soft
+                        } else {
+                            Color::TRANSPARENT
+                        },
                         p.bg_tint_hover,
                         ink1,
                         6.0.into()
@@ -1438,7 +1522,11 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .on_press(if is_dir {
                         Message::SshSftpList(next_path.clone())
                     } else {
-                        Message::SshSftpPreview(next_path.clone())
+                        Message::SshOpenFileEditor {
+                            server_id: srv_id.clone(),
+                            path: next_path.clone(),
+                            allow_missing: false,
+                        }
                     }),
                 ]
                 .spacing(2)
@@ -1469,7 +1557,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             }
         }
 
-        let mut sftp_col = column![
+        let sftp_col = column![
             sftp_header,
             paper_scroll_x(crumb_row, p).width(Length::Fill),
             mkdir_row,
@@ -1480,47 +1568,6 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .spacing(7)
         .width(Length::Fill)
         .height(Length::Fill);
-
-        if !app.ssh.sftp_preview.is_empty() {
-            let preview_title = if app.ssh.sftp_preview_path.is_empty() {
-                "文件预览".to_owned()
-            } else {
-                app.ssh.sftp_preview_path.clone()
-            };
-            sftp_col = sftp_col.push(
-                container(
-                    column![
-                        row![
-                            text(preview_title)
-                                .size(10.5)
-                                .font(mono_font())
-                                .wrapping(text::Wrapping::None)
-                                .color(brand_deep)
-                                .width(Length::Fill),
-                            button(ui_icon(UiIcon::Close, 11.0, ink3))
-                                .padding([1, 3])
-                                .style(ghost_button(ink3, ink1))
-                                .on_press(Message::SshCloseSftpPreview),
-                        ]
-                        .align_y(Alignment::Center),
-                        paper_scroll(
-                            text(app.ssh.sftp_preview.clone())
-                                .size(11.0)
-                                .font(mono_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            p,
-                        )
-                        .height(Length::Fixed(180.0))
-                        .width(Length::Fill),
-                    ]
-                    .spacing(5),
-                )
-                .padding(8)
-                .width(Length::Fill)
-                .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
-            );
-        }
 
         let sftp_w = if app.code_chat.open { 235.0 } else { 280.0 };
         let sftp_panel = container(sftp_col)

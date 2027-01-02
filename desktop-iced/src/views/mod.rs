@@ -29,6 +29,7 @@ pub mod sidebar;
 pub use qa_iced_state::snow_effect;
 pub mod weather;
 pub mod ssh;
+pub mod ssh_editor;
 pub use qa_iced_ui::{
     bold_font, emoji_font, leaf_primary_btn, mono_font, panel_resizer, semibold_font,
     split_portions, status_color, typography, ui, ui_font,

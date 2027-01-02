@@ -71,6 +71,21 @@ pub struct SshHumanTab {
     pub history_idx: Option<usize>,
 }
 
+pub struct SshFileEditorTab {
+    pub tab_key: String,
+    pub server_id: String,
+    pub path: String,
+    pub code: qa_editor_core::CodeDocument,
+    pub saved_text: String,
+    pub dirty: bool,
+    pub loading: bool,
+    pub saving: bool,
+    pub exists_on_remote: bool,
+    pub permissions: Option<u32>,
+    pub error: Option<String>,
+    pub focused: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SshFollowAction {
     pub changed: bool,
@@ -92,6 +107,8 @@ pub struct SshUiState {
     pub active_term_tab: Option<String>,
     pub human_tabs: Vec<SshHumanTab>,
     pub next_human_tab_id: u64,
+    /// Open remote SFTP visual code editor tabs (`edit:<server_id>:<remote_path>`).
+    pub file_tabs: Vec<SshFileEditorTab>,
     /// Open AI live terminal tabs in display order: `(tab_key, task_id, server_id)`.
     pub ai_tab_order: Vec<(String, String, String)>,
     /// Per-AI-tab command cards (strict parity with Web `AiTerminalPane.tsx`).
@@ -146,6 +163,7 @@ impl Default for SshUiState {
             active_term_tab: None,
             human_tabs: Vec::new(),
             next_human_tab_id: 1,
+            file_tabs: Vec::new(),
             ai_tab_order: Vec::new(),
             ai_cards_by_tab: std::collections::HashMap::new(),
             ai_live_raw_by_tab: std::collections::HashMap::new(),
@@ -212,6 +230,45 @@ impl SshUiState {
         format!("human:{id}")
     }
 
+    pub fn file_tab_key(server_id: &str, path: &str) -> String {
+        format!("edit:{server_id}:{path}")
+    }
+
+    pub fn open_or_focus_file_tab(&mut self, server_id: &str, path: &str) -> (String, bool) {
+        let key = Self::file_tab_key(server_id, path);
+        let already_open = self.file_tabs.iter().any(|t| t.tab_key == key);
+        if !already_open {
+            self.file_tabs.push(SshFileEditorTab {
+                tab_key: key.clone(),
+                server_id: server_id.to_owned(),
+                path: path.to_owned(),
+                code: qa_editor_core::CodeDocument::new(path, ""),
+                saved_text: String::new(),
+                dirty: false,
+                loading: true,
+                saving: false,
+                exists_on_remote: true,
+                permissions: None,
+                error: None,
+                focused: true,
+            });
+        }
+        self.active_term_tab = Some(key.clone());
+        self.selected_id = Some(server_id.to_owned());
+        self.user_closed_tabs = false;
+        (key, !already_open)
+    }
+
+    pub fn active_file_tab(&self) -> Option<&SshFileEditorTab> {
+        let key = self.active_term_tab.as_deref()?;
+        self.file_tabs.iter().find(|t| t.tab_key == key)
+    }
+
+    pub fn active_file_tab_mut(&mut self) -> Option<&mut SshFileEditorTab> {
+        let key = self.active_term_tab.clone()?;
+        self.file_tabs.iter_mut().find(|t| t.tab_key == key)
+    }
+
     pub fn open_human_tab(&mut self, server_id: &str) -> String {
         let id = self.next_human_tab_id.max(1);
         self.next_human_tab_id = id + 1;
@@ -249,6 +306,7 @@ impl SshUiState {
         if self.active_term_tab.is_none()
             && self.human_tabs.is_empty()
             && self.ai_tab_order.is_empty()
+            && self.file_tabs.is_empty()
         {
             self.open_human_tab(server_id);
         }
@@ -258,6 +316,8 @@ impl SshUiState {
         self.active_term_tab = Some(tab_key.to_owned());
         let srv_id = if let Some(ht) = self.human_tabs.iter().find(|t| t.tab_key == tab_key) {
             Some(ht.server_id.clone())
+        } else if let Some(ft) = self.file_tabs.iter().find(|t| t.tab_key == tab_key) {
+            Some(ft.server_id.clone())
         } else {
             self.ai_tab_order
                 .iter()
@@ -275,20 +335,23 @@ impl SshUiState {
         if tab_key.starts_with("ai:") {
             self.dismissed_ai_tabs.insert(tab_key.to_owned());
             self.ai_tab_order.retain(|(k, _, _)| k != tab_key);
+        } else if tab_key.starts_with("edit:") {
+            self.file_tabs.retain(|t| t.tab_key != tab_key);
         } else {
             self.human_tabs.retain(|t| t.tab_key != tab_key);
         }
         if self.active_term_tab.as_deref() == Some(tab_key) {
             self.active_term_tab = self
-                .ai_tab_order
+                .file_tabs
                 .last()
-                .map(|(k, _, _)| k.clone())
-                .or_else(|| self.human_tabs.last().map(|t| t.tab_key.clone()));
+                .map(|t| t.tab_key.clone())
+                .or_else(|| self.human_tabs.last().map(|t| t.tab_key.clone()))
+                .or_else(|| self.ai_tab_order.last().map(|(k, _, _)| k.clone()));
             if let Some(next_key) = self.active_term_tab.clone() {
                 let _ = self.select_term_tab(&next_key);
             }
         }
-        if self.human_tabs.is_empty() && self.ai_tab_order.is_empty() {
+        if self.human_tabs.is_empty() && self.ai_tab_order.is_empty() && self.file_tabs.is_empty() {
             self.user_closed_tabs = true;
             self.term_running = false;
         }

@@ -170,6 +170,52 @@ impl KernelClient {
         Ok(raw["text"].as_str().unwrap_or("").to_owned())
     }
 
+    pub fn read_ssh_sftp_text(
+        &self,
+        id: &str,
+        path: &str,
+        allow_missing: bool,
+    ) -> Result<SshRemoteFileRead> {
+        let enc = urlencoding::encode(id);
+        let p = urlencoding::encode(path);
+        let allow = if allow_missing { "true" } else { "false" };
+        let raw: Value = self.get_json(
+            &format!(
+                "/agent/ssh/servers/{enc}/sftp/read?path={p}&approved=true&allow_missing={allow}"
+            ),
+            true,
+        )?;
+        Ok(SshRemoteFileRead {
+            path: raw["path"].as_str().unwrap_or(path).to_owned(),
+            text: raw["text"].as_str().unwrap_or("").to_owned(),
+            size: raw["size"].as_u64().unwrap_or(0),
+            exists: raw["exists"].as_bool().unwrap_or(true),
+            permissions: raw["permissions"].as_u64().map(|v| v as u32),
+        })
+    }
+
+    pub fn write_ssh_sftp_text(
+        &self,
+        id: &str,
+        path: &str,
+        text: &str,
+        create_parents: bool,
+    ) -> Result<u64> {
+        let enc = urlencoding::encode(id);
+        let raw: Value = self.send_json(
+            reqwest::Method::PUT,
+            &format!("/agent/ssh/servers/{enc}/sftp/write"),
+            &json!({
+                "path": path,
+                "text": text,
+                "create_parents": create_parents,
+                "approved": true,
+            }),
+            true,
+        )?;
+        Ok(raw["bytes"].as_u64().unwrap_or(text.len() as u64))
+    }
+
     pub fn update_ssh_server(&self, id: &str, payload: &Value) -> Result<SshServerItem> {
         let enc = urlencoding::encode(id);
         self.send_json(

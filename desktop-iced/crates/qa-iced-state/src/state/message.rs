@@ -460,6 +460,26 @@ pub enum Message {
     SshSftpPreview(String),
     SshSftpPreviewLoaded(Result<String, String>),
     SshCloseSftpPreview,
+    SshOpenFileEditor {
+        server_id: String,
+        path: String,
+        allow_missing: bool,
+    },
+    SshFileEditorLoaded {
+        tab_key: String,
+        result: Result<SshRemoteFileRead, String>,
+    },
+    SshFileEditorAction {
+        tab_key: String,
+        action: qa_editor_core::CodeEditorAction,
+    },
+    SshFileEditorSave(String),
+    SshFileEditorSaved {
+        tab_key: String,
+        saved_text: String,
+        result: Result<u64, String>,
+    },
+    SshFileEditorReload(String),
     SshSftpMkdirDraftChanged(String),
     SshSftpMkdirSubmit,
     SshSftpUploadPick,

@@ -627,6 +627,12 @@ impl QuickAgentApp {
                 | Message::SshSftpPreview(..)
                 | Message::SshSftpPreviewLoaded(..)
                 | Message::SshCloseSftpPreview
+                | Message::SshOpenFileEditor { .. }
+                | Message::SshFileEditorLoaded { .. }
+                | Message::SshFileEditorAction { .. }
+                | Message::SshFileEditorSave(..)
+                | Message::SshFileEditorSaved { .. }
+                | Message::SshFileEditorReload(..)
                 | Message::SshSftpRemove(..)
                 | Message::SshOpenServerModal(..)
                 | Message::SshCloseServerModal

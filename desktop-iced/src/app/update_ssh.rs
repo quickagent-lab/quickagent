@@ -225,24 +225,14 @@ impl QuickAgentApp {
             }
             Message::SshSftpLoaded(Err(e)) => self.notify_toast(e, true),
             Message::SshSftpPreview(path) => {
-                let (Some(client), Some(id)) =
-                    (self.state.client.clone(), self.state.ssh.selected_id.clone())
-                else {
+                let Some(id) = self.state.ssh.selected_id.clone() else {
                     return Task::none();
                 };
-                self.state.ssh.sftp_preview_path = path.clone();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .preview_ssh_sftp(&id, &path)
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::SshSftpPreviewLoaded,
-                )
+                self.update(Message::SshOpenFileEditor {
+                    server_id: id,
+                    path,
+                    allow_missing: false,
+                })
             }
             Message::SshSftpPreviewLoaded(Ok(txt)) => {
                 self.state.ssh.sftp_preview = txt;
@@ -253,6 +243,424 @@ impl QuickAgentApp {
                 self.state.ssh.sftp_preview.clear();
                 self.state.ssh.sftp_preview_path.clear();
                 Task::none()
+            }
+            Message::SshOpenFileEditor {
+                server_id,
+                path,
+                allow_missing,
+            } => {
+                let clean_path = path.trim().to_owned();
+                if clean_path.is_empty() {
+                    return self.notify_toast("远端文件路径为空", true);
+                }
+                let (tab_key, newly_opened) =
+                    self.state.ssh.open_or_focus_file_tab(&server_id, &clean_path);
+                let needs_fetch = newly_opened
+                    || self
+                        .state
+                        .ssh
+                        .file_tabs
+                        .iter()
+                        .find(|t| t.tab_key == tab_key)
+                        .is_some_and(|t| t.error.is_some());
+                if !needs_fetch {
+                    return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    if let Some(tab) = self
+                        .state
+                        .ssh
+                        .file_tabs
+                        .iter_mut()
+                        .find(|t| t.tab_key == tab_key)
+                    {
+                        tab.loading = false;
+                        tab.error = Some("本地内核尚未连接，无法通过 SFTP 读取远端文件".into());
+                    }
+                    return Task::none();
+                };
+                if let Some(tab) = self
+                    .state
+                    .ssh
+                    .file_tabs
+                    .iter_mut()
+                    .find(|t| t.tab_key == tab_key)
+                {
+                    tab.loading = true;
+                    tab.error = None;
+                }
+                let key_clone = tab_key.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .read_ssh_sftp_text(&server_id, &clean_path, allow_missing)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    move |result| Message::SshFileEditorLoaded {
+                        tab_key: key_clone,
+                        result,
+                    },
+                )
+            }
+            Message::SshFileEditorLoaded { tab_key, result } => {
+                let Some(tab) = self
+                    .state
+                    .ssh
+                    .file_tabs
+                    .iter_mut()
+                    .find(|t| t.tab_key == tab_key)
+                else {
+                    return Task::none();
+                };
+                tab.loading = false;
+                match result {
+                    Ok(file) => {
+                        if !file.path.trim().is_empty() {
+                            tab.path = file.path;
+                        }
+                        tab.code = qa_editor_core::CodeDocument::new(&tab.path, &file.text);
+                        tab.saved_text = file.text;
+                        tab.dirty = !file.exists;
+                        tab.exists_on_remote = file.exists;
+                        tab.permissions = file.permissions;
+                        tab.error = None;
+                        tab.focused = true;
+                        Task::none()
+                    }
+                    Err(err) => {
+                        tab.error = Some(err.clone());
+                        self.notify_toast(format!("打开远端文件失败：{err}"), true)
+                    }
+                }
+            }
+            Message::SshFileEditorReload(tab_key) => {
+                let Some((server_id, path)) = self
+                    .state
+                    .ssh
+                    .file_tabs
+                    .iter()
+                    .find(|t| t.tab_key == tab_key)
+                    .map(|t| (t.server_id.clone(), t.path.clone()))
+                else {
+                    return Task::none();
+                };
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                if let Some(tab) = self
+                    .state
+                    .ssh
+                    .file_tabs
+                    .iter_mut()
+                    .find(|t| t.tab_key == tab_key)
+                {
+                    tab.loading = true;
+                    tab.error = None;
+                }
+                let key_clone = tab_key.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .read_ssh_sftp_text(&server_id, &path, false)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    move |result| Message::SshFileEditorLoaded {
+                        tab_key: key_clone,
+                        result,
+                    },
+                )
+            }
+            Message::SshFileEditorAction { tab_key, action } => {
+                use crate::code_editor::{LINE_HEIGHT, TOP_INSET};
+                use qa_editor_core::CodeEditorAction::*;
+
+                match action {
+                    Save => return self.update(Message::SshFileEditorSave(tab_key)),
+                    Focus => {
+                        if let Some(tab) = self
+                            .state
+                            .ssh
+                            .file_tabs
+                            .iter_mut()
+                            .find(|t| t.tab_key == tab_key)
+                        {
+                            tab.focused = true;
+                        }
+                        return Task::none();
+                    }
+                    Blur => {
+                        if let Some(tab) = self
+                            .state
+                            .ssh
+                            .file_tabs
+                            .iter_mut()
+                            .find(|t| t.tab_key == tab_key)
+                        {
+                            tab.focused = false;
+                        }
+                        return Task::none();
+                    }
+                    _ => {}
+                }
+
+                let font_size = self.state.editor.font_size;
+                let Some(tab) = self
+                    .state
+                    .ssh
+                    .file_tabs
+                    .iter_mut()
+                    .find(|t| t.tab_key == tab_key)
+                else {
+                    return Task::none();
+                };
+                if tab.loading || tab.saving || tab.error.is_some() {
+                    return Task::none();
+                }
+
+                let ensure_vis = |doc: &mut qa_editor_core::CodeDocument| {
+                    let vis_line = doc.folds().doc_to_visual(doc.cursor_pos().line);
+                    let y = TOP_INSET + vis_line as f32 * LINE_HEIGHT;
+                    let view_h = 24.0 * LINE_HEIGHT;
+                    if y < doc.scroll_y {
+                        doc.scroll_y = (y - LINE_HEIGHT).max(0.0);
+                    } else if y + LINE_HEIGHT * 2.0 > doc.scroll_y + view_h {
+                        doc.scroll_y = (y + LINE_HEIGHT * 2.0 - view_h).max(0.0);
+                    }
+                };
+
+                let prev_ver = tab.code.version();
+                let max_scroll_y =
+                    ((tab.code.visual_line_count().saturating_sub(1)) as f32 * LINE_HEIGHT)
+                        .max(0.0);
+                let max_scroll_x =
+                    ((tab.code.max_display_columns() as f32) * (font_size * 0.65)).max(0.0);
+
+                match action {
+                    Scroll { dx, dy } => {
+                        tab.code.scroll_x = (tab.code.scroll_x + dx).clamp(0.0, max_scroll_x);
+                        tab.code.scroll_y = (tab.code.scroll_y + dy).clamp(0.0, max_scroll_y);
+                        return Task::none();
+                    }
+                    ScrollTo { x, y } => {
+                        tab.code.scroll_x = x.clamp(0.0, max_scroll_x);
+                        tab.code.scroll_y = y.clamp(0.0, max_scroll_y);
+                        return Task::none();
+                    }
+                    SetCursor(pos) => tab.code.set_cursor(pos),
+                    ExtendSelection(pos) => tab.code.extend_primary_to(pos),
+                    SelectWordAt(pos) => tab.code.select_word_at(pos),
+                    SelectLine(line) => tab.code.select_line(line),
+                    ToggleCursorAt(pos) => tab.code.toggle_cursor_at(pos),
+                    MoveHorizontal {
+                        dir,
+                        word,
+                        selecting,
+                    } => {
+                        tab.code.move_horizontal(dir, word, selecting);
+                        ensure_vis(&mut tab.code);
+                    }
+                    MoveVertical { delta, selecting } => {
+                        tab.code.move_vertical(delta, selecting);
+                        ensure_vis(&mut tab.code);
+                    }
+                    MoveHome { selecting } => {
+                        tab.code.move_home(selecting);
+                        ensure_vis(&mut tab.code);
+                    }
+                    MoveEnd { selecting } => {
+                        tab.code.move_end(selecting);
+                        ensure_vis(&mut tab.code);
+                    }
+                    MoveDocBoundary { to_end, selecting } => {
+                        tab.code.move_doc_boundary(to_end, selecting);
+                        ensure_vis(&mut tab.code);
+                    }
+                    Page { delta, selecting } => {
+                        tab.code.move_vertical(delta * 20, selecting);
+                        ensure_vis(&mut tab.code);
+                    }
+                    SelectAll => tab.code.select_all(),
+                    SelectNextOccurrence => {
+                        tab.code.select_next_occurrence();
+                        ensure_vis(&mut tab.code);
+                    }
+                    SelectAllOccurrences => {
+                        let _ = tab.code.select_all_occurrences();
+                    }
+                    AddCursorVertical(delta) => {
+                        tab.code.add_cursor_vertical(delta);
+                        ensure_vis(&mut tab.code);
+                    }
+                    AddCursorsToLineEnds => {
+                        let _ = tab.code.add_cursors_to_line_ends();
+                    }
+                    CollapseCursors => {
+                        let _ = tab.code.collapse_to_primary_cursor();
+                    }
+                    InsertText(ref s) => {
+                        tab.code.insert_text(s);
+                        ensure_vis(&mut tab.code);
+                    }
+                    PasteText(ref s) => {
+                        tab.code.paste_text(s);
+                        ensure_vis(&mut tab.code);
+                    }
+                    CutSelection => {
+                        let _ = tab.code.cut_text();
+                        ensure_vis(&mut tab.code);
+                    }
+                    Backspace { word } => {
+                        tab.code.backspace(word);
+                        ensure_vis(&mut tab.code);
+                    }
+                    DeleteForward { word } => {
+                        tab.code.delete_forward(word);
+                        ensure_vis(&mut tab.code);
+                    }
+                    InsertNewline => {
+                        tab.code.insert_newline();
+                        ensure_vis(&mut tab.code);
+                    }
+                    Indent { outdent } => {
+                        tab.code.indent_or_outdent(outdent);
+                        ensure_vis(&mut tab.code);
+                    }
+                    ToggleLineComment => tab.code.toggle_line_comment(),
+                    ToggleBlockComment => tab.code.toggle_block_comment(),
+                    MoveLines(delta) => {
+                        tab.code.move_lines(delta);
+                        ensure_vis(&mut tab.code);
+                    }
+                    DuplicateLines { down } => {
+                        tab.code.duplicate_lines(down);
+                        ensure_vis(&mut tab.code);
+                    }
+                    DeleteLines => {
+                        tab.code.delete_lines();
+                        ensure_vis(&mut tab.code);
+                    }
+                    InsertBlankLine { above } => {
+                        tab.code.insert_blank_line(above);
+                        ensure_vis(&mut tab.code);
+                    }
+                    Undo => {
+                        tab.code.undo();
+                        ensure_vis(&mut tab.code);
+                    }
+                    Redo => {
+                        tab.code.redo();
+                        ensure_vis(&mut tab.code);
+                    }
+                    ToggleFold(doc_line) => {
+                        let _ = tab.code.toggle_fold(doc_line);
+                    }
+                    FoldAtCursor => {
+                        let _ = tab.code.fold_at_cursor();
+                        ensure_vis(&mut tab.code);
+                    }
+                    UnfoldAtCursor => {
+                        let _ = tab.code.unfold_at_cursor();
+                    }
+                    _ => {}
+                }
+
+                if tab.code.version() != prev_ver {
+                    let cur_text = tab.code.text();
+                    tab.dirty = !tab.exists_on_remote || cur_text != tab.saved_text;
+                }
+                Task::none()
+            }
+            Message::SshFileEditorSave(tab_key) => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接，无法保存到远端", true);
+                };
+                let Some(tab) = self
+                    .state
+                    .ssh
+                    .file_tabs
+                    .iter_mut()
+                    .find(|t| t.tab_key == tab_key)
+                else {
+                    return Task::none();
+                };
+                if tab.loading || tab.saving || tab.error.is_some() {
+                    return Task::none();
+                }
+                tab.saving = true;
+                let server_id = tab.server_id.clone();
+                let path = tab.path.clone();
+                let text = tab.code.text();
+                let create_parents = !tab.exists_on_remote;
+                let saved_text_clone = text.clone();
+                let key_clone = tab_key.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .write_ssh_sftp_text(&server_id, &path, &text, create_parents)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    move |result| Message::SshFileEditorSaved {
+                        tab_key: key_clone,
+                        saved_text: saved_text_clone,
+                        result,
+                    },
+                )
+            }
+            Message::SshFileEditorSaved {
+                tab_key,
+                saved_text,
+                result,
+            } => {
+                let mut refresh_sftp = None;
+                let Some(tab) = self
+                    .state
+                    .ssh
+                    .file_tabs
+                    .iter_mut()
+                    .find(|t| t.tab_key == tab_key)
+                else {
+                    return Task::none();
+                };
+                tab.saving = false;
+                match result {
+                    Ok(bytes) => {
+                        let path = tab.path.clone();
+                        tab.saved_text = saved_text;
+                        tab.exists_on_remote = true;
+                        tab.dirty = tab.code.text() != tab.saved_text;
+                        if self.state.ssh.sftp_panel_open
+                            && self.state.ssh.selected_id.as_deref()
+                                == Some(tab.server_id.as_str())
+                        {
+                            let dir = if self.state.ssh.sftp_dir.trim().is_empty() {
+                                "/".to_owned()
+                            } else {
+                                self.state.ssh.sftp_dir.clone()
+                            };
+                            refresh_sftp = Some(dir);
+                        }
+                        let toast = self
+                            .notify_toast(format!("已保存回远端：{path}（{bytes} 字节）"), false);
+                        if let Some(dir) = refresh_sftp {
+                            Task::batch([toast, self.update(Message::SshSftpList(dir))])
+                        } else {
+                            toast
+                        }
+                    }
+                    Err(err) => self.notify_toast(format!("保存远端文件失败：{err}"), true),
+                }
             }
             Message::SshSftpRemove(remote_path, is_dir) => {
                 let (Some(client), Some(id)) =
@@ -524,6 +932,88 @@ impl QuickAgentApp {
                 self.state.ssh.term_history_idx = None;
                 if self.state.ssh.term_history.last().map(String::as_str) != Some(cmd.as_str()) {
                     self.state.ssh.term_history.push(cmd.clone());
+                }
+                let cwd_now_preview = self
+                    .state
+                    .ssh
+                    .active_human_tab()
+                    .map(|ht| ht.cwd.clone())
+                    .filter(|d| !d.trim().is_empty())
+                    .or_else(|| srv.default_dir.clone())
+                    .unwrap_or_else(|| "/".to_owned());
+
+                if let Some(intercept) = parse_terminal_editor_intercept(&cmd, &cwd_now_preview) {
+                    match intercept {
+                        TerminalIntercept::OpenEditor {
+                            path,
+                            editor_name,
+                            is_sudo,
+                        } => {
+                            let mut note = format!(
+                                "✦ 已拦截 `{editor_name}`，直接在内置可视化代码编辑器中打开：{path}\n提示：编辑完成后按 Ctrl+S 即可原子保存回远端服务器（自动保留原有 Unix 权限）。"
+                            );
+                            if is_sudo {
+                                note.push_str("\n注意：SFTP 保存使用当前 SSH 登录用户权限；若该文件仅限 root 可写，请使用 root 账号或命令行写回。");
+                            }
+                            if let Some(ht) = self.state.ssh.active_human_tab_mut() {
+                                ht.history_idx = None;
+                                if ht.history.last().map(String::as_str) != Some(cmd.as_str()) {
+                                    ht.history.push(cmd.clone());
+                                }
+                                let seq = ht.entries.len() as i64 + 1;
+                                ht.entries.push(SshCommandCard {
+                                    seq,
+                                    is_ai: false,
+                                    tool_name: "editor".into(),
+                                    server_id: srv.id.clone(),
+                                    host_label: format!("{}@{}", srv.username, srv.host),
+                                    cwd: ht.cwd.clone(),
+                                    git_branch: ht.git_branch.clone(),
+                                    git_dirty: ht.git_dirty,
+                                    command: cmd.clone(),
+                                    output_ansi: note,
+                                    stderr_ansi: String::new(),
+                                    running: false,
+                                    exit_code: Some(0),
+                                    elapsed_ms: Some(0),
+                                });
+                            }
+                            return self.update(Message::SshOpenFileEditor {
+                                server_id: srv.id,
+                                path,
+                                allow_missing: true,
+                            });
+                        }
+                        TerminalIntercept::FullscreenTuiBlocked { cmd_name, hint } => {
+                            let err_text = format!(
+                                "当前交互终端为非 PTY 命令卡片模式，无法直接运行全屏交互程序 `{cmd_name}`。\n{hint}"
+                            );
+                            if let Some(ht) = self.state.ssh.active_human_tab_mut() {
+                                ht.history_idx = None;
+                                if ht.history.last().map(String::as_str) != Some(cmd.as_str()) {
+                                    ht.history.push(cmd.clone());
+                                }
+                                let seq = ht.entries.len() as i64 + 1;
+                                ht.entries.push(SshCommandCard {
+                                    seq,
+                                    is_ai: false,
+                                    tool_name: "exec".into(),
+                                    server_id: srv.id.clone(),
+                                    host_label: format!("{}@{}", srv.username, srv.host),
+                                    cwd: ht.cwd.clone(),
+                                    git_branch: ht.git_branch.clone(),
+                                    git_dirty: ht.git_dirty,
+                                    command: cmd.clone(),
+                                    output_ansi: String::new(),
+                                    stderr_ansi: err_text,
+                                    running: false,
+                                    exit_code: Some(2),
+                                    elapsed_ms: Some(0),
+                                });
+                            }
+                            return Task::none();
+                        }
+                    }
                 }
                 let omz_active = self.state.ssh.omz_active;
                 let (cwd_for_exec, prev_branch, prev_dirty) =
@@ -931,4 +1421,232 @@ mod tests {
             app.state.window_height
         );
     }
+
+    #[test]
+    fn vim_and_tui_intercept_opens_visual_editor_and_blocks_hanging_tuis() {
+        let mut app = crate::QuickAgentApp::boot_headless(iced::Size::new(1240.0, 760.0), 1.0);
+        let srv = sample_server();
+        let _ = app.update(Message::SshLoaded(vec![srv], vec![]));
+        app.state.ssh.human_tabs[0].cwd = "/etc/nginx".into();
+
+        // Relative path `vim nginx.conf` should resolve against cwd and open a visual editor tab.
+        app.state.ssh.term_input = "vim nginx.conf".into();
+        let _ = app.update(Message::SshTermRun);
+        assert_eq!(app.state.ssh.file_tabs.len(), 1);
+        assert_eq!(app.state.ssh.file_tabs[0].path, "/etc/nginx/nginx.conf");
+        assert_eq!(
+            app.state.ssh.active_term_tab.as_deref(),
+            Some(app.state.ssh.file_tabs[0].tab_key.as_str())
+        );
+
+        // Simulate successful load + user edit marks dirty.
+        let tab_key = app.state.ssh.file_tabs[0].tab_key.clone();
+        let _ = app.update(Message::SshFileEditorLoaded {
+            tab_key: tab_key.clone(),
+            result: Ok(SshRemoteFileRead {
+                path: "/etc/nginx/nginx.conf".into(),
+                text: "worker_processes auto;\n".into(),
+                size: 23,
+                exists: true,
+                permissions: Some(0o644),
+            }),
+        });
+        assert!(!app.state.ssh.file_tabs[0].dirty);
+        let _ = app.update(Message::SshFileEditorAction {
+            tab_key: tab_key.clone(),
+            action: qa_editor_core::CodeEditorAction::InsertText("# edited\n".into()),
+        });
+        assert!(app.state.ssh.file_tabs[0].dirty);
+        assert!(app.state.ssh.file_tabs[0].code.text().starts_with("# edited\n"));
+
+        // `top` without `-b` is intercepted; `top -bn1` is allowed through!
+        assert!(matches!(
+            parse_terminal_editor_intercept("top", "/root"),
+            Some(TerminalIntercept::FullscreenTuiBlocked { .. })
+        ));
+        assert!(parse_terminal_editor_intercept("top -bn1 | head -n 20", "/root").is_none());
+        assert!(matches!(
+            parse_terminal_editor_intercept("sudo vi +12 '/var/log/app.conf'", "/root"),
+            Some(TerminalIntercept::OpenEditor {
+                path,
+                is_sudo: true,
+                ..
+            }) if path == "/var/log/app.conf"
+        ));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TerminalIntercept {
+    OpenEditor {
+        path: String,
+        editor_name: String,
+        is_sudo: bool,
+    },
+    FullscreenTuiBlocked {
+        cmd_name: String,
+        hint: String,
+    },
+}
+
+fn split_simple_shell_tokens(cmd: &str) -> Option<Vec<String>> {
+    // Do not intercept chained/piped/redirected commands.
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.trim().chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '|' | ';' | '&' | '>' | '<' | '`' => return None,
+                c if c.is_whitespace() => {
+                    if !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                }
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                _ => cur.push(ch),
+            },
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    Some(tokens)
+}
+
+fn parse_terminal_editor_intercept(cmd: &str, cwd: &str) -> Option<TerminalIntercept> {
+    let tokens = split_simple_shell_tokens(cmd)?;
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut idx = 0usize;
+    let mut is_sudo = false;
+    if tokens[idx] == "sudo" {
+        is_sudo = true;
+        idx += 1;
+        while idx < tokens.len() && tokens[idx].starts_with('-') {
+            // Skip sudo flags like -E, -i, -u root
+            if matches!(tokens[idx].as_str(), "-u" | "-g") {
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+        }
+    }
+    let raw_bin = tokens.get(idx)?.as_str();
+    let bin = raw_bin.rsplit('/').next().unwrap_or(raw_bin);
+    let args = &tokens[idx + 1..];
+
+    if matches!(
+        bin,
+        "vim" | "vi" | "nvim" | "nano" | "emacs" | "pico" | "edit" | "code"
+    ) {
+        let mut target: Option<&str> = None;
+        let mut after_dd = false;
+        for a in args {
+            if !after_dd {
+                if a == "--" {
+                    after_dd = true;
+                    continue;
+                }
+                if a.starts_with('-') || a.starts_with('+') {
+                    continue;
+                }
+            }
+            target = Some(a.as_str());
+            break;
+        }
+        if let Some(raw_path) = target {
+            let resolved = if raw_path.starts_with('/') || raw_path.starts_with('~') {
+                raw_path.to_owned()
+            } else {
+                let base = if cwd.trim().is_empty() { "." } else { cwd };
+                join_remote_posix(base, raw_path)
+            };
+            return Some(TerminalIntercept::OpenEditor {
+                path: resolved,
+                editor_name: bin.to_owned(),
+                is_sudo,
+            });
+        }
+        return Some(TerminalIntercept::FullscreenTuiBlocked {
+            cmd_name: bin.to_owned(),
+            hint: "请指定要编辑的文件名（例如 `vim /etc/nginx/nginx.conf`）以自动用内置代码编辑器打开，或直接点击右侧「SFTP 文件」列表中的文件进行编辑。".into(),
+        });
+    }
+
+    match bin {
+        "top" => {
+            let batch_mode = args
+                .iter()
+                .any(|a| a == "-b" || (a.starts_with('-') && !a.starts_with("--") && a.contains('b')));
+            if !batch_mode {
+                return Some(TerminalIntercept::FullscreenTuiBlocked {
+                    cmd_name: "top".into(),
+                    hint: "建议改用非交互快照命令 `top -bn1 | head -n 30`，或点击上方「Web PTY ↗」使用完整交互终端。".into(),
+                });
+            }
+        }
+        "htop" | "btop" | "nmtui" | "alsamixer" | "mc" | "tmux" | "screen" => {
+            return Some(TerminalIntercept::FullscreenTuiBlocked {
+                cmd_name: bin.to_owned(),
+                hint: "如需完整全屏 TUI 交互，请点击上方「Web PTY ↗」在完整 PTY 终端中操作。".into(),
+            });
+        }
+        "less" | "more" => {
+            let target = args.iter().find(|a| !a.starts_with('-') && !a.starts_with('+'));
+            if let Some(raw_path) = target {
+                let resolved = if raw_path.starts_with('/') || raw_path.starts_with('~') {
+                    raw_path.to_owned()
+                } else {
+                    let base = if cwd.trim().is_empty() { "." } else { cwd };
+                    join_remote_posix(base, raw_path)
+                };
+                return Some(TerminalIntercept::OpenEditor {
+                    path: resolved,
+                    editor_name: bin.to_owned(),
+                    is_sudo,
+                });
+            }
+            return Some(TerminalIntercept::FullscreenTuiBlocked {
+                cmd_name: bin.to_owned(),
+                hint: "请改用 `cat` / `head -n 100` / `tail -n 100`，或直接输入 `vim <文件名>` 用内置编辑器打开查看。".into(),
+            });
+        }
+        "watch" => {
+            return Some(TerminalIntercept::FullscreenTuiBlocked {
+                cmd_name: "watch".into(),
+                hint: "请直接运行目标命令单次查看，或点击上方「Web PTY ↗」打开完整 PTY 终端。".into(),
+            });
+        }
+        "man" => {
+            return Some(TerminalIntercept::FullscreenTuiBlocked {
+                cmd_name: "man".into(),
+                hint: "请改用 `PAGER=cat man <命令>` 或 `<命令> --help` 查看帮助文档。".into(),
+            });
+        }
+        _ => {}
+    }
+
+    None
 }

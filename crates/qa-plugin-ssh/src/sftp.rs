@@ -18,6 +18,16 @@ pub struct Sftp {
 }
 
 #[derive(Serialize)]
+pub struct RemoteTextFile {
+    pub path: String,
+    pub text: String,
+    pub size: u64,
+    pub exists: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<u32>,
+}
+
+#[derive(Serialize)]
 pub struct Entry {
     pub name: String,
     pub kind: &'static str,
@@ -159,6 +169,94 @@ impl Sftp {
             bytes.truncate(error.valid_up_to());
         }
         Ok((String::from_utf8(bytes)?, truncated))
+    }
+
+    pub async fn read_text(
+        &self,
+        path: &str,
+        max_bytes: usize,
+        allow_missing: bool,
+    ) -> Result<RemoteTextFile> {
+        ensure!(
+            !path.is_empty() && !path.contains('\0') && !path.ends_with('/'),
+            "无效的远端文件路径"
+        );
+        let meta = match self.session.metadata(path).await {
+            Ok(meta) => meta,
+            Err(err) => {
+                if allow_missing {
+                    return Ok(RemoteTextFile {
+                        path: path.to_owned(),
+                        text: String::new(),
+                        size: 0,
+                        exists: false,
+                        permissions: None,
+                    });
+                }
+                return Err(err.into());
+            }
+        };
+        ensure!(!meta.is_dir(), "目标路径是目录，无法用文本编辑器打开");
+        if let Some(size) = meta.size {
+            ensure!(
+                size <= max_bytes as u64,
+                "文件过大（{} KiB），超过在线编辑上限 {} KiB，请下载到本地编辑",
+                size / 1024,
+                max_bytes / 1024
+            );
+        }
+        let mut input = self.session.open(path).await?.take(max_bytes as u64 + 1);
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes).await?;
+        ensure!(
+            bytes.len() <= max_bytes,
+            "文件超过在线编辑上限 {} KiB，请下载到本地编辑",
+            max_bytes / 1024
+        );
+        ensure!(!bytes.contains(&0), "该文件包含二进制数据，无法以文本编辑");
+        let text = String::from_utf8(bytes).context("该文件不是 UTF-8 文本，无法直接在线编辑")?;
+        let canonical = self
+            .session
+            .canonicalize(path)
+            .await
+            .unwrap_or_else(|_| path.to_owned());
+        Ok(RemoteTextFile {
+            path: canonical,
+            size: text.len() as u64,
+            text,
+            exists: true,
+            permissions: meta.permissions.map(|p| p & 0o777),
+        })
+    }
+
+    pub async fn write_text(
+        &self,
+        path: &str,
+        text: &str,
+        create_parents: bool,
+    ) -> Result<(u64, String)> {
+        ensure!(
+            !path.is_empty() && !path.contains('\0') && !path.ends_with('/'),
+            "无效的远端文件路径"
+        );
+        let existing_perms = self
+            .session
+            .metadata(path)
+            .await
+            .ok()
+            .and_then(|m| m.permissions)
+            .map(|p| p & 0o777);
+        let bytes = text.as_bytes();
+        let cursor = std::io::Cursor::new(bytes.to_vec());
+        self.upload_with_options(
+            path,
+            cursor,
+            bytes.len() as u64,
+            create_parents,
+            true,
+            existing_perms,
+        )
+        .await
     }
 
     pub async fn upload(

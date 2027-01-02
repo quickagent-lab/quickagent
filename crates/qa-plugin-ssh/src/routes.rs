@@ -86,6 +86,11 @@ pub fn with_directory(directory: PathBuf) -> Router {
         .route("/agent/ssh/servers/{id}/ai-stream", get(ai_stream))
         .route("/agent/ssh/servers/{id}/sftp/list", get(sftp_list))
         .route("/agent/ssh/servers/{id}/sftp/preview", get(sftp_preview))
+        .route("/agent/ssh/servers/{id}/sftp/read", get(sftp_read))
+        .route(
+            "/agent/ssh/servers/{id}/sftp/write",
+            put(sftp_write).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route("/agent/ssh/servers/{id}/sftp/download", get(sftp_download))
         .route(
             "/agent/ssh/servers/{id}/sftp/upload",
@@ -658,6 +663,8 @@ struct RemotePath {
     path: String,
     #[serde(default)]
     approved: bool,
+    #[serde(default)]
+    allow_missing: bool,
     workspace_root: Option<String>,
     task_id: Option<String>,
 }
@@ -701,6 +708,60 @@ async fn sftp_preview(
         .record(id, Action::ReadFile, q.access(), Some(q.path))
         .await?;
     Ok(Json(json!({"text":text,"truncated":truncated})))
+}
+
+async fn sftp_read(
+    State(state): State<Workbench>,
+    Path(id): Path<String>,
+    Query(q): Query<RemotePath>,
+) -> ApiResult<Json<Value>> {
+    const MAX_EDIT_BYTES: usize = 2 * 1024 * 1024;
+    valid_path(&q.path)?;
+    let (_permit, sftp) = state.sftp(&id, None).await?;
+    let file = sftp
+        .read_text(&q.path, MAX_EDIT_BYTES, q.allow_missing)
+        .await?;
+    state
+        .record(id, Action::ReadFile, q.access(), Some(file.path.clone()))
+        .await?;
+    Ok(Json(json!(file)))
+}
+
+#[derive(Deserialize)]
+struct RemoteWriteRequest {
+    path: String,
+    text: String,
+    #[serde(default)]
+    create_parents: bool,
+    #[serde(flatten)]
+    access: Access,
+}
+
+async fn sftp_write(
+    State(state): State<Workbench>,
+    Path(id): Path<String>,
+    Json(input): Json<RemoteWriteRequest>,
+) -> ApiResult<Json<Value>> {
+    const MAX_EDIT_BYTES: usize = 2 * 1024 * 1024;
+    valid_path(&input.path)?;
+    if input.text.len() > MAX_EDIT_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "文本内容超过 2 MiB 在线编辑保存上限",
+        ));
+    }
+    let (_permit, sftp) = state.sftp(&id, Some(input.access.approved)).await?;
+    let (bytes, sha256) = sftp
+        .write_text(&input.path, &input.text, input.create_parents)
+        .await?;
+    state
+        .record(id, Action::WriteFile, input.access, Some(input.path.clone()))
+        .await?;
+    Ok(Json(json!({
+        "path": input.path,
+        "bytes": bytes,
+        "sha256": sha256,
+    })))
 }
 
 async fn sftp_download(
